@@ -2,7 +2,7 @@
 id: s6vyhfeh
 title: "Entregas do Termo"
 status: aprovado
-approved_hash: a02dc622c75768d47d55c9ce3ac643072583f7a0111c53c0646fc171d521509f
+approved_hash: 7b0b86b87e565e11bc152462b7f1c27b918828ccc787dd317cfaa3668a0fafa3
 ---
 
 # Entregas do Termo

@@ -1,7 +1,8 @@
 ---
 id: cedxhdz8
 title: "Design da entrega 2"
-status: rascunho
+status: aprovado
+approved_hash: 225f43bda68e5ed1ec6ddd9090c059b6d96435ed6d67daa0164b59ca89c3c163
 ---
 
 # Design da entrega 2

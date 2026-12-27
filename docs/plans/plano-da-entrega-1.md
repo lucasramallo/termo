@@ -2,7 +2,7 @@
 id: mqhzndep
 title: "Plano da entrega 1"
 status: aprovado
-approved_hash: 1bfa1996ffd9c679312f22118fc7865d50a42d38235d73de5314b70b57bfb263
+approved_hash: 1c87e704d88808b6348cb89d8a8cc0fa05ba157a682d434a36352375dc79eb82
 ---
 
 # Plano da entrega 1
