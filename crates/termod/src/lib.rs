@@ -2,6 +2,7 @@ pub mod client;
 pub mod history;
 mod listener;
 mod log;
+mod modes;
 pub mod paths;
 pub mod protocol;
 pub mod registry;

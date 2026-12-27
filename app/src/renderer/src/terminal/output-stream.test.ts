@@ -25,7 +25,7 @@ describe('OutputStream', () => {
     replayed = 0
     stream = new OutputStream({
       write: (data, done) => shown.push({ data: text(data), done }),
-      reset: (done) => shown.push({ data: '<reset>', done }),
+      reset: (prelude, done) => shown.push({ data: `<reset>${prelude}`, done }),
       ack: (offset) => acks.push(offset),
       onReplayed: () => (replayed += 1)
     })
@@ -86,6 +86,54 @@ describe('OutputStream', () => {
     stream.receive(9, new Uint8Array(128 * KIB))
     process()
     expect(acks).toEqual([9, 9 + 128 * KIB])
+  })
+
+  it('sets the modes before the replay, without counting them', () => {
+    stream.start({ replayStart: 10, replayEnd: 13, prelude: '\x1b[?2004h' })
+    stream.receive(10, bytes('abc'))
+    expect(waiting()).toEqual(['\x1b[?2004h', 'abc'])
+    process(1)
+    expect([stream.acceptsInput, replayed, acks]).toEqual([false, 0, []])
+    process()
+    expect([stream.acceptsInput, replayed, acks]).toEqual([true, 1, [13]])
+  })
+
+  it('resets to the modes of where the engine skipped to', () => {
+    stream.start({ replayStart: 0, replayEnd: 0 })
+    stream.receive(0, bytes('abc'))
+    stream.skip(7, '\x1b[?1h')
+    stream.receive(7, bytes('hi'))
+    expect(waiting()).toEqual(['abc', '<reset>\x1b[?1h', 'hi'])
+    process()
+    vi.runAllTimers()
+    expect(acks).toEqual([9])
+    // Of another attach, or already past.
+    stream.skip(5, '')
+    expect(waiting()).toEqual([])
+  })
+
+  it('leaves out a skip from before the start', () => {
+    stream.skip(7, '')
+    stream.start({ replayStart: 0, replayEnd: 0 })
+    stream.receive(0, bytes('a'))
+    expect(waiting()).toEqual(['a'])
+  })
+
+  it('accepts answers from the start in a session nobody has seen', () => {
+    stream.start({ replayStart: 0, replayEnd: 3 }, true)
+    expect(stream.acceptsInput).toBe(true)
+    stream.receive(0, bytes('abc'))
+    process()
+    // The program repaints all the same.
+    expect([replayed, acks]).toEqual([1, [3]])
+    stream.receive(3, bytes('d'))
+    process()
+    expect(replayed).toBe(1)
+  })
+
+  it('ignores answers if the beginning of a new session was dropped', () => {
+    stream.start({ replayStart: 1, replayEnd: 3 }, true)
+    expect(stream.acceptsInput).toBe(false)
   })
 
   it('ends the replay in a gap that goes past it, before what follows', () => {

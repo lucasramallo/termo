@@ -1,7 +1,7 @@
 // The one connection of the app to the engine, over its whole life: connecting,
 // losing it and coming back. Nothing is kept from one engine to the next.
 
-import type { ConnectionStatus, Result } from '../shared/api'
+import type { ConnectionStatus, Replay, Result } from '../shared/api'
 import type { DaemonEvent, Project, Session } from '../shared/protocol'
 import { connectionLost, type DaemonClient, DaemonError, type DaemonHandlers } from './daemon-client'
 
@@ -103,10 +103,10 @@ export class DaemonLink {
     return this.request('state')
   }
 
-  async attach(id: number): Promise<Result<{ replayStart: number; replayEnd: number }>> {
+  async attach(id: number): Promise<Result<Replay>> {
     if (!this.client) return this.unavailable
     this.attached.add(id)
-    const result = await this.request<{ replayStart: number; replayEnd: number }>('session.attach', { id })
+    const result = await this.request<Replay>('session.attach', { id })
     if (!result.ok) this.attached.delete(id)
     return result
   }

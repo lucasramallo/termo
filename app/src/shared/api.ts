@@ -7,7 +7,18 @@ export type { DaemonEvent, Project, Session, SessionKind }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string }
 
-export type ConnectionStatus = 'connecting' | 'connected' | 'lost'
+/** What an attach will send before what is new. Offsets count from the start of the session. */
+export interface Replay {
+  replayStart: number
+  replayEnd: number
+  /**
+   * Sequences that set the modes in force at `replayStart`, if the output that
+   * set them is gone. An engine from before an update does not send it.
+   */
+  prelude?: string
+}
+
+export type ConnectionStatus ='connecting' | 'connected' | 'lost'
 
 /** The values of `NodeJS.Platform`, which the renderer cannot import. */
 export type Platform =
@@ -41,7 +52,7 @@ export interface TermoApi {
   renameSession(id: number, title: string): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
   resize(id: number, cols: number, rows: number): void
-  attach(id: number): Promise<Result<{ replayStart: number; replayEnd: number }>>
+  attach(id: number): Promise<Result<Replay>>
   detach(id: number): void
   ack(id: number, offset: number): void
   input(id: number, data: string | Uint8Array): void

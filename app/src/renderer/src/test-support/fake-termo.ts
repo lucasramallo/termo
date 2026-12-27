@@ -1,7 +1,7 @@
 // A `window.termo` with the engine in memory. Like the real one, it sends the
 // events of a request before the reply.
 
-import type { ConnectionStatus, DaemonEvent, Layout, Project, Result, Session, TermoApi } from '../../../shared/api'
+import type { ConnectionStatus, DaemonEvent, Layout, Project, Replay, Result, Session, TermoApi } from '../../../shared/api'
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value })
 const failed = (message: string): Result<never> => ({ ok: false, code: 'test', message })
@@ -36,7 +36,7 @@ export class FakeTermo implements TermoApi {
   /** What the folder picker gives. */
   picked: Project | null = null
   /** What an attach answers. */
-  replay = { replayStart: 0, replayEnd: 0 }
+  replay: Replay = { replayStart: 0, replayEnd: 0 }
   clipboard = ''
   /** Message that the next requests answer with, by name. */
   readonly errors: Partial<Record<keyof TermoApi, string>> = {}

@@ -34,3 +34,8 @@ export type DaemonEvent =
   | { event: 'session.created'; data: Session }
   | { event: 'session.updated'; data: Session }
   | { event: 'session.closed'; data: { id: number } }
+  /**
+   * Only to a client attached to it that fell behind: the next output starts at
+   * `offset`, with the modes that `prelude` sets.
+   */
+  | { event: 'session.skipped'; data: { id: number; offset: number; prelude: string } }

@@ -277,6 +277,14 @@ impl Client {
                     received.end = offset;
                 }
                 assert!(offset >= received.end, "output was repeated");
+                if offset > received.end {
+                    let (name, data) = self.events.back().expect("a gap without notice");
+                    assert_eq!(name, "session.skipped");
+                    assert_eq!(
+                        (&data["id"], &data["offset"]),
+                        (&session.into(), &offset.into())
+                    );
+                }
                 received.end = offset + data.len() as u64;
                 received.data.extend_from_slice(&data);
                 let end = received.end;
@@ -358,10 +366,15 @@ impl Client {
         session["id"].as_u64().unwrap() as u32
     }
 
-    fn attach(&mut self, session: u32) -> (u64, u64) {
+    /// Returns the whole result.
+    fn attach_result(&mut self, session: u32) -> Value {
         let id = self.send_request("session.attach", json!({"id": session}));
         self.attaching = Some((id, session));
-        let range = self.response(id)["result"].take();
+        self.response(id)["result"].take()
+    }
+
+    fn attach(&mut self, session: u32) -> (u64, u64) {
+        let range = self.attach_result(session);
         (
             range["replayStart"].as_u64().unwrap(),
             range["replayEnd"].as_u64().unwrap(),
@@ -785,6 +798,36 @@ fn replay_and_live_output_join_without_loss() {
 }
 
 #[test]
+fn a_long_session_is_replayed_with_its_modes() {
+    let (_sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    let first = client.attach_result(id);
+    assert_eq!(first["prelude"], "");
+
+    // Modes set before 3 MB of numbered lines, and changed after them. `cat`
+    // keeps the shell from setting its own.
+    client.input(
+        id,
+        "stty -echo; printf '\\033[?1049;2004h\\033[?25l'; seq 1000000 1400000; \
+         printf '\\033[?1049;2004lDO''NE'; cat\n",
+    );
+    client.wait_text(id, "DONE");
+
+    let again = client.attach_result(id);
+    assert_eq!(again["prelude"], "\x1b[?1049h\x1b[?25l\x1b[?2004h");
+    let start = again["replayStart"].as_u64().unwrap();
+    assert!(start > 0);
+    client.wait_text(id, "DONE");
+    let output = &client.output[&id];
+    assert_eq!(output.start, Some(start));
+    // From the start of a line, without gaps.
+    let text = std::str::from_utf8(&output.data).unwrap();
+    let numbers: Vec<u32> = text.lines().map_while(|line| line.parse().ok()).collect();
+    assert!(numbers.iter().copied().eq(numbers[0]..=1_400_000));
+    assert!(output.data.len() > 2 * WINDOW - 100);
+}
+
+#[test]
 fn flood_respects_ack_window() {
     let (sandbox, _engine, mut client, project) = setup();
     let id = client.create(&project, "shell");
@@ -839,7 +882,8 @@ fn a_client_that_falls_behind_skips_ahead() {
     let mut late = sandbox.client();
     late.auto_ack = false;
     late.attach(id);
-    late.input(id, "yes\n");
+    // The mode is set before what will be dropped.
+    late.input(id, "printf '\\033[?1002h'; yes\n");
 
     // `late` stops reading. The socket fills up before the window does, so the
     // process goes on, and the history drops what `late` was not sent.
@@ -869,6 +913,19 @@ fn a_client_that_falls_behind_skips_ahead() {
         (len >= until?).then_some(())
     });
     assert!(skipped(&late) > WINDOW as u64);
+
+    // Told each time, with the modes, for the window to start over.
+    let told: Vec<Value> = late
+        .events
+        .iter()
+        .filter(|(name, _)| name == "session.skipped")
+        .map(|(_, data)| data.clone())
+        .collect();
+    assert!(!told.is_empty());
+    for skip in told {
+        assert_eq!(skip["id"], id);
+        assert!(skip["prelude"].as_str().unwrap().contains("\x1b[?1002h"));
+    }
 }
 
 #[test]

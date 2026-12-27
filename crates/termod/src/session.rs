@@ -10,7 +10,7 @@ use bytes::Bytes;
 use portable_pty::{CommandBuilder, PtySize};
 use tokio::sync::watch;
 
-use crate::history::History;
+use crate::history::{History, Replay};
 use crate::lock;
 use crate::protocol::{SessionKind, SessionStatus};
 
@@ -244,15 +244,25 @@ impl PtySession {
         let _ = self.output.gone.subscribe().wait_for(|gone| *gone).await;
     }
 
-    /// Offsets of the oldest byte stored and of the end of the output.
-    pub fn stored_range(&self) -> (u64, u64) {
+    /// See [`History::replay`]. Comes with the offset of the end of the output.
+    pub fn replay(&self) -> (Replay, u64) {
         let history = lock(&self.output.history);
-        (history.start(), history.end())
+        (history.replay(), history.end())
     }
 
     /// See [`History::read_from`].
     pub fn read_from(&self, offset: u64, max: usize) -> (u64, Bytes) {
         lock(&self.output.history).read_from(offset, max)
+    }
+
+    /// The output from `offset` or, if that was dropped, from where a replay
+    /// would start.
+    pub fn read_or_replay(&self, offset: u64, max: usize) -> (Option<Replay>, u64, Bytes) {
+        let history = lock(&self.output.history);
+        let replay = (offset < history.start()).then(|| history.replay());
+        let offset = replay.as_ref().map_or(offset, |replay| replay.start);
+        let (offset, data) = history.read_from(offset, max);
+        (replay, offset, data)
     }
 }
 

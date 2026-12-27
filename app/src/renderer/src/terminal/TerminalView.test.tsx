@@ -123,6 +123,15 @@ describe('terminals', () => {
       expect(terminal().written).toBe('olá')
     })
 
+    it('sets the modes that the history does not bring', async () => {
+      termo.replay = { replayStart: 5, replayEnd: 8, prelude: '\x1b[?1049h\x1b[?2004h' }
+      await open()
+      termo.output(1, 5, 'abc')
+      expect(terminal().written).toBe('\x1b[?1049h\x1b[?2004habc')
+      terminal().process()
+      expect(termo.called('ack')).toEqual([[1, 8]])
+    })
+
     it('drops the reply to an attach of a pane that left meanwhile', async () => {
       const replies: (() => void)[] = []
       const attach = termo.attach.bind(termo)
@@ -204,6 +213,19 @@ describe('terminals', () => {
       expect(termo.called('resize')).toEqual([[1, 100, 29]])
       vi.runAllTimers()
       expect(termo.called('resize').at(-1)).toEqual([1, 100, 30])
+    })
+
+    it('sets the modes of a skip again after the reset', async () => {
+      await open()
+      termo.output(1, 0, 'abc')
+      act(() => {
+        termo.emit({ event: 'session.skipped', data: { id: 2, offset: 9, prelude: '\x1b[?1h' } })
+        termo.emit({ event: 'session.skipped', data: { id: 1, offset: 9, prelude: '\x1b[?2004h' } })
+      })
+      termo.output(1, 9, 'def')
+      expect(terminal(0).written).toBe('abc\x18\x1bc\x1b[?2004hdef')
+      expect(terminal(1).written).toBe('\x18\x1bc\x1b[?1h')
+      expect(store.getState().sessions).toHaveLength(3)
     })
 
     it('fits again when the scale of the screen changes', async () => {

@@ -16,7 +16,7 @@ const RESIZE_DELAY_MS = 50
 /** The engine drops input without telling when more than 16 MiB are waiting. */
 const MAX_PASTE_BYTES = 8 * 1024 * 1024
 /** Aborts a sequence cut in half, then resets the terminal. */
-const RESET = Uint8Array.from([0x18, 0x1b, 0x63])
+const RESET = '\x18\x1bc'
 
 export interface SessionTerminalOptions {
   api: TermoApi
@@ -95,10 +95,11 @@ export class SessionTerminal {
     this.stream = new OutputStream({
       write: (data, done) => terminal.write(data, done),
       // `terminal.reset()` would go ahead of what is waiting to be processed.
-      reset: (done) =>
-        terminal.write(RESET, () => {
+      reset: (prelude, done) =>
+        // As bytes, like the output: half a character may be waiting for the rest.
+        terminal.write(new TextEncoder().encode(RESET + prelude), () => {
           done()
-          // The modes of a full-screen program are gone too.
+          // What a full-screen program had drawn is gone.
           this.requestRepaint()
         }),
       ack: (offset) => api.ack(id, offset),
@@ -219,9 +220,16 @@ export class SessionTerminal {
 
   private async attach(): Promise<void> {
     const { api, id, onError } = this.options
-    this.stopOutput = api.onOutput((session, offset, data) => {
-      if (session === id) this.stream.receive(offset, data)
-    })
+    const stops = [
+      api.onOutput((session, offset, data) => {
+        if (session === id) this.stream.receive(offset, data)
+      }),
+      // Arrives in order with the output.
+      api.onEvent(({ event, data }) => {
+        if (event === 'session.skipped' && data.id === id) this.stream.skip(data.offset, data.prelude)
+      })
+    ]
+    this.stopOutput = () => stops.forEach((stop) => stop())
     const result = await api.attach(id)
     if (this.disposed) return
     if (result.ok) {

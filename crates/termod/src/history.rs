@@ -4,6 +4,11 @@ use std::collections::VecDeque;
 
 use bytes::{Bytes, BytesMut};
 
+use crate::modes::ModeTracker;
+
+/// How far a replay looks for the start of a line.
+const LINE_SEARCH: usize = 16 * 1024;
+
 /// Raw bytes addressed by their offset since the session started. Nothing is
 /// decoded, so characters split between two reads stay intact.
 #[derive(Debug)]
@@ -11,6 +16,16 @@ pub struct History {
     cap: usize,
     data: VecDeque<u8>,
     end: u64,
+    /// Has read exactly what was dropped, so it knows the modes at `start()`.
+    dropped: ModeTracker,
+}
+
+/// Where to start showing the history in a new terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replay {
+    pub start: u64,
+    /// Sequences that set the modes in force at `start`. Not part of the output.
+    pub prelude: String,
 }
 
 impl History {
@@ -19,17 +34,49 @@ impl History {
             cap,
             data: VecDeque::new(),
             end: 0,
+            dropped: ModeTracker::default(),
         }
     }
 
     /// Appends `bytes`, dropping the oldest ones beyond the capacity.
     pub fn push(&mut self, bytes: &[u8]) {
-        let kept = &bytes[bytes.len().saturating_sub(self.cap)..];
+        let excess = (self.data.len() + bytes.len()).saturating_sub(self.cap);
+        let old = excess.min(self.data.len());
+        let (skipped, kept) = bytes.split_at(excess - old);
+        let (front, back) = self.data.as_slices();
+        let split = old.min(front.len());
+        self.dropped.feed(&front[..split]);
+        self.dropped.feed(&back[..old - split]);
+        self.dropped.feed(skipped);
         // Make room first, so the buffer never grows past the capacity.
-        let excess = (self.data.len() + kept.len()).saturating_sub(self.cap);
-        self.data.drain(..excess);
+        self.data.drain(..old);
         self.data.extend(kept);
         self.end += bytes.len() as u64;
+    }
+
+    /// Everything stored or, if the beginning was dropped, from the next line
+    /// on. Without one near, from the next whole character or sequence.
+    pub fn replay(&self) -> Replay {
+        let at = |index: usize, modes: &ModeTracker| Replay {
+            start: self.start() + index as u64,
+            prelude: modes.prelude(),
+        };
+        if self.start() == 0 {
+            return at(0, &self.dropped);
+        }
+        let mut modes = self.dropped.clone();
+        let mut whole = None;
+        for (index, byte) in self.data.iter().take(LINE_SEARCH).enumerate() {
+            let is_continuation = byte & 0xc0 == 0x80;
+            if whole.is_none() && modes.is_between_sequences() && !is_continuation {
+                whole = Some(at(index, &modes));
+            }
+            modes.feed(&[*byte]);
+            if *byte == b'\n' && modes.is_between_sequences() {
+                return at(index + 1, &modes);
+            }
+        }
+        whole.unwrap_or_else(|| at(0, &self.dropped))
     }
 
     /// Offset of the oldest byte still stored.
@@ -101,6 +148,60 @@ mod tests {
         let mut history = History::new(4);
         history.push(b"abcdef");
         assert_eq!(history.read_from(0, 2), (2, Bytes::from_static(b"cd")));
+    }
+
+    fn replay_of(cap: usize, pushes: &[&str]) -> (u64, String) {
+        let mut history = History::new(cap);
+        for push in pushes {
+            history.push(push.as_bytes());
+        }
+        let Replay { start, prelude } = history.replay();
+        (start, prelude)
+    }
+
+    #[test]
+    fn a_complete_history_is_replayed_as_it_is() {
+        assert_eq!(replay_of(20, &["\x1b[?2004hab\nc"]), (0, String::new()));
+        assert_eq!(replay_of(20, &[]), (0, String::new()));
+    }
+
+    #[test]
+    fn a_replay_brings_the_modes_that_were_dropped() {
+        // In the same push, in an earlier one, or half in each.
+        let expected = (12, "\x1b[?2004h".to_owned());
+        assert_eq!(replay_of(4, &["\x1b[?2004habc\nxyz"]), expected);
+        assert_eq!(replay_of(5, &["\x1b[?2004h", "abc\nwxyz"]), expected);
+        assert_eq!(replay_of(5, &["\x1b[?2", "004habc\nwxyz"]), expected);
+    }
+
+    #[test]
+    fn a_replay_has_the_modes_of_its_start_and_not_of_the_end() {
+        // Stored: "5l\nab\x1b[?25h".
+        let output = "\x1b[?1h\x1b[?25l\nab\x1b[?25h";
+        assert_eq!(
+            replay_of(11, &[output]),
+            (12, "\x1b[?1h\x1b[?25l".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_replay_starts_after_a_line_that_ends_near() {
+        assert_eq!(replay_of(6, &["abcdef\nxy"]).0, 7);
+        // Not at a line break within a sequence, which goes on after it.
+        assert_eq!(replay_of(9, &["ab\x1b[1\nmcd\nx"]).0, 10);
+        // Too far.
+        let far = "x".repeat(LINE_SEARCH) + "\nabc";
+        assert_eq!(replay_of(far.len(), &["ab", &far]).0, 2);
+    }
+
+    #[test]
+    fn a_replay_without_lines_starts_at_a_whole_character_or_sequence() {
+        assert_eq!(replay_of(5, &["a🚀bc"]).0, 5);
+        assert_eq!(replay_of(5, &["\x1b[1;31mab"]).0, 7);
+        assert_eq!(replay_of(6, &["\x1b[1;31mab"]).0, 7);
+        assert_eq!(replay_of(9, &["a\x1b[1;31mab"]).0, 1);
+        // Nothing else to do in a text that does not end.
+        assert_eq!(replay_of(4, &["\x1b]0;abcdef"]).0, 6);
     }
 
     #[test]

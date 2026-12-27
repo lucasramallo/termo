@@ -64,8 +64,10 @@ export function focusedPane(state: State): number | null {
   return panes.find((id) => id === state.focusedId) ?? panes[0] ?? null
 }
 
+/** The terminals take care of what was skipped. */
+type StateEvent = Exclude<DaemonEvent, { event: 'session.skipped' }>
 /** Taking the same event twice changes nothing. */
-function applyEvent({ projects, sessions }: EngineState, { event, data }: DaemonEvent): EngineState {
+function applyEvent({ projects, sessions }: EngineState, { event, data }: StateEvent): EngineState {
   const upsert = <T extends { id: unknown }>(list: T[], item: T) =>
     list.some(({ id }) => id === item.id) ? list.map((old) => (old.id === item.id ? item : old)) : [...list, item]
   switch (event) {
@@ -99,7 +101,7 @@ export function createStore(api: TermoApi) {
 
   /** The load under way, and the events that arrived during it. */
   let loading: Promise<void> | undefined
-  let early: DaemonEvent[] = []
+  let early: StateEvent[] = []
 
   let layoutLoaded = false
   /** The saved panes hold ids of an engine that is gone. */
@@ -188,6 +190,7 @@ export function createStore(api: TermoApi) {
   }
 
   function receive(event: DaemonEvent): void {
+    if (event.event === 'session.skipped') return
     if (loading) {
       early.push(event)
       return

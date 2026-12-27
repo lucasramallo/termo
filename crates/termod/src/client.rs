@@ -218,20 +218,24 @@ impl Client {
         }
     }
 
-    /// Starts sending the output of `terminal` from the oldest byte stored,
+    /// Starts sending the output of `terminal` from the oldest line stored,
     /// right after replying to request `id`. Attaching again starts over.
     pub fn attach(&self, id: &Value, terminal: &Arc<Terminal>) {
         let mut outbox = lock(&self.outbox);
         // Replay and live output are the same thing, a position that advances
         // through the history, so nothing can be lost or repeated in between.
-        let (start, end) = terminal.pty.stored_range();
+        let (replay, end) = terminal.pty.replay();
         self.push_reply(
             &mut outbox,
-            json!({"id": id, "result": {"replayStart": start, "replayEnd": end}}),
+            json!({"id": id, "result": {
+                "replayStart": replay.start,
+                "replayEnd": end,
+                "prelude": replay.prelude,
+            }}),
         );
         let attachment = Attachment {
             terminal: terminal.clone(),
-            next: start,
+            next: replay.start,
             window: Window::default(),
         };
         outbox.attached.insert(terminal.id, attachment);
@@ -329,9 +333,20 @@ impl Client {
                 continue;
             }
             let pty = &attachment.terminal.pty;
-            let (offset, data) = pty.read_from(attachment.next, max as usize);
+            let (skipped, offset, data) = pty.read_or_replay(attachment.next, max as usize);
             if data.is_empty() {
                 continue;
+            }
+            if let Some(replay) = skipped {
+                // Right before the output it is about.
+                let event = json!({"event": "session.skipped", "data": {
+                    "id": session,
+                    "offset": offset,
+                    "prelude": replay.prelude,
+                }});
+                FrameCodec
+                    .encode(Frame::Json(event), &mut batch)
+                    .expect("a small message fits in a frame");
             }
             let end = offset + data.len() as u64;
             attachment.next = end;
