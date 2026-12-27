@@ -13,6 +13,12 @@ fn main() -> ExitCode {
         termod::hook::run(args.get(1).and_then(|agent| agent.to_str()));
         return ExitCode::SUCCESS;
     }
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == "ended") {
+        let text = |at: usize| args.get(at).and_then(|arg| arg.to_str());
+        termod::hook::ended(text(1), text(2).and_then(|code| code.parse().ok()));
+        return ExitCode::SUCCESS;
+    }
     if args.len() != 1 || args[0] != "serve" {
         eprintln!(
             "usage: termod serve\n       termod hook <claude|codex>\n       termod --version"

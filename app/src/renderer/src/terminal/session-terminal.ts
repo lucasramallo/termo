@@ -24,7 +24,6 @@ const FOCUS_OUT = '\x1b[O'
 export interface SessionTerminalOptions {
   api: TermoApi
   id: number
-  kind: SessionKind
   /** Where it is drawn. Without a size, as in a hidden pane, it waits. */
   container: HTMLElement
   /** Called when it attaches: whether no terminal ever attached to the session. */
@@ -66,6 +65,8 @@ export class SessionTerminal {
   /** Of the screen when it was last fitted. */
   private scale = 0
   private exited = false
+  /** The one of an agent becomes a shell when the agent ends. */
+  private kind: SessionKind = 'shell'
   private disposed = false
 
   constructor(options: SessionTerminalOptions) {
@@ -136,8 +137,9 @@ export class SessionTerminal {
   }
 
   /** What a session that exited shows stays, but there is nobody to type to. */
-  update(state: { focused: boolean; exited: boolean }): void {
+  update(state: { focused: boolean; exited: boolean; kind: SessionKind }): void {
     this.exited = state.exited
+    this.kind = state.kind
     this.terminal.options.disableStdin = state.exited
     this.terminal.options.theme = themeFor(state)
   }
@@ -264,9 +266,9 @@ export class SessionTerminal {
 
   /** Whether xterm.js should go on with the key. Called for every event of it. */
   private handleKey(event: KeyboardEvent): boolean {
-    const { api, kind } = this.options
+    const { api } = this.options
     const action = keymap(event, api.platform, this.terminal.hasSelection())
-    if (!action || (action.type === 'newline' && kind === 'shell')) return true
+    if (!action || (action.type === 'newline' && this.kind === 'shell')) return true
     if (event.type !== 'keydown') return false
     event.preventDefault()
     if (action.type === 'copy') api.copy(this.terminal.getSelection())

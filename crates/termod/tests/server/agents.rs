@@ -250,7 +250,7 @@ fn the_hook_reports_from_inside_the_session() {
     client.input(opened, "exit 3\n");
     let failed = wait_status(&mut client, opened, "failed");
     assert_eq!(failed["agent"]["detail"], "Encerrado com código 3");
-    assert_eq!(failed["exitCode"], 3);
+    assert_eq!(failed["status"], "running");
 }
 
 // Reports
@@ -470,7 +470,7 @@ fn the_status_survives_a_disconnect() {
 }
 
 #[test]
-fn an_agent_that_fails_is_shown_until_closed() {
+fn an_agent_that_ends_leaves_a_terminal() {
     let (sandbox, _engine, mut client, project) = setup();
     write_program(
         &sandbox,
@@ -499,10 +499,12 @@ fn an_agent_that_fails_is_shown_until_closed() {
             let (_, session) = client
                 .events
                 .iter()
-                .find(|(name, data)| name == "session.updated" && data["status"] == "exited")?;
+                .find(|(name, data)| name == "session.updated" && data["kind"] == "shell")?;
             Some(session.clone())
         });
         assert_eq!(ended["agent"]["status"], status, "{code}");
+        assert_eq!(ended["status"], "running");
+        assert_eq!(ended["title"], "Terminal");
         assert_eq!(ended["unread"], !status.is_null());
         if !status.is_null() {
             assert_eq!(client.event("session.attention")["status"], status);
@@ -510,6 +512,16 @@ fn an_agent_that_fails_is_shown_until_closed() {
         // Too late.
         agent.report(&sandbox, "Stop", json!({}));
         assert_eq!(shown(&mut client, session).0, status);
+        // The shell is in the folder of the project, and using it is seeing the failure.
+        let folder = capture(&sandbox, &mut client, session, "pwd");
+        assert!(
+            folder.starts_with(sandbox.path("work").to_str().unwrap()),
+            "{folder}"
+        );
+        client.input(session, "\r");
+        eventually("the failure to be seen", || {
+            shown(&mut client, session).0.is_null()
+        });
         client.ok("session.close", json!({"id": session}));
         let late = agent.params("Stop", json!({}));
         assert_eq!(sandbox.connect().err("agent.report", late), "not_found");
@@ -683,7 +695,7 @@ fn codex_opened_by_the_app_gets_the_option_if_it_has_it() {
         client.wait_text(session, expected);
         let failed = wait_status(&mut client, session, "failed");
         assert_eq!(failed["agent"]["name"], "codex");
-        assert_eq!(failed["exitCode"], 7);
+        assert_eq!(failed["agent"]["detail"], "Encerrado com código 7");
     }
 }
 

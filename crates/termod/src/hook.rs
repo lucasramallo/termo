@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 use crate::agent::{AgentEvent, one_line};
 use crate::protocol::AgentName;
@@ -27,15 +29,56 @@ const SEND_LIMIT: Duration = Duration::from_millis(200);
 pub fn run(agent: Option<&str>) {
     // By default it would print.
     std::panic::set_hook(Box::new(|_| {}));
-    let agent = match agent {
-        Some("claude") => AgentName::Claude,
-        Some("codex") => AgentName::Codex,
-        _ => return,
+    let Some(agent) = agent.and_then(named) else {
+        return;
     };
     let read = within(READ_LIMIT, move || read_event(std::io::stdin().lock()));
     if let Some(event) = read.flatten() {
         within(SEND_LIMIT, move || send(agent, event));
     }
+}
+
+fn named(agent: &str) -> Option<AgentName> {
+    match agent {
+        "claude" => Some(AgentName::Claude),
+        "codex" => Some(AgentName::Codex),
+        _ => None,
+    }
+}
+
+/// Turns off what a program that did not end well may have left on: reports of
+/// the mouse and of the focus, bracketed paste, keys in other formats, the
+/// alternate screen, a hidden cursor and colors. Nothing here moves the cursor.
+#[cfg(unix)]
+const RESET_MODES: &str = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\
+     \x1b[?2026l\x1b[<u\x1b[>4;0m\x1b[?1047l\x1b[?1l\x1b>\x1b[?25h\x1b[0m";
+
+/// `termod ended <claude|codex> <code>`: run by a session opened as an agent,
+/// once the agent is gone and before the shell that takes its place.
+#[cfg(unix)]
+pub fn ended(agent: Option<&str>, code: Option<i32>) {
+    use std::io::Write;
+
+    use rustix::termios::{QueueSelector, tcflush};
+
+    std::panic::set_hook(Box::new(|_| {}));
+    let (Some(agent), Some(code)) = (agent.and_then(named), code) else {
+        return;
+    };
+    if code != 0 {
+        let mut screen = std::io::stdout();
+        let _ = screen.write_all(RESET_MODES.as_bytes());
+        let _ = screen.flush();
+    }
+    // Meant for the agent, like the last moves of the mouse.
+    let _ = tcflush(std::io::stdin(), QueueSelector::IFlush);
+    within(SEND_LIMIT, move || {
+        let pid = std::os::unix::process::parent_id();
+        request(
+            "agent.ended",
+            json!({"agent": agent, "pid": pid, "code": code}),
+        )
+    });
 }
 
 /// `None` if it took too long or panicked. In the first case it goes on until
@@ -218,29 +261,35 @@ fn describe_error(error: Option<&str>) -> &'static str {
     }
 }
 
-/// Waits for the answer: the agent goes on when this process ends, and the next
-/// notice must not get ahead of this one.
 #[cfg(unix)]
 fn send(agent: AgentName, event: AgentEvent) -> anyhow::Result<()> {
+    let Some(pid) = crate::process::agent_above() else {
+        return Ok(());
+    };
+    request(
+        "agent.report",
+        json!({"agent": agent, "pid": pid, "event": event}),
+    )
+}
+
+/// Adds to `params` what tells the session. Waits for the answer: the agent goes
+/// on when this process ends, and the next notice must not get ahead of this one.
+#[cfg(unix)]
+fn request(method: &str, mut params: Value) -> anyhow::Result<()> {
     use std::io::Write;
     use std::os::unix::net::UnixStream;
 
     use bytes::BytesMut;
-    use serde_json::json;
     use tokio_util::codec::{Decoder, Encoder};
 
     use crate::protocol::{Frame, FrameCodec};
 
     let session: u32 = std::env::var("TERMO_SESSION")?.parse()?;
-    let key = std::env::var("TERMO_SESSION_KEY")?;
+    params["session"] = session.into();
+    params["key"] = std::env::var("TERMO_SESSION_KEY")?.into();
     let socket = std::env::var_os("TERMO_SOCKET");
     let socket = socket.ok_or(std::env::VarError::NotPresent)?;
-    let Some(pid) = crate::process::agent_above() else {
-        return Ok(());
-    };
-    let request = json!({"id": 1, "method": "agent.report", "params": {
-        "session": session, "key": key, "agent": agent, "pid": pid, "event": event,
-    }});
+    let request = json!({"id": 1, "method": method, "params": params});
     let mut wire = BytesMut::new();
     FrameCodec.encode(Frame::Json(request), &mut wire)?;
     let mut stream = UnixStream::connect(socket)?;

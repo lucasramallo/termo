@@ -84,6 +84,7 @@ No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não
 ## Sessões
 
 - Fechar a janela não encerra nada: o motor continua com as sessões, e ao abrir de novo elas voltam com os últimos 2 MiB de saída de cada uma.
+- Ao sair do Claude Code ou do Codex, o painel vira um terminal comum na pasta do projeto. Para fechar a sessão, use o X ou `exit`.
 - Sem sessões rodando e sem janela por 60 segundos, o motor se encerra sozinho. A última saída das sessões encerradas some com ele.
 - Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos e a disposição ficam salvos.
 

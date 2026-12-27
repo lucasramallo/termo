@@ -34,7 +34,6 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
     const opened = new SessionTerminal({
       api,
       id,
-      kind,
       container: container.current!,
       claimUnseen: () => claimUnseen(id),
       onOpen: () => takeFocus(false),
@@ -45,9 +44,9 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
       terminal.current = null
       opened.dispose()
     }
-  }, [api, actions, claimUnseen, id, kind])
+  }, [api, actions, claimUnseen, id])
 
-  useEffect(() => terminal.current?.update({ focused, exited }), [id, focused, exited])
+  useEffect(() => terminal.current?.update({ focused, exited, kind }), [id, focused, exited, kind])
 
   useEffect(() => {
     takeFocus(focusRequest !== seenRequest.current)

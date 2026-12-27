@@ -105,6 +105,14 @@ Ao receber o primeiro aviso, o motor marca que há um agent naquela sessão. Ela
 
 Se o agent for encerrado à força, não há aviso de fim. O motor percebe que o processo acabou e limpa o status.
 
+### Quando o agent aberto pelo Termo termina
+
+O painel vira um Terminal comum, na pasta do projeto e com o texto anterior na tela. A sessão passa a ser do tipo Terminal, e o título também muda se a pessoa não o tiver trocado. O comando que abre o agent chama `termod ended`, que informa o código de saída ao motor, e depois abre o shell.
+
+Se o agent sair com erro, a sessão mostra "Falhou" até o próximo Enter no terminal. Os modos que ele deixou ligados, como os avisos do mouse, são desligados.
+
+No Windows fica um prompt do `cmd`, mas a sessão continua com o tipo do agent e sem o "Falhou".
+
 ### Codex em processo próprio
 
 Por padrão, o Codex executa os hooks em um servidor compartilhado por todos os terminais, que não sabe de qual sessão veio o aviso. Por isso, dentro do Termo ele roda com `--no-daemon`, a opção oficial que usa um processo próprio:

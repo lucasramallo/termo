@@ -20,11 +20,12 @@ import { isAlive, unix, until } from './test-support/engine'
 import { FAKE_AGENT } from './test-support/fake-agent'
 
 it('takes for a notice of the hooks only the status of an agent that runs', () => {
-  const agent = { name: 'codex', status: 'failed', since: 1, detail: null } as const
+  const agent = { name: 'codex', status: 'working', since: 1, detail: null } as const
   const updated = (change: Partial<Session>) =>
     reportingAgent({ event: 'session.updated', data: { id: 1, status: 'running', ...change } as Session })
   expect(updated({ agent })).toBe('codex')
   // Opened by Termo, and it exited with an error.
+  expect(updated({ agent: { ...agent, status: 'failed' } })).toBeUndefined()
   expect(updated({ agent, status: 'exited' })).toBeUndefined()
   expect(updated({ agent: null })).toBeUndefined()
   expect(updated({})).toBeUndefined()

@@ -222,10 +222,14 @@ impl State {
     /// Something short was typed to the agent, which may answer it.
     fn answer_agent(&mut self, id: u32, input: &[u8]) {
         #[cfg(unix)]
-        if let Some(entry) = self.sessions.get_mut(&id)
-            && let Some(owner) = &mut entry.owner
-        {
-            owner.activity.answer(input);
+        if let Some(entry) = self.sessions.get_mut(&id) {
+            if let Some(owner) = &mut entry.owner {
+                owner.activity.answer(input);
+            } else if input != b"\r" {
+                // A command in the terminal that a failed agent left behind means
+                // that the failure was seen.
+                return;
+            }
             self.refresh_agent(id, false);
         }
         #[cfg(windows)]
@@ -308,6 +312,16 @@ struct Report {
     event: AgentEvent,
 }
 
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct Ended {
+    session: u32,
+    key: String,
+    agent: AgentName,
+    pid: u32,
+    code: i32,
+}
+
 /// Where the result of a request goes.
 struct Reply<'a> {
     client: &'a Arc<Client>,
@@ -361,6 +375,8 @@ impl Registry {
             "hello" => self.hello(&reply, params),
             // From `termod hook`, which has the key of the session instead.
             "agent.report" => self.report(&reply, params),
+            #[cfg(unix)]
+            "agent.ended" => self.agent_ended(&reply, params),
             _ if !lock(&self.state).clients.contains_key(&client.id) => {
                 Err(error("hello_required", "Envie hello antes."))
             }
@@ -669,13 +685,8 @@ impl Registry {
                 {
                     entry.owner = None;
                 }
-                let failure = tick
-                    .exit_code
-                    .filter(|code| !ending && !CLEAN_EXITS.contains(code));
-                let failed = agent_of(entry.info.kind).zip(failure).map(|(name, code)| {
-                    let detail = format!("Encerrado com código {code}");
-                    (name, AgentStatus::Failed, Some(detail))
-                });
+                let code = tick.exit_code.filter(|_| !ending);
+                let failed = failure_of(entry.info.kind, code);
                 let (_, attention) = entry.show_agent(failed, false);
                 let info = entry.info.clone();
                 state.broadcast("session.updated", info);
@@ -732,6 +743,40 @@ impl Registry {
             }
         };
         state.refresh_agent(session, asked);
+        Ok(())
+    }
+
+    /// The agent that a session was opened with is gone, and a shell takes its
+    /// place: from now on it is a terminal like any other.
+    #[cfg(unix)]
+    fn agent_ended(&self, reply: &Reply, params: Value) -> Result<()> {
+        let Ended {
+            session,
+            key,
+            agent,
+            pid,
+            code,
+        } = parse(params)?;
+        let mut state = lock(&self.state);
+        let ending = state.shutting_down;
+        let entry = state.entry(session)?;
+        if entry.key != key {
+            return Err(no_session());
+        }
+        reply.ok(json!({}));
+        let kind = entry.info.kind;
+        if ending || agent_of(kind) != Some(agent) || !entry.terminal.pty.has_process(pid) {
+            return Ok(());
+        }
+        entry.owner = None;
+        entry.info.kind = SessionKind::Shell;
+        if entry.info.title == initial_title(kind) {
+            entry.info.title = initial_title(SessionKind::Shell).into();
+        }
+        let (_, attention) = entry.show_agent(failure_of(kind, Some(code)), false);
+        let info = entry.info.clone();
+        state.broadcast("session.updated", info);
+        state.call_attention(session, attention);
         Ok(())
     }
 
@@ -934,6 +979,13 @@ fn initial_title(kind: SessionKind) -> &'static str {
         SessionKind::Claude => "Claude Code",
         SessionKind::Codex => "Codex",
     }
+}
+
+/// What to show of an agent that ended by itself: only a failure.
+fn failure_of(kind: SessionKind, code: Option<i32>) -> Shown {
+    let code = code.filter(|code| !CLEAN_EXITS.contains(code))?;
+    let detail = format!("Encerrado com código {code}");
+    Some((agent_of(kind)?, AgentStatus::Failed, Some(detail)))
 }
 
 fn agent_of(kind: SessionKind) -> Option<AgentName> {

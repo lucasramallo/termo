@@ -111,11 +111,37 @@ const CODEX_FUNCTION: &str = r#"() {
   command codex "$@"
 }"#;
 
-/// The same for a session of Codex, in whatever shell the person uses. Fish
-/// gives a meaning to backslashes, so there are none.
+/// Runs an agent and then leaves a terminal like any other in its place, in
+/// whatever shell the person uses. Fish gives a meaning to backslashes, so there
+/// are none. Ctrl+C is for the agent, which starts without the trap. An agent may
+/// leave the terminal as it was using it.
 #[cfg(unix)]
-const EXEC_CODEX: &str = "exec sh -c 'case \"$(command codex --help 2>/dev/null </dev/null)\" in \
-     *--no-daemon*) exec codex --no-daemon ;; *) exec codex ;; esac'";
+macro_rules! then_shell {
+    ($agent:literal, $run:literal) => {
+        concat!(
+            "exec sh -c 'trap : INT QUIT; modes=$(stty -g); ",
+            $run,
+            "; code=$?; stty \"$modes\"; ",
+            "test -z \"$TERMO_HOOK\" || \"$TERMO_HOOK\" ended ",
+            $agent,
+            " $code 2>/dev/null; exec \"${SHELL:-/bin/bash}\" -l'"
+        )
+    };
+}
+
+#[cfg(unix)]
+const RUN_CLAUDE: &str = then_shell!("claude", "command claude");
+
+#[cfg(unix)]
+const RUN_CODEX: &str = then_shell!("codex", "command codex");
+
+/// Like [`CODEX_FUNCTION`].
+#[cfg(unix)]
+const RUN_OWN_CODEX: &str = then_shell!(
+    "codex",
+    "case \"$(command codex --help 2>/dev/null </dev/null)\" in \
+     *--no-daemon*) command codex --no-daemon ;; *) command codex ;; esac"
+);
 
 /// Builds the command for `kind` from the environment of the engine.
 /// `codex_own_process` is the setting, which does nothing on Windows.
@@ -184,9 +210,9 @@ fn program_for(
     // interactive startup files, hence `-i`.
     let args: &[&str] = match kind {
         SessionKind::Shell => &["-l"],
-        SessionKind::Claude => &["-l", "-i", "-c", "exec claude"],
-        SessionKind::Codex if codex_own_process => &["-l", "-i", "-c", EXEC_CODEX],
-        SessionKind::Codex => &["-l", "-i", "-c", "exec codex"],
+        SessionKind::Claude => &["-l", "-i", "-c", RUN_CLAUDE],
+        SessionKind::Codex if codex_own_process => &["-l", "-i", "-c", RUN_OWN_CODEX],
+        SessionKind::Codex => &["-l", "-i", "-c", RUN_CODEX],
     };
     (shell, args)
 }
@@ -212,8 +238,9 @@ fn program_for(
             };
             (shell.into(), &["-NoLogo"])
         }
-        SessionKind::Claude => ("cmd.exe".into(), &["/c", "claude"]),
-        SessionKind::Codex => ("cmd.exe".into(), &["/c", "codex"]),
+        // Leaves a prompt when the agent ends.
+        SessionKind::Claude => ("cmd.exe".into(), &["/k", "claude"]),
+        SessionKind::Codex => ("cmd.exe".into(), &["/k", "codex"]),
     }
 }
 
@@ -470,8 +497,8 @@ mod tests {
         let env = env(&[("SHELL", "/bin/zsh")]);
         for (kind, args) in [
             (SessionKind::Shell, vec!["-l"]),
-            (SessionKind::Claude, vec!["-l", "-i", "-c", "exec claude"]),
-            (SessionKind::Codex, vec!["-l", "-i", "-c", "exec codex"]),
+            (SessionKind::Claude, vec!["-l", "-i", "-c", RUN_CLAUDE]),
+            (SessionKind::Codex, vec!["-l", "-i", "-c", RUN_CODEX]),
         ] {
             let command = command_for(kind, &env, false);
             assert_eq!(command.program, "/bin/zsh");
@@ -497,7 +524,10 @@ mod tests {
                 .insert(CODEX_FUNCTION_VAR.into(), CODEX_FUNCTION.into());
             assert_eq!(own.env, shared.env);
         }
-        assert!(!EXEC_CODEX.contains('\\'), "{EXEC_CODEX}");
+        for script in [RUN_CLAUDE, RUN_CODEX, RUN_OWN_CODEX] {
+            assert!(!script.contains('\\'), "{script}");
+            assert_eq!(script.matches('\'').count(), 2, "{script}");
+        }
     }
 
     #[cfg(unix)]
@@ -519,9 +549,9 @@ mod tests {
         assert_eq!(shell.args, ["-NoLogo"]);
         let claude = command_for(SessionKind::Claude, &env(&[]), true);
         assert_eq!(claude.program, "cmd.exe");
-        assert_eq!(claude.args, ["/c", "claude"]);
+        assert_eq!(claude.args, ["/k", "claude"]);
         let codex = command_for(SessionKind::Codex, &env(&[]), true);
-        assert_eq!(codex.args, ["/c", "codex"]);
+        assert_eq!(codex.args, ["/k", "codex"]);
     }
 
     #[test]

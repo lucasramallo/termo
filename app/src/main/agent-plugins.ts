@@ -136,11 +136,12 @@ type Inspection =
   | (Failure & { /** Whether the agent may exist. */ present: boolean })
 
 /**
- * The agent whose hooks are behind an event, if any. The failure of a session
- * that exited is worked out by the engine alone, without them.
+ * The agent whose hooks are behind an event, if any. A failure may be of one that
+ * ended with an error, which the engine works out without them.
  */
 export function reportingAgent({ event, data }: DaemonEvent): Agent | undefined {
-  return event === 'session.updated' && data.status === 'running' ? data.agent?.name : undefined
+  return event === 'session.updated' && data.status === 'running' && data.agent?.status !== 'failed'
+    ? data.agent?.name : undefined
 }
 
 export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {

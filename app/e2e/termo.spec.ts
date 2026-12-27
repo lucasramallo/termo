@@ -925,6 +925,29 @@ for (const [agent, kind] of [
   })
 }
 
+test('leaves a terminal in the pane when an agent ends', async ({ termo }) => {
+  await termo.activateClaude()
+  await termo.activateCodex()
+  await termo.addProject()
+  for (const kind of ['Claude Code', 'Codex'] as const) {
+    const agent = kind === 'Codex' ? 'codex' : 'claude'
+    await termo.newSession(kind)
+    const { id } = (await termo.state()).sessions.at(-1)!
+    await termo.run('/exit')
+    await expect
+      .poll(async () => (await termo.state()).sessions.at(-1))
+      .toMatchObject({ id, kind: 'shell', title: 'Terminal', status: 'running', agent: null })
+    // What was there stays, and the keyboard is already in the shell.
+    const pane = termo.page.locator('section.pane').last()
+    await expect.poll(() => termo.screen(pane)).toContain(`fake ${agent} ready`)
+    await expect(pane.locator('textarea')).toBeFocused()
+    await termo.run(`pwd > ${agent}-left`)
+    await termo.expectFile(`${agent}-left`, `${termo.project}\n`)
+  }
+  await termo.page.getByRole('button', { name: /^Agora/ }).click()
+  await expect(termo.page.getByText('Nenhum agent aberto.')).toBeVisible()
+})
+
 test('does not keep the status of an agent that was killed', async ({ termo }) => {
   await termo.activateClaude()
   await termo.addProject()
@@ -951,6 +974,11 @@ test('does not keep the status of an agent that was killed', async ({ termo }) =
   await expect(sidebar.getByRole('button', { name: /^testes/ })).toHaveAccessibleName('testes')
   await termo.run('echo back > back')
   await termo.expectFile('back', 'back\n')
+  // So is the other, once the failure was seen.
+  await termo.page.keyboard.press('Alt+2')
+  await termo.run('echo again > again')
+  await termo.expectFile('again', 'again\n')
+  await termo.expectStatus(opened, undefined)
 })
 
 test('keeps what the agents were doing while the app is closed', async ({ termo }) => {
