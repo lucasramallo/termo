@@ -160,12 +160,12 @@ Confirma a base antes de construir. **Só roda com autorização da pessoa.** Us
 - Sessão aberta como agent que sai com código diferente de 0, 129, 130 e 143, sem pedido de encerrar, vira `failed`. Ao sair sem erro, `agent` vira `null`.
 - `session.attention` sai na mudança de status e liga `unread`. `session.updated` só sai se algo mudou.
 
-- [ ] Testes de `agent.rs` para cada linha acima, incluindo dois subagents com pedidos ao mesmo tempo.
-- [ ] Testes de `termod hook` contra o binário real: caminho feliz, motor parado, motor que não responde, JSON inválido e variáveis ausentes. Sempre código 0 e saída vazia.
-- [ ] Testes do servidor: chave errada, `/clear`, agent dentro de agent, dono encerrado à força, e status mantido depois de desconectar e reconectar.
-- [ ] Teste do servidor compartilhado: um processo separado, com as variáveis de uma sessão, não muda o status dela.
-- [ ] Testes da função do bash com um `codex` falso, para cada forma de chamar, e com a configuração ligada e desligada.
-- [ ] Teste de que duas sessões recebem chaves diferentes e nenhuma `TERMO_*` do motor vaza.
+- [x] Testes de `agent.rs` para cada linha acima, incluindo dois subagents com pedidos ao mesmo tempo.
+- [x] Testes de `termod hook` contra o binário real: caminho feliz, motor parado, motor que não responde, JSON inválido e variáveis ausentes. Sempre código 0 e saída vazia.
+- [x] Testes do servidor: chave errada, `/clear`, agent dentro de agent, dono encerrado à força, e status mantido depois de desconectar e reconectar.
+- [x] Teste do servidor compartilhado: um processo separado, com as variáveis de uma sessão, não muda o status dela.
+- [x] Testes da função do bash com um `codex` falso, para cada forma de chamar, e com a configuração ligada e desligada.
+- [x] Teste de que duas sessões recebem chaves diferentes e nenhuma `TERMO_*` do motor vaza.
 
 ## Tarefa 3: plugins e instalação
 
@@ -193,8 +193,8 @@ interface AgentPlugins {
 - `active` fica salvo em `<dados>/agents.json` e volta a `available` se o plugin sumir.
 - No Windows, `states()` devolve `absent` nesta entrega: o comando do plugin ainda não tem versão testada para ele.
 
-- [ ] Testes com `claude` e `codex` falsos, que registram os argumentos: instalar, instalar de novo, atualizar, remover, erro do agent, agent ausente, prazo esgotado e pasta com espaço e aspas.
-- [ ] Teste do conteúdo exato dos hooks. Se ele mudar, o teste lembra que o Codex pedirá nova aprovação.
+- [x] Testes com `claude` e `codex` falsos, que registram os argumentos: instalar, instalar de novo, atualizar, remover, erro do agent, agent ausente, prazo esgotado e pasta com espaço e aspas.
+- [x] Teste do conteúdo exato dos hooks. Se ele mudar, o teste lembra que o Codex pedirá nova aprovação.
 
 ## Tarefa 4: lateral e notificações
 
@@ -208,9 +208,9 @@ interface AgentPlugins {
 - A notificação anterior da mesma sessão é fechada. Ver ou encerrar a sessão também fecha.
 - Clicar traz a janela e envia o canal `termo:open-session`, que chama `showSession`.
 
-- [ ] Testes das funções puras, do store e dos componentes, incluindo motor antigo sem os campos novos.
-- [ ] Testes de `notifications.ts` com `Notification` falso: com foco não notifica, troca a anterior, clique abre a sessão certa, sessão já encerrada não quebra.
-- [ ] Conferir screenshots contra o protótipo.
+- [x] Testes das funções puras, do store e dos componentes, incluindo motor antigo sem os campos novos.
+- [x] Testes de `notifications.ts` com `Notification` falso: com foco não notifica, troca a anterior, clique abre a sessão certa, sessão já encerrada não quebra.
+- [x] Conferir screenshots contra o protótipo.
 
 ## Tarefa 5: tela Agora
 
@@ -226,8 +226,8 @@ interface AgentPlugins {
 - O botão "Configurações", no fim da lateral, abre um diálogo com o estado dos avisos de cada agent, a remoção e a opção "Usar um processo próprio para o Codex". O texto da opção diz que, desligada, o Codex fica sem status, e que vale para sessões novas.
 - Com a opção desligada, o cartão do Codex não aparece em Agora.
 
-- [ ] Testes: ordem, abas "Por estado" e "Por projeto", contador, abrir sessão de outro projeto com foco no terminal, cada estado do cartão, inclusive erro, e ligar e desligar o processo próprio.
-- [ ] Conferir screenshots em 1440×900 e 900×600 contra o protótipo.
+- [x] Testes: ordem, abas "Por estado" e "Por projeto", contador, abrir sessão de outro projeto com foco no terminal, cada estado do cartão, inclusive erro, e ligar e desligar o processo próprio.
+- [x] Conferir screenshots em 1440×900 e 900×600 contra o protótipo.
 
 ## Tarefa 6: busca e atalhos
 
@@ -237,8 +237,8 @@ interface AgentPlugins {
 - Encontra sessões, projetos e ações: abrir Agora, nova sessão de cada tipo no projeto atual e adicionar projeto. Ignora acentos e maiúsculas. Sem texto, mostra primeiro o que precisa de você.
 - Setas, Enter e Esc. Ao fechar, o foco volta ao terminal.
 
-- [ ] Testes dos atalhos nos dois sistemas. Ctrl+K e Ctrl+J continuam indo para o programa.
-- [ ] Testes da busca, incluindo nenhum resultado e sessão encerrada com a busca aberta.
+- [x] Testes dos atalhos nos dois sistemas. Ctrl+K e Ctrl+J continuam indo para o programa.
+- [x] Testes da busca, incluindo nenhum resultado e sessão encerrada com a busca aberta.
 
 ## Tarefa 7: aviso de foco
 
@@ -248,7 +248,7 @@ interface AgentPlugins {
 - Terminado o histórico, o terminal envia uma vez o foco atual, se o modo estiver ligado.
 - Quando o último cliente se desanexa, o motor envia `ESC [ O` ao programa, se ele pediu o modo e ainda roda.
 
-- [ ] Testes: reconectar com o modo ligado não digita nada durante o histórico; com o modo desligado, nada é enviado; um segundo cliente ainda anexado evita o aviso.
+- [x] Testes: reconectar com o modo ligado não digita nada durante o histórico; com o modo desligado, nada é enviado; um segundo cliente ainda anexado evita o aviso.
 
 ## Tarefa 8: ponta a ponta e documentação
 
@@ -256,9 +256,9 @@ interface AgentPlugins {
 
 - Os agents falsos executam os hooks instalados pelo app, na ordem em que os reais os disparam.
 
-- [ ] Cenários: ativar pelo cartão; pedido de permissão em outro projeto aparece na lateral, em Agora e na notificação; clique abre a sessão certa; Enter muda para "Respondido"; agent digitado no Terminal; agent encerrado à força; fechar e reabrir mantém o status; remover preserva os hooks que já existiam.
-- [ ] Rodar toda a verificação: `cargo fmt --check`, clippy, `cargo test`, `typecheck`, `npm test`, `build` e `test:e2e`.
-- [ ] Revisão final do diff da entrega por um subagent que não a implementou, e correção do que ela encontrar.
-- [ ] Atualizar o README e o board, trocar as linhas tracejadas por contínuas, e rodar `lokke check`.
+- [x] Cenários: ativar pelo cartão; pedido de permissão em outro projeto aparece na lateral, em Agora e na notificação; clique abre a sessão certa; Enter muda para "Respondido"; agent digitado no Terminal; agent encerrado à força; fechar e reabrir mantém o status; remover preserva os hooks que já existiam.
+- [x] Rodar toda a verificação: `cargo fmt --check`, clippy, `cargo test`, `typecheck`, `npm test`, `build` e `test:e2e`.
+- [x] Revisão final do diff da entrega por um subagent que não a implementou, e correção do que ela encontrar.
+- [x] Atualizar o README e o board, trocar as linhas tracejadas por contínuas, e rodar `lokke check`.
 
 **Teste final, feito pela pessoa no app instalado:** ativar os dois agents, aprovar em `/hooks`, pedir uma permissão e uma pergunta a cada um, e clicar em uma notificação no GNOME.

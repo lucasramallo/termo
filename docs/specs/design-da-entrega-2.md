@@ -67,8 +67,6 @@ O protótipo usa Ctrl+K e Ctrl+J, mas essas teclas já têm função no terminal
 4. O motor confere a chave, calcula o status e avisa a janela.
 5. A janela atualiza a lateral e Agora. O processo principal decide se cabe uma notificação.
 
-As linhas tracejadas do desenho são novas nesta entrega.
-
 O motor é o dono do status e da bolinha. Assim, fechar e reabrir a janela não perde nada. Tudo fica só na memória, e do conteúdo do agent ele guarda apenas um resumo curto da ação atual.
 
 ### O hook nunca atrapalha o agent
@@ -154,6 +152,9 @@ O Codex usa esse dado para decidir quando emitir os próprios avisos.
 - Agents dentro do tmux ficam sem status, porque usam outro terminal.
 - No Codex, o status só começa no primeiro pedido, porque ele não avisa quando abre.
 - No Windows, os agents ficam sem status nesta entrega.
+- Uma permissão aprovada com o mouse continua pendente até a ferramenta terminar, porque só o teclado conta como resposta.
+- Um pedido bloqueado por um hook seu pode deixar o status em trabalhando até o próximo pedido.
+- Se um subagent for cancelado depois do fim da resposta, o status pode ficar em trabalhando até o próximo pedido.
 
 ## Pronto quando
 
