@@ -264,6 +264,64 @@ async fn kill_ends_the_job_of_an_interactive_shell() {
     eventually("the job to end", || !is_running(job));
 }
 
+fn state_of(pid: i32) -> String {
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("failed to run ps");
+    String::from_utf8_lossy(&ps.stdout).trim().to_owned()
+}
+
+#[tokio::test]
+async fn a_leader_that_stops_goes_on() {
+    // Like Claude Code on Ctrl+Z: its whole group, children included.
+    let session = spawn(
+        "stty -echo; sleep 600 & printf 'CHILD=%s;' $!; \
+         read -r _; kill -STOP 0; printf 'BACK;'; read -r _; exit 7",
+    );
+    let child = wait_number(&session, "CHILD").await;
+    session.write(Bytes::from_static(b"\n")).unwrap();
+    wait_text(&session, "BACK;").await;
+    eventually("the child to go on", || !state_of(child).starts_with('T'));
+    session.write(Bytes::from_static(b"\n")).unwrap();
+    assert_eq!(wait_exit(&session).await, Some(7));
+}
+
+#[tokio::test]
+async fn a_leader_that_keeps_stopping_is_not_resumed_in_a_hurry() {
+    let start = Instant::now();
+    let session = spawn("for i in 1 2 3 4 5 6; do kill -STOP $$; done; exit 7");
+    assert_eq!(wait_exit(&session).await, Some(7));
+    assert!(start.elapsed() >= Duration::from_millis(500));
+
+    // One that never gives up can still be ended.
+    let session = spawn("printf 'READY;'; while :; do kill -STOP $$; done");
+    wait_text(&session, "READY;").await;
+    session.kill();
+    assert_eq!(wait_exit(&session).await, Some(128 + 1));
+}
+
+#[tokio::test]
+async fn a_shell_keeps_its_stopped_jobs() {
+    let mut spec = spec("");
+    spec.command.program = "/bin/bash".into();
+    spec.command.args = ["--noprofile", "--norc", "-i"].map(Into::into).into();
+    let session = PtySession::spawn(spec).unwrap();
+    let write = |text: &'static str| session.write(Bytes::from_static(text.as_bytes())).unwrap();
+    write("sh -c 'printf \"JO\"\"B=%s;\" $$; read -r line; echo \"go\"\"t $line\"'\n");
+    let job = wait_number(&session, "JOB").await;
+    write("\x1a");
+    wait_text(&session, "Stopped").await;
+    // The shell itself goes on, and the job waits for it.
+    write("echo us''able\n");
+    wait_text(&session, "usable").await;
+    assert!(state_of(job).starts_with('T'), "{}", state_of(job));
+    write("fg\n");
+    eventually("the job to go on", || !state_of(job).starts_with('T'));
+    write("this\n");
+    wait_text(&session, "got this").await;
+}
+
 #[tokio::test]
 async fn kill_forces_processes_that_ignore_sighup() {
     // The leader dies from SIGHUP at once, the child needs SIGKILL.

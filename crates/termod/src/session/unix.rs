@@ -1,6 +1,7 @@
 //! Unix PTY. Each session has three threads:
 //!
-//! - *wait* learns that the process ended, tells the others and reaps it;
+//! - *wait* resumes the process if it stops, and when it ends tells the others
+//!   and reaps it;
 //! - *read* moves output to the history and publishes every tick;
 //! - *write* moves input from the queue to the terminal.
 //!
@@ -13,7 +14,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -23,6 +24,9 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, wa
 use super::{IO_CHUNK, InputQueue, Output, Result, SessionError, lock, spawn_thread};
 
 const KILL_GRACE: Duration = Duration::from_secs(2);
+
+/// Between two times that a process is resumed, for one that keeps stopping.
+const RESUME_INTERVAL: Duration = Duration::from_millis(100);
 
 /// More than the kernel keeps in a PTY (about 64 KiB). Bounds the last read
 /// when a background process keeps writing after the main one exited.
@@ -173,6 +177,18 @@ impl Shared {
         }
     }
 
+    /// Lets the process go on after it stopped, as Claude Code does on Ctrl+Z:
+    /// it leads the session, so there is no shell to run `fg`. The jobs that a
+    /// shell stopped are in groups of their own, and stay as they are.
+    fn resume(&self) {
+        // Held for the same reason as in `kill`.
+        let _group = lock(&self.group);
+        // Takes the news that it stopped, or waiting would return it again.
+        let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG;
+        let _ = waitid(WaitId::Pid(self.pid), options);
+        let _ = kill_process_group(self.pid, Signal::CONT);
+    }
+
     fn wake_reader(&self) {
         // A full socket means that a wake-up is already pending.
         let _ = (&self.reader_wake).write(&[0]);
@@ -186,10 +202,18 @@ fn wait_loop(
     exit_guard: UnixStream,
 ) {
     // Leaves the process as a zombie, which reserves its pid.
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
+    let mut resumed: Option<Instant> = None;
     let status = loop {
         match waitid(WaitId::Pid(shared.pid), options) {
             Err(Errno::INTR) => {}
+            Ok(Some(status)) if status.stopped() => {
+                if let Some(last) = resumed {
+                    std::thread::sleep(RESUME_INTERVAL.saturating_sub(last.elapsed()));
+                }
+                shared.resume();
+                resumed = Some(Instant::now());
+            }
             Ok(status) => break status,
             Err(_) => break None,
         }
