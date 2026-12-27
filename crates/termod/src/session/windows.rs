@@ -1,12 +1,17 @@
 //! Windows ConPTY. Its pipes cannot be polled, so the threads block in reads
 //! and writes and are released by closing the pseudo console, which the *wait*
 //! thread does as soon as the process ends.
+//!
+//! portable-pty creates the console with `PSEUDOCONSOLE_INHERIT_CURSOR`, which
+//! makes it ask where the cursor is and possibly hold all output until it gets
+//! an answer. The reader answers, see [`CursorQuery`].
 
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use super::cursor_query::CursorQuery;
 use super::{IO_CHUNK, InputQueue, Output, Result, SessionError, lock, spawn_thread};
 
 pub struct Pty {
@@ -60,13 +65,16 @@ impl Pty {
 
         let shared = pty.shared.clone();
         let queue = input.clone();
+        let result = output.clone();
         let started = spawn_thread(format!("pty-x-{pid}"), move || {
-            wait_loop(&shared, child, &queue)
+            wait_loop(&shared, child, &queue);
+            result.gone.send_replace(true);
         })
         .and_then(|()| {
             let shared = pty.shared.clone();
+            let queue = input.clone();
             spawn_thread(format!("pty-r-{pid}"), move || {
-                read_loop(&shared, reader, &output)
+                read_loop(&shared, reader, &output, &queue)
             })
         })
         .and_then(|()| spawn_thread(format!("pty-w-{pid}"), move || write_loop(&input, writer)));
@@ -107,8 +115,14 @@ fn wait_loop(shared: &Shared, mut child: Box<dyn Child + Send + Sync>, input: &I
     drop(master);
 }
 
-fn read_loop(shared: &Shared, mut reader: Box<dyn Read + Send>, output: &Output) {
+fn read_loop(
+    shared: &Shared,
+    mut reader: Box<dyn Read + Send>,
+    output: &Output,
+    input: &InputQueue,
+) {
     let mut chunk = vec![0; IO_CHUNK];
+    let mut query = CursorQuery::default();
     loop {
         let mut state = lock(&shared.state);
         while state.paused && state.exit.is_none() {
@@ -120,7 +134,16 @@ fn read_loop(shared: &Shared, mut reader: Box<dyn Read + Send>, output: &Output)
         drop(state);
         match reader.read(&mut chunk) {
             Ok(0) => break,
-            Ok(len) => output.push(&chunk[..len]),
+            Ok(len) => {
+                let (visible, reply) = query.filter(&chunk[..len]);
+                if let Some(reply) = reply {
+                    // Fails only if the process has already exited.
+                    let _ = input.push(reply);
+                }
+                if !visible.is_empty() {
+                    output.push(&visible);
+                }
+            }
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             // A broken pipe is how the end of the console shows up.
             Err(_) => break,

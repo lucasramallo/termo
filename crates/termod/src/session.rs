@@ -4,15 +4,19 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use bytes::Bytes;
 use portable_pty::{CommandBuilder, PtySize};
 use tokio::sync::watch;
 
 use crate::history::History;
+use crate::lock;
 use crate::protocol::{SessionKind, SessionStatus};
 
+#[cfg(any(windows, test))]
+#[path = "session/cursor_query.rs"]
+mod cursor_query;
 #[cfg(unix)]
 #[path = "session/unix.rs"]
 mod sys;
@@ -198,10 +202,15 @@ impl PtySession {
         self.pty.resize(pty_size(cols, rows))
     }
 
-    /// Asks the process to end and forces it after two seconds. Returns
-    /// immediately; the end is reported through [`subscribe`].
+    /// Asks the process group to end and forces it after two seconds. Returns
+    /// immediately; the end is reported through [`subscribe`] and [`gone`].
+    ///
+    /// Does nothing once the process has exited: background jobs that it left
+    /// behind are not signalled, because its process group may already belong
+    /// to somebody else.
     ///
     /// [`subscribe`]: PtySession::subscribe
+    /// [`gone`]: PtySession::gone
     pub fn kill(&self) {
         self.pty.kill();
     }
@@ -217,6 +226,21 @@ impl PtySession {
     /// all the output is available and `end` no longer changes.
     pub fn subscribe(&self) -> watch::Receiver<SessionTick> {
         self.output.tick.subscribe()
+    }
+
+    /// Waits until the process has exited and a pending [`kill`] was carried
+    /// through, which needs this program to stay alive.
+    ///
+    /// [`kill`]: PtySession::kill
+    pub async fn gone(&self) {
+        // Fails only without a sender, and `self` keeps it.
+        let _ = self.output.gone.subscribe().wait_for(|gone| *gone).await;
+    }
+
+    /// Offsets of the oldest byte stored and of the end of the output.
+    pub fn stored_range(&self) -> (u64, u64) {
+        let history = lock(&self.output.history);
+        (history.start(), history.end())
     }
 
     /// See [`History::read_from`].
@@ -239,19 +263,17 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn spawn_thread(name: String, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     std::thread::Builder::new().name(name).spawn(body)?;
     Ok(())
 }
 
-/// Written only by the reader thread, so ticks are always in order.
 struct Output {
     history: Mutex<History>,
+    /// Written only by the reader thread, so ticks are always in order.
     tick: watch::Sender<SessionTick>,
+    /// Set by the wait thread when it is done. See [`PtySession::gone`].
+    gone: watch::Sender<bool>,
 }
 
 impl Output {
@@ -263,6 +285,7 @@ impl Output {
                 status: SessionStatus::Running,
                 exit_code: None,
             }),
+            gone: watch::Sender::new(false),
         }
     }
 

@@ -108,8 +108,10 @@ impl Pty {
 
         let shared = pty.shared.clone();
         let queue = input.clone();
+        let result = output.clone();
         let started = spawn_thread(name("x"), move || {
-            wait_loop(&shared, child, &queue, exit_guard)
+            wait_loop(&shared, child, &queue, exit_guard);
+            result.gone.send_replace(true);
         })
         .and_then(|()| {
             let shared = pty.shared.clone();

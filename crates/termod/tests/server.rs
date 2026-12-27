@@ -1,0 +1,1142 @@
+//! The real engine, driven through its socket.
+#![cfg(unix)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use bytes::{Bytes, BytesMut};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use termod::protocol::{Frame, FrameCodec, MAX_FRAME_LEN};
+use tokio_util::codec::{Decoder, Encoder};
+
+const DEADLINE: Duration = Duration::from_secs(20);
+/// How long nothing may arrive before a stream counts as stopped.
+const QUIET: Duration = Duration::from_millis(400);
+const WINDOW: usize = 1024 * 1024;
+
+/// Directories of one test. The home is empty, so no personal setup runs.
+struct Sandbox {
+    root: TempDir,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let root = TempDir::with_prefix("termo-").unwrap();
+        for dir in ["home/bin", "data", "work"] {
+            fs::create_dir_all(root.path().join(dir)).unwrap();
+        }
+        fs::write(
+            root.path().join("home/.bash_profile"),
+            "PS1='$ '\nPATH=\"$HOME/bin:$PATH\"\nunset HISTFILE\n",
+        )
+        .unwrap();
+        // Never the real agents.
+        for agent in ["claude", "codex"] {
+            let path = root.path().join("home/bin").join(agent);
+            fs::write(&path, format!("#!/bin/sh\necho \"fake {agent}\"\nread _\n")).unwrap();
+            fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        Self { root }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        // The engine reports canonical paths, and /tmp is a link on macOS.
+        self.root.path().canonicalize().unwrap().join(name)
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.path("run/termod.sock")
+    }
+
+    fn command(&self, envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_termod"));
+        command
+            .arg("serve")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("LC_ALL", "C")
+            .env("SHELL", "/bin/bash")
+            .env("HOME", self.path("home"))
+            .env("TERMO_RUNTIME_DIR", self.path("run"))
+            .env("TERMO_DATA_DIR", self.path("data"))
+            .envs(envs.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        command
+    }
+
+    fn start(&self) -> Engine {
+        self.start_with(&[])
+    }
+
+    fn start_with(&self, envs: &[(&str, &str)]) -> Engine {
+        let mut child = self.command(envs).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let engine = Engine(child);
+        assert_eq!(line, "ready\n");
+        engine
+    }
+
+    fn connect(&self) -> Client {
+        Client::new(UnixStream::connect(self.socket()).unwrap())
+    }
+
+    fn client(&self) -> Client {
+        let mut client = self.connect();
+        client.ok("hello", json!({"protocol": 1}));
+        client
+    }
+}
+
+struct Engine(Child);
+
+impl Engine {
+    fn signal(&self, signal: &str) {
+        let status = Command::new("kill")
+            .args([signal, &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+
+    fn wait(&mut self) -> ExitStatus {
+        wait_for_exit(&mut self.0)
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            // SIGTERM lets the engine end the processes of its sessions.
+            self.signal("-TERM");
+            let start = Instant::now();
+            while matches!(self.0.try_wait(), Ok(None)) {
+                if start.elapsed() > DEADLINE {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+fn wait_for_exit(child: &mut Child) -> ExitStatus {
+    let mut status = None;
+    eventually("the engine to exit", || {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    status.unwrap()
+}
+
+fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(start.elapsed() < DEADLINE, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn is_running(pid: i32) -> bool {
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+/// Output received for a session since the last attach.
+#[derive(Default)]
+struct Received {
+    start: Option<u64>,
+    end: u64,
+    data: Vec<u8>,
+}
+
+struct Client {
+    stream: UnixStream,
+    buf: BytesMut,
+    next_id: u64,
+    responses: BTreeMap<u64, Value>,
+    events: VecDeque<(String, Value)>,
+    output: BTreeMap<u32, Received>,
+    /// Request and session of an attach without a reply yet.
+    attaching: Option<(u64, u32)>,
+    /// Acknowledge output as soon as it arrives.
+    auto_ack: bool,
+}
+
+impl Client {
+    fn new(stream: UnixStream) -> Self {
+        stream.set_write_timeout(Some(DEADLINE)).unwrap();
+        Self {
+            stream,
+            buf: BytesMut::new(),
+            next_id: 0,
+            responses: BTreeMap::new(),
+            events: VecDeque::new(),
+            output: BTreeMap::new(),
+            attaching: None,
+            auto_ack: true,
+        }
+    }
+
+    fn send(&mut self, frame: Frame) {
+        let mut wire = BytesMut::new();
+        FrameCodec.encode(frame, &mut wire).unwrap();
+        self.stream.write_all(&wire).unwrap();
+    }
+
+    fn send_request(&mut self, method: &str, params: Value) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(Frame::Json(
+            json!({"id": id, "method": method, "params": params}),
+        ));
+        id
+    }
+
+    fn input(&mut self, session: u32, data: &str) {
+        self.send(Frame::Input {
+            session,
+            data: Bytes::copy_from_slice(data.as_bytes()),
+        });
+    }
+
+    /// Receives one frame. `Ok(false)` if nothing came in time, an error once
+    /// the engine closed the connection.
+    fn receive(&mut self, wait: Duration) -> std::io::Result<bool> {
+        let deadline = Instant::now() + wait;
+        let frame = loop {
+            if let Some(frame) = FrameCodec.decode(&mut self.buf).unwrap() {
+                break frame;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            self.stream.set_read_timeout(Some(left))?;
+            let mut chunk = [0; 64 * 1024];
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(len) => self.buf.extend_from_slice(&chunk[..len]),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        };
+        match frame {
+            Frame::Json(mut value) => {
+                if let Some(id) = value.get("id").map(|id| id.as_u64().unwrap()) {
+                    if let Some((_, session)) =
+                        self.attaching.take_if(|(request, _)| *request == id)
+                    {
+                        // Until here it came from the previous attach.
+                        self.output.remove(&session);
+                    }
+                    self.responses.insert(id, value);
+                } else {
+                    let name = value["event"].as_str().unwrap().to_owned();
+                    self.events.push_back((name, value["data"].take()));
+                }
+            }
+            Frame::Output {
+                session,
+                offset,
+                data,
+            } => {
+                let received = self.output.entry(session).or_default();
+                assert!(!data.is_empty());
+                if received.start.is_none() {
+                    received.start = Some(offset);
+                    received.end = offset;
+                }
+                assert!(offset >= received.end, "output was repeated");
+                received.end = offset + data.len() as u64;
+                received.data.extend_from_slice(&data);
+                let end = received.end;
+                if self.auto_ack {
+                    self.send_request("session.ack", json!({"id": session, "offset": end}));
+                }
+            }
+            Frame::Input { .. } => panic!("the engine sent input"),
+        }
+        Ok(true)
+    }
+
+    /// Receives frames until `check` returns a value.
+    fn wait<T>(&mut self, what: &str, mut check: impl FnMut(&mut Self) -> Option<T>) -> T {
+        let start = Instant::now();
+        loop {
+            if let Some(value) = check(self) {
+                return value;
+            }
+            let left = DEADLINE.saturating_sub(start.elapsed());
+            if !self.receive(left).unwrap() {
+                let tails: Vec<_> = self
+                    .output
+                    .values()
+                    .map(|o| String::from_utf8_lossy(&o.data[o.data.len().saturating_sub(300)..]))
+                    .collect();
+                panic!("timed out waiting for {what}; output: {tails:?}");
+            }
+        }
+    }
+
+    fn response(&mut self, id: u64) -> Value {
+        self.wait("a response", |client| client.responses.remove(&id))
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.send_request(method, params);
+        let mut response = self.response(id);
+        if response.get("error").is_some() {
+            assert!(response.get("result").is_none());
+            assert!(!response["error"]["message"].as_str().unwrap().is_empty());
+            return Err(response["error"]["code"].as_str().unwrap().to_owned());
+        }
+        Ok(response
+            .get_mut("result")
+            .expect("neither result nor error")
+            .take())
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        self.call(method, params)
+            .unwrap_or_else(|code| panic!("{method} failed: {code}"))
+    }
+
+    fn err(&mut self, method: &str, params: Value) -> String {
+        match self.call(method, params) {
+            Err(code) => code,
+            Ok(value) => panic!("{method} should have failed, got {value}"),
+        }
+    }
+
+    fn event(&mut self, name: &str) -> Value {
+        self.wait(name, |client| {
+            let at = client.events.iter().position(|(event, _)| event == name)?;
+            client.events.remove(at).map(|(_, data)| data)
+        })
+    }
+
+    fn add_project(&mut self, path: &Path) -> String {
+        let project = self.ok("project.add", json!({"path": path}));
+        project["id"].as_str().unwrap().to_owned()
+    }
+
+    fn create(&mut self, project: &str, kind: &str) -> u32 {
+        let session = self.ok(
+            "session.create",
+            json!({"projectId": project, "kind": kind, "cols": 80, "rows": 24}),
+        );
+        session["id"].as_u64().unwrap() as u32
+    }
+
+    fn attach(&mut self, session: u32) -> (u64, u64) {
+        let id = self.send_request("session.attach", json!({"id": session}));
+        self.attaching = Some((id, session));
+        let range = self.response(id)["result"].take();
+        (
+            range["replayStart"].as_u64().unwrap(),
+            range["replayEnd"].as_u64().unwrap(),
+        )
+    }
+
+    fn data(&self, session: u32) -> &[u8] {
+        self.output.get(&session).map_or(&[], |o| &o.data)
+    }
+
+    fn wait_text(&mut self, session: u32, needle: &str) {
+        self.wait(needle, |client| {
+            client
+                .data(session)
+                .windows(needle.len())
+                .any(|part| part == needle.as_bytes())
+                .then_some(())
+        });
+    }
+
+    /// Runs `command` and waits for it to finish.
+    fn run(&mut self, session: u32, command: &str) {
+        // The echo of the command does not contain the text it prints.
+        self.input(session, &format!("{command}; echo DO''NE\n"));
+        self.wait_text(session, "DONE");
+    }
+
+    /// Receives until the engine has nothing more to send.
+    fn drain(&mut self) {
+        while self.receive(QUIET).unwrap() {}
+    }
+
+    fn assert_closed(&mut self) {
+        let start = Instant::now();
+        while start.elapsed() < DEADLINE {
+            if self.receive(DEADLINE).is_err() {
+                return;
+            }
+        }
+        panic!("the connection is still open");
+    }
+}
+
+/// A running engine with a greeted client and a project in `work`.
+fn setup() -> (Sandbox, Engine, Client, String) {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.start();
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    (sandbox, engine, client, project)
+}
+
+// Requests
+
+#[test]
+fn hello_is_required_first() {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.start();
+    let mut client = sandbox.connect();
+    assert_eq!(client.err("state", json!({})), "hello_required");
+    assert_eq!(client.err("nope", json!({})), "hello_required");
+    assert_eq!(client.err("hello", json!({})), "invalid_params");
+    assert_eq!(
+        client.err("hello", json!({"protocol": 2})),
+        "protocol_mismatch"
+    );
+    assert_eq!(client.err("state", json!({})), "hello_required");
+    assert_eq!(
+        client.ok("hello", json!({"protocol": 1})),
+        json!({"protocol": 1, "version": env!("CARGO_PKG_VERSION"), "pid": engine.0.id()})
+    );
+    assert_eq!(
+        client.ok("state", json!({})),
+        json!({"projects": [], "sessions": []})
+    );
+    assert_eq!(client.err("nope", json!({})), "unknown_method");
+}
+
+#[test]
+fn unusable_frames_close_only_their_connection() {
+    let sandbox = Sandbox::new();
+    let _engine = sandbox.start();
+    let mut healthy = sandbox.client();
+
+    let too_large = (MAX_FRAME_LEN as u32 + 1).to_be_bytes();
+    let bad: [&[u8]; 6] = [
+        &too_large,
+        b"\0\0\0\x02\x09x",
+        b"\0\0\0\x02\0{",
+        b"\0\0\0\x03\0[]",
+        b"\0\0\0\x0a\0{\"id\":1} ",
+        // Only the engine sends output.
+        b"\0\0\0\x0d\x01\0\0\0\x01\0\0\0\0\0\0\0\0",
+    ];
+    for bytes in bad {
+        let mut client = sandbox.client();
+        client.stream.write_all(bytes).unwrap();
+        client.assert_closed();
+        healthy.ok("state", json!({}));
+    }
+}
+
+#[test]
+fn projects_are_added_once_and_persisted() {
+    let sandbox = Sandbox::new();
+    let mut engine = sandbox.start();
+    let mut client = sandbox.client();
+    let work = sandbox.path("work");
+    let project = client.ok("project.add", json!({"path": work}));
+    assert_eq!(project["name"], "work");
+    assert_eq!(project["path"], json!(work));
+    assert_eq!(project["color"], "#4f9dff");
+    assert_eq!(client.event("project.added"), project);
+
+    // The same directory through another path.
+    let link = sandbox.path("link");
+    std::os::unix::fs::symlink(&work, &link).unwrap();
+    assert_eq!(client.ok("project.add", json!({"path": link})), project);
+
+    fs::write(sandbox.path("file"), "").unwrap();
+    for path in ["file", "missing"] {
+        assert_eq!(
+            client.err("project.add", json!({"path": sandbox.path(path)})),
+            "not_a_directory"
+        );
+    }
+    for params in [json!({}), json!({"path": 1}), json!({"path": "relative"})] {
+        assert_eq!(client.err("project.add", params), "invalid_params");
+    }
+
+    // The colors start over after the seventh.
+    let mut colors = vec![project["color"].clone()];
+    for i in 0..7 {
+        let dir = sandbox.path(&format!("work/{i}"));
+        fs::create_dir(&dir).unwrap();
+        colors.push(client.ok("project.add", json!({"path": dir}))["color"].take());
+    }
+    assert_eq!(
+        json!(colors),
+        json!([
+            "#4f9dff", "#9a78ff", "#35cfae", "#ff78b4", "#cbd65c", "#dfe3ea", "#7f96bd", "#4f9dff"
+        ])
+    );
+
+    let before = client.ok("state", json!({}));
+    assert_eq!(before["projects"].as_array().unwrap().len(), 8);
+    engine.signal("-TERM");
+    assert!(engine.wait().success());
+    let _engine = sandbox.start();
+    assert_eq!(sandbox.client().ok("state", json!({})), before);
+}
+
+#[test]
+fn projects_are_removed_only_without_running_sessions() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let session = client.create(&project, "shell");
+    let id = json!({"id": project});
+    assert_eq!(
+        client.err("project.remove", id.clone()),
+        "project_has_sessions"
+    );
+
+    client.input(session, "exit\n");
+    client.wait("the exit", |c| {
+        c.events
+            .iter()
+            .any(|(name, data)| name == "session.updated" && data["status"] == "exited")
+            .then_some(())
+    });
+    assert_eq!(client.ok("project.remove", id.clone()), json!({}));
+    assert_eq!(client.event("session.closed"), json!({"id": session}));
+    assert_eq!(client.event("project.removed"), id);
+    assert_eq!(client.err("project.remove", id), "not_found");
+    assert_eq!(client.err("project.remove", json!({})), "invalid_params");
+    let empty = json!({"projects": [], "sessions": []});
+    assert_eq!(client.ok("state", json!({})), empty);
+
+    let stored = fs::read_to_string(sandbox.path("data/projects.json")).unwrap();
+    assert!(!stored.contains("work"), "{stored}");
+}
+
+#[test]
+fn a_change_that_cannot_be_saved_is_refused() {
+    let (sandbox, _engine, mut client, _) = setup();
+    let before = client.ok("state", json!({}));
+    // A directory in the way of the file cannot be replaced.
+    let file = sandbox.path("data/projects.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("x")).unwrap();
+    assert_eq!(
+        client.err("project.add", json!({"path": sandbox.path("home")})),
+        "internal"
+    );
+    assert_eq!(client.ok("state", json!({})), before);
+}
+
+#[test]
+fn sessions_are_created_with_the_documented_fields() {
+    let (sandbox, _engine, mut client, project) = setup();
+    for (id, kind, title) in [
+        (1, "shell", "shell"),
+        (2, "claude", "Claude Code"),
+        (3, "codex", "Codex"),
+    ] {
+        let mut session = client.ok(
+            "session.create",
+            json!({"projectId": project, "kind": kind, "cols": 90, "rows": 25}),
+        );
+        assert_eq!(client.event("session.created"), session);
+        assert!(session["createdAt"].take().as_u64().unwrap() > 1_600_000_000_000);
+        assert_eq!(
+            session,
+            json!({
+                "id": id, "projectId": project, "kind": kind, "title": title,
+                "cwd": sandbox.path("work"), "status": "running", "exitCode": null,
+                "cols": 90, "rows": 25, "createdAt": null
+            })
+        );
+    }
+    for (id, agent) in [(2, "claude"), (3, "codex")] {
+        client.attach(id);
+        client.wait_text(id, &format!("fake {agent}"));
+    }
+    let state = client.ok("state", json!({}));
+    assert_eq!(state["sessions"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn session_create_reports_errors() {
+    let sandbox = Sandbox::new();
+    let _engine = sandbox.start_with(&[("SHELL", "/nonexistent-termo-shell")]);
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    let params =
+        |project: &str| json!({"projectId": project, "kind": "shell", "cols": 80, "rows": 24});
+
+    assert_eq!(client.err("session.create", params("nope")), "not_found");
+    assert_eq!(
+        client.err("session.create", params(&project)),
+        "spawn_failed"
+    );
+    for (name, value) in [
+        ("projectId", json!(1)),
+        ("kind", json!("vim")),
+        ("cols", json!(0)),
+        ("rows", json!(70000)),
+        ("rows", json!(null)),
+    ] {
+        let mut params = params(&project);
+        params[name] = value;
+        assert_eq!(client.err("session.create", params), "invalid_params");
+    }
+    fs::remove_dir(sandbox.path("work")).unwrap();
+    assert_eq!(
+        client.err("session.create", params(&project)),
+        "cwd_missing"
+    );
+    // A failed creation must not keep the project busy.
+    client.ok("project.remove", json!({"id": project}));
+}
+
+#[test]
+fn sessions_are_renamed_and_resized() {
+    let (_sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    let longest = "é".repeat(80);
+    for (title, stored) in [("  build  ", "build"), (&longest, &longest)] {
+        let session = client.ok("session.rename", json!({"id": id, "title": title}));
+        assert_eq!(session["title"], stored);
+        assert_eq!(client.event("session.updated"), session);
+    }
+    for title in [json!(""), json!("  "), json!("x".repeat(81)), json!(1)] {
+        assert_eq!(
+            client.err("session.rename", json!({"id": id, "title": title})),
+            "invalid_params"
+        );
+    }
+
+    client.attach(id);
+    let size = json!({"id": id, "cols": 100, "rows": 30});
+    assert_eq!(client.ok("session.resize", size), json!({}));
+    let updated = client.event("session.updated");
+    assert_eq!(
+        (&updated["cols"], &updated["rows"]),
+        (&json!(100), &json!(30))
+    );
+    client.input(id, "stty size\n");
+    client.wait_text(id, "30 100");
+    assert_eq!(
+        client.err("session.resize", json!({"id": id, "cols": 0, "rows": 30})),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn unknown_sessions_are_not_found() {
+    let (_sandbox, _engine, mut client, _) = setup();
+    for (method, params) in [
+        ("session.rename", json!({"id": 9, "title": "x"})),
+        ("session.close", json!({"id": 9})),
+        ("session.resize", json!({"id": 9, "cols": 80, "rows": 24})),
+        ("session.attach", json!({"id": 9})),
+        ("session.detach", json!({"id": 9})),
+        ("session.ack", json!({"id": 9, "offset": 0})),
+    ] {
+        assert_eq!(client.err(method, params), "not_found", "{method}");
+        assert_eq!(client.err(method, json!({})), "invalid_params", "{method}");
+    }
+    // Input has no reply: it is dropped and the connection goes on.
+    client.input(9, "x");
+    client.ok("state", json!({}));
+}
+
+#[test]
+fn exited_sessions_stay_until_closed() {
+    let (_sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    client.input(id, "echo by''e; exit 3\n");
+    let updated = client.event("session.updated");
+    assert_eq!(updated["status"], "exited");
+    assert_eq!(updated["exitCode"], 3);
+    assert_eq!(client.ok("state", json!({}))["sessions"], json!([updated]));
+
+    let (_, end) = client.attach(id);
+    client.wait("the replay", |c| {
+        (c.output.get(&id)?.end == end).then_some(())
+    });
+    client.wait_text(id, "bye");
+    assert_eq!(client.ok("session.close", json!({"id": id})), json!({}));
+    assert_eq!(client.event("session.closed"), json!({"id": id}));
+    assert_eq!(client.ok("state", json!({}))["sessions"], json!([]));
+}
+
+#[test]
+fn close_ends_the_process_group() {
+    let (_sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    client.input(id, "sh -c 'echo \"PI\"\"D=$$;\"; exec sleep 600'\n");
+    let pid = client.wait("the pid", |c| {
+        let text = String::from_utf8_lossy(c.data(id)).into_owned();
+        let (_, rest) = text.split_once("PID=")?;
+        rest.split_once(';')?.0.parse().ok()
+    });
+    assert!(is_running(pid));
+    client.ok("session.close", json!({"id": id}));
+    client.event("session.closed");
+    eventually("the process to end", || !is_running(pid));
+}
+
+// Output
+
+#[test]
+fn session_survives_disconnect() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    client.run(id, "echo fir''st");
+    client.wait_text(id, "first");
+    drop(client);
+
+    let mut client = sandbox.client();
+    let state = client.ok("state", json!({}));
+    assert_eq!(state["sessions"][0]["status"], "running");
+    let (start, end) = client.attach(id);
+    assert_eq!(start, 0);
+    client.wait("the replay", |c| {
+        (c.output.get(&id)?.end >= end).then_some(())
+    });
+    client.wait_text(id, "first");
+    client.input(id, "echo sec''ond\n");
+    client.wait_text(id, "second");
+}
+
+#[test]
+fn replay_and_live_output_join_without_loss() {
+    let (sandbox, _engine, mut typist, project) = setup();
+    let id = typist.create(&project, "shell");
+    typist.attach(id);
+    // Below the size of the history, so that nothing may be missing. The empty
+    // line keeps the first number apart from what the shell prints before it.
+    typist.input(id, "echo; seq 100000 250000 | tr -d '\\r'; echo DO''NE\n");
+
+    // Attach over and over while the output is coming.
+    let mut viewer = sandbox.client();
+    let mut attaches = 0;
+    loop {
+        let (start, end) = viewer.attach(id);
+        attaches += 1;
+        assert_eq!(start, 0);
+        viewer.wait("the replay", |c| match c.output.get(&id) {
+            Some(output) => {
+                assert_eq!(output.start, Some(start));
+                (output.end >= end).then_some(())
+            }
+            None => (end == 0).then_some(()),
+        });
+        let seen = String::from_utf8_lossy(viewer.data(id)).into_owned();
+        if seen.contains("DONE") {
+            break;
+        }
+    }
+    assert!(attaches >= 1);
+    typist.wait_text(id, "DONE");
+    for client in [&typist, &viewer] {
+        let text = String::from_utf8_lossy(client.data(id)).into_owned();
+        let numbers: Vec<u32> = text
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        assert!(numbers.iter().copied().eq(100_000..=250_000));
+        let output = &client.output[&id];
+        assert_eq!(output.end - output.start.unwrap(), output.data.len() as u64);
+    }
+}
+
+#[test]
+fn flood_respects_ack_window() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    client.auto_ack = false;
+    client.attach(id);
+    client.input(id, "yes\n");
+    client.wait("a full window", |c| {
+        (c.data(id).len() >= WINDOW).then_some(())
+    });
+    client.drain();
+    assert_eq!(client.data(id).len(), WINDOW);
+
+    // The terminal itself is not being read either.
+    let mut other = sandbox.client();
+    let (_, end) = other.attach(id);
+    other.drain();
+    assert_eq!(other.attach(id).1, end);
+    other.ok("session.detach", json!({"id": id}));
+
+    // These are ignored: backwards, and beyond what was sent.
+    let sent = client.output[&id].end;
+    for offset in [0, sent + 1, u64::MAX] {
+        client.ok("session.ack", json!({"id": id, "offset": offset}));
+    }
+    client.drain();
+    assert_eq!(client.data(id).len(), WINDOW);
+
+    let half = client.output[&id].start.unwrap() + WINDOW as u64 / 2;
+    client.ok("session.ack", json!({"id": id, "offset": half}));
+    client.wait("the rest of the window", |c| {
+        (c.data(id).len() >= WINDOW + WINDOW / 2).then_some(())
+    });
+    client.drain();
+    assert_eq!(client.data(id).len(), WINDOW + WINDOW / 2);
+
+    // Ctrl+C gets through while the output is stopped.
+    client.input(id, "\x03");
+    client.auto_ack = true;
+    let end = client.output[&id].end;
+    client.ok("session.ack", json!({"id": id, "offset": end}));
+    client.run(id, "echo sto''pped");
+    client.wait_text(id, "stopped");
+}
+
+#[test]
+fn a_full_client_stops_holding_the_session_when_it_leaves() {
+    let (sandbox, _engine, mut reader, project) = setup();
+    let id = reader.create(&project, "shell");
+    reader.attach(id);
+    let fill = |mut client: Client| {
+        client.auto_ack = false;
+        client.attach(id);
+        client.wait("a full window", |c| {
+            (c.data(id).len() >= WINDOW).then_some(())
+        });
+        client
+    };
+    let resumes = |reader: &mut Client| {
+        let end = reader.output[&id].end;
+        reader.wait("more output", |c| {
+            (c.output[&id].end > end + 4 * WINDOW as u64).then_some(())
+        });
+    };
+    reader.input(id, "yes\n");
+
+    let mut stuck = fill(sandbox.client());
+    reader.drain();
+    stuck.ok("session.detach", json!({"id": id}));
+    resumes(&mut reader);
+
+    let stuck = fill(stuck);
+    reader.drain();
+    drop(stuck);
+    resumes(&mut reader);
+
+    // Attaching again starts a new window.
+    let mut stuck = fill(sandbox.client());
+    reader.drain();
+    stuck.auto_ack = true;
+    stuck.attach(id);
+    resumes(&mut reader);
+}
+
+#[test]
+fn a_client_that_reads_nothing_blocks_nobody() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    let mut deaf = sandbox.client();
+    deaf.attach(id);
+    client.input(id, "yes\n");
+
+    // Other sessions work, and so does everything else.
+    let other = client.create(&project, "shell");
+    client.attach(other);
+    client.run(other, "echo ali''ve");
+    client.wait_text(other, "alive");
+
+    // Events for the deaf client pile up to a limit, and then it is dropped.
+    let title = "🚀".repeat(80);
+    let start = Instant::now();
+    let mut renames = 0;
+    let closed = |deaf: &Client| {
+        // Writing fails once the engine closed its end.
+        (&deaf.stream).write_all(b"").is_err()
+            || rustix::event::poll(
+                &mut [rustix::event::PollFd::new(
+                    &deaf.stream,
+                    rustix::event::PollFlags::empty(),
+                )],
+                Some(&rustix::event::Timespec::default()),
+            )
+            .unwrap()
+                > 0
+    };
+    while !closed(&deaf) {
+        assert!(start.elapsed() < DEADLINE, "still open after {renames}");
+        let last = (0..200)
+            .map(|_| client.send_request("session.rename", json!({"id": other, "title": title})))
+            .last()
+            .unwrap();
+        client.response(last);
+        client.responses.clear();
+        client.events.clear();
+        renames += 200;
+    }
+    assert!(engine.is_running());
+    client.ok("state", json!({}));
+}
+
+#[test]
+fn two_clients_receive_events() {
+    let (sandbox, _engine, mut first, project) = setup();
+    let mut second = sandbox.client();
+    let mut silent = sandbox.connect();
+
+    let id = second.create(&project, "shell");
+    first.ok("session.rename", json!({"id": id, "title": "x"}));
+    second.ok("session.close", json!({"id": id}));
+    first.ok("project.remove", json!({"id": project}));
+    for client in [&mut first, &mut second] {
+        assert_eq!(client.event("session.created")["id"], id);
+        assert_eq!(client.event("session.updated")["title"], "x");
+        assert_eq!(client.event("session.closed"), json!({"id": id}));
+        assert_eq!(client.event("project.removed"), json!({"id": project}));
+    }
+    // No events before `hello`.
+    silent.err("state", json!({}));
+    assert!(silent.events.is_empty());
+}
+
+#[test]
+fn two_clients_have_their_own_offsets() {
+    let (sandbox, _engine, mut first, project) = setup();
+    let id = first.create(&project, "shell");
+    first.attach(id);
+    first.run(id, "echo o''ne");
+    let mut second = sandbox.client();
+    second.attach(id);
+    second.wait_text(id, "one");
+    second.input(id, "echo t''wo\n");
+    first.wait_text(id, "two");
+    second.wait_text(id, "two");
+    second.ok("session.detach", json!({"id": id}));
+    let before = second.data(id).len();
+    first.run(id, "echo thr''ee");
+    first.wait_text(id, "three");
+    second.ok("state", json!({}));
+    assert_eq!(second.data(id).len(), before);
+}
+
+// Life of the engine
+
+#[test]
+fn second_daemon_exits() {
+    let sandbox = Sandbox::new();
+    let mut engine = sandbox.start();
+    let inode = fs::metadata(sandbox.socket()).unwrap().ino();
+    let mut second = sandbox.command(&[]).spawn().unwrap();
+    assert!(wait_for_exit(&mut second).success());
+    let mut stdout = String::new();
+    second.stdout.unwrap().read_to_string(&mut stdout).unwrap();
+    assert_eq!(stdout, "");
+    assert_eq!(fs::metadata(sandbox.socket()).unwrap().ino(), inode);
+    assert!(engine.is_running());
+    sandbox.client();
+}
+
+#[test]
+fn simultaneous_starts_leave_one_engine() {
+    let sandbox = Sandbox::new();
+    let children: Vec<_> = (0..8)
+        .map(|_| sandbox.command(&[]).spawn().unwrap())
+        .collect();
+    let mut engines: Vec<_> = children.into_iter().map(Engine).collect();
+    eventually("a single engine", || {
+        let running: Vec<bool> = engines.iter_mut().map(Engine::is_running).collect();
+        running.into_iter().filter(|running| *running).count() == 1
+    });
+    eventually("the socket", || {
+        UnixStream::connect(sandbox.socket()).is_ok()
+    });
+    let pid = sandbox.connect().ok("hello", json!({"protocol": 1}))["pid"].take();
+    engines.retain_mut(Engine::is_running);
+    assert_eq!(engines.len(), 1);
+    assert_eq!(pid, engines[0].0.id());
+}
+
+#[test]
+fn stale_socket_is_replaced() {
+    let sandbox = Sandbox::new();
+    fs::create_dir(sandbox.path("run")).unwrap();
+    drop(UnixListener::bind(sandbox.socket()).unwrap());
+    assert!(sandbox.socket().exists());
+    let mut engine = sandbox.start();
+    sandbox.client();
+
+    // The lock of an engine that crashed is gone with it.
+    engine.0.kill().unwrap();
+    engine.wait();
+    assert!(sandbox.socket().exists());
+    let _engine = sandbox.start();
+    sandbox.client();
+}
+
+#[test]
+fn idle_exit() {
+    let sandbox = Sandbox::new();
+    let mut engine = sandbox.start_with(&[("TERMO_IDLE_MS", "100")]);
+    let stays = |engine: &mut Engine, mut busy: Option<&mut Client>| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            assert!(engine.is_running());
+            match &mut busy {
+                Some(client) => drop(client.receive(Duration::from_millis(20)).unwrap()),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    };
+    let mut client = sandbox.client();
+    stays(&mut engine, Some(&mut client));
+
+    let project = client.add_project(&sandbox.path("work"));
+    let id = client.create(&project, "shell");
+    drop(client);
+    stays(&mut engine, None);
+
+    // A session that exited does not count, even though it is still listed.
+    let mut client = sandbox.client();
+    client.input(id, "exit\n");
+    client.event("session.updated");
+    drop(client);
+    assert!(engine.wait().success());
+    assert!(!sandbox.socket().exists());
+}
+
+#[test]
+fn idle_exit_serves_whoever_connected() {
+    // Without any delay, the engine is always about to exit.
+    for _ in 0..25 {
+        let sandbox = Sandbox::new();
+        let mut engine = sandbox.start_with(&[("TERMO_IDLE_MS", "0")]);
+        let start = Instant::now();
+        while let Ok(stream) = UnixStream::connect(sandbox.socket()) {
+            Client::new(stream).ok("hello", json!({"protocol": 1}));
+            if start.elapsed() > Duration::from_millis(100) {
+                break;
+            }
+        }
+        assert!(engine.wait().success());
+    }
+}
+
+#[test]
+fn sigterm_ends_the_sessions() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    // A job that ignores SIGHUP: only the SIGKILL after the grace ends it.
+    client.input(
+        id,
+        "exec sh -c 'trap \"\" HUP; sleep 600 & echo \"PI\"\"D=$!;\"; trap - HUP; wait'\n",
+    );
+    let pid = client.wait("the pid", |c| {
+        let text = String::from_utf8_lossy(c.data(id)).into_owned();
+        let (_, rest) = text.split_once("PID=")?;
+        rest.split_once(';')?.0.parse().ok()
+    });
+    assert!(is_running(pid));
+    engine.signal("-TERM");
+    assert!(engine.wait().success());
+    eventually("the job to end", || !is_running(pid));
+    assert!(!sandbox.socket().exists());
+}
+
+#[test]
+fn corrupt_store_is_preserved() {
+    let sandbox = Sandbox::new();
+    fs::write(sandbox.path("data/projects.json"), "{broken").unwrap();
+    let _engine = sandbox.start();
+    let mut client = sandbox.client();
+    assert_eq!(client.ok("state", json!({}))["projects"], json!([]));
+    client.add_project(&sandbox.path("work"));
+
+    let kept: Vec<_> = fs::read_dir(sandbox.path("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.strip_prefix("projects.json.corrupt-")
+                .is_some_and(|ms| ms.parse::<u64>().is_ok())
+        })
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "{broken");
+}
+
+#[test]
+fn runtime_dir_is_0700() {
+    let sandbox = Sandbox::new();
+    let mode = || fs::metadata(sandbox.path("run")).unwrap().mode() & 0o777;
+    drop(sandbox.start());
+    assert_eq!(mode(), 0o700);
+    fs::set_permissions(sandbox.path("run"), PermissionsExt::from_mode(0o755)).unwrap();
+    drop(sandbox.start());
+    assert_eq!(mode(), 0o700);
+}
+
+#[test]
+fn the_runtime_dir_cannot_be_a_link() {
+    let sandbox = Sandbox::new();
+    std::os::unix::fs::symlink(sandbox.path("work"), sandbox.path("run")).unwrap();
+    let output = sandbox
+        .command(&[])
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn the_log_is_truncated_and_has_no_terminal_content() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.path("data/termod.log");
+    fs::write(&log, vec![b'x'; 5 * 1024 * 1024 + 1]).unwrap();
+    let engine = sandbox.start();
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    client.run(id, "echo hush''hush");
+    client.input(id, "exit\n");
+    client.event("session.updated");
+    client.input(id, "hushhush");
+    client.ok("state", json!({}));
+    drop(client);
+    drop(engine);
+
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.len() < 10_000 && !text.starts_with('x'));
+    assert!(
+        text.contains("input"),
+        "the dropped input is missing: {text}"
+    );
+    assert!(!text.contains("hush"), "{text}");
+}
