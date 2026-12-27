@@ -144,7 +144,9 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
 
   const folderOf = (agent: Agent) => join(dataDir, 'agent-plugins', agent)
   const run = (agent: Agent, args: string[], talk?: Talk) =>
-    runInShell([agent, ...args], env, talk ? Math.min(timeoutMs, TRUST_TIMEOUT_MS) : timeoutMs, talk)
+    talk
+      ? runInShell([agent, ...args], { ...env, ...NO_REMOTE_CONTROL }, Math.min(timeoutMs, TRUST_TIMEOUT_MS), talk)
+      : runInShell([agent, ...args], env, timeoutMs)
 
   function setActive(agent: Agent, value: boolean): void {
     if (active.has(agent) === value) return
@@ -425,6 +427,8 @@ function replaceFile(dataDir: string, path: string, content: string): void {
 
 /** Shorter than for a command: without an answer the state is only less precise. */
 const TRUST_TIMEOUT_MS = 20_000
+/** Only for that process: with remote control on, it would offer itself to the other devices of the person. */
+const NO_REMOTE_CONTROL = { CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' }
 /** For a program to exit after its input is closed. */
 const EXIT_MS = 2000
 /** For the last output, when something left behind by the shell holds the pipes. */

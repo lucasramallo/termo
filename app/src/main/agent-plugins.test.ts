@@ -137,6 +137,9 @@ const commands = {
         if (method !== 'hooks/list') return
         if (trust === 'silent') return
         if (ready !== 2) return say({ id, error: { message: 'Not initialized' } })
+        if (process.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED !== '1') {
+          return say({ id, error: { message: 'It could turn on the remote control' } })
+        }
         const hook = (pluginId, trustStatus) => ({ pluginId, trustStatus, currentHash: 'sha256:0' })
         const hooks = [hook(null, 'untrusted'), hook('termo-status@termo', 'trusted'), hook('termo-status@termo', trust)]
         say({ id, result: { data: [{ cwd: process.cwd(), hooks, warnings: [], errors: [] }] } })
