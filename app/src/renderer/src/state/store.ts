@@ -2,7 +2,17 @@
 // change here through its events. The rest is the layout and passing UI state.
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import type { DaemonEvent, Layout, Project, Result, Session, SessionKind, TermoApi } from '../../../shared/api'
+import type {
+  DaemonEvent,
+  EngineSnapshot,
+  Layout,
+  Project,
+  Result,
+  Session,
+  SessionKind,
+  Settings,
+  TermoApi
+} from '../../../shared/api'
 import { clampSplit, DEFAULT_SPLIT, hideSession, neighbour, pruneLayout, showSession, swapPanes } from './panes'
 
 const SAVE_DELAY_MS = 300
@@ -18,6 +28,7 @@ export type DialogState =
 interface EngineState {
   projects: Project[]
   sessions: Session[]
+  settings: Settings
 }
 
 export interface State extends EngineState {
@@ -35,7 +46,12 @@ export interface State extends EngineState {
   toast: { id: number; text: string } | null
   /** Grows when the focus should go to the terminal of the focused pane. */
   focusRequest: number
+  /** The window has the focus and its page is visible. */
+  windowActive: boolean
 }
+
+/** Of the engine, also when it is from before they existed. */
+const defaultSettings: Settings = { codexOwnProcess: true }
 
 const initial: State = {
   phase: 'connecting',
@@ -43,12 +59,14 @@ const initial: State = {
   restarting: false,
   projects: [],
   sessions: [],
+  settings: defaultSettings,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
   focusedId: null,
   maximized: false,
   dialog: null,
   toast: null,
-  focusRequest: 0
+  focusRequest: 0,
+  windowActive: false
 }
 
 export const currentProject = (state: State): Project | undefined =>
@@ -64,30 +82,39 @@ export function focusedPane(state: State): number | null {
   return panes.find((id) => id === state.focusedId) ?? panes[0] ?? null
 }
 
-/** The terminals take care of what was skipped. */
-type StateEvent = Exclude<DaemonEvent, { event: 'session.skipped' }>
+/** The session in front of the person, whose news they see as they happen. */
+export function viewedSession(state: State): number | null {
+  return state.windowActive && state.phase === 'ready' ? focusedPane(state) : null
+}
 
 /** Taking the same event twice changes nothing. */
-function applyEvent({ projects, sessions }: EngineState, { event, data }: StateEvent): EngineState {
+function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineState {
+  const { projects, sessions, settings } = engine
   const upsert = <T extends { id: unknown }>(list: T[], item: T) =>
     list.some(({ id }) => id === item.id) ? list.map((old) => (old.id === item.id ? item : old)) : [...list, item]
   switch (event) {
     case 'project.added':
-      return { projects: upsert(projects, data), sessions }
+      return { projects: upsert(projects, data), sessions, settings }
     case 'project.removed':
       return {
         projects: projects.filter(({ id }) => id !== data.id),
-        sessions: sessions.filter(({ projectId }) => projectId !== data.id)
+        sessions: sessions.filter(({ projectId }) => projectId !== data.id),
+        settings
       }
     case 'session.created':
     case 'session.updated':
-      return { projects, sessions: upsert(sessions, data) }
+      return { projects, sessions: upsert(sessions, data), settings }
     case 'session.closed':
-      return { projects, sessions: sessions.filter(({ id }) => id !== data.id) }
+      return { projects, sessions: sessions.filter(({ id }) => id !== data.id), settings }
+    case 'settings.updated':
+      return { projects, sessions, settings: data }
+    default:
+      // For the terminals, for the notifications, or from a newer engine.
+      return engine
   }
 }
 
-function targetExists(dialog: DialogState, { projects, sessions }: EngineState): boolean {
+function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
@@ -102,10 +129,15 @@ export function createStore(api: TermoApi) {
 
   /** The load under way, and the events that arrived during it. */
   let loading: Promise<void> | undefined
-  let early: StateEvent[] = []
+  let early: DaemonEvent[] = []
 
   /** Sessions created here that no terminal attached to yet. */
   const unseen = new Set<number>()
+
+  /** Those told to the engine as seen that are still unread here. */
+  const reported = new Set<number>()
+  /** To be opened once there is a state. */
+  let requested: number | undefined
 
   let layoutLoaded = false
   /** The saved panes hold ids of an engine that is gone. */
@@ -125,6 +157,19 @@ export function createStore(api: TermoApi) {
       saveTimer = setTimeout(saveNow, SAVE_DELAY_MS)
     }
     for (const listener of listeners) listener()
+    reportSeen()
+  }
+
+  /** Tells the engine once for each time that a session calls for attention. */
+  function reportSeen(): void {
+    for (const id of reported) {
+      if (!state.sessions.some((session) => session.id === id && session.unread)) reported.delete(id)
+    }
+    const viewed = viewedSession(state)
+    if (viewed === null || reported.has(viewed)) return
+    if (!state.sessions.some(({ id, unread }) => id === viewed && unread)) return
+    reported.add(viewed)
+    api.seen(viewed)
   }
 
   function saveNow(): void {
@@ -171,13 +216,14 @@ export function createStore(api: TermoApi) {
     const [result, saved] = await Promise.all([api.state(), layoutLoaded ? null : api.loadLayout()])
     if (!isCurrent()) return
     if (!result.ok) return fail(result.message)
-    const engine = early.reduce(applyEvent, result.value)
+    const engine = early.reduce(applyEvent, { settings: defaultSettings, ...result.value })
     let layout = saved ?? state.layout
     if (saved) savedLayout = JSON.stringify(saved)
     if (panesAreStale) layout = { ...layout, panes: {} }
     panesAreStale = false
     layoutLoaded = true
     set({ ...engine, layout: pruneLayout(layout, engine), phase: 'ready', failure: '' })
+    if (requested !== undefined) openRequested(requested)
   }
 
   function lose(): void {
@@ -185,6 +231,7 @@ export function createStore(api: TermoApi) {
     panesAreStale = true
     // The next engine uses the same ids.
     unseen.clear()
+    requested = undefined
     set({
       phase: 'lost',
       sessions: [],
@@ -195,8 +242,16 @@ export function createStore(api: TermoApi) {
     })
   }
 
+  /** From a notification. The session may be gone by now. */
+  function openRequested(id: number): void {
+    requested = undefined
+    if (state.phase === 'connecting') requested = id
+    if (!state.sessions.some((session) => session.id === id)) return
+    set({ dialog: null })
+    actions.showSession(id)
+  }
+
   function receive(event: DaemonEvent): void {
-    if (event.event === 'session.skipped') return
     if (loading) {
       early.push(event)
       return
@@ -204,7 +259,8 @@ export function createStore(api: TermoApi) {
     // Without a load under way the state is still to be asked for.
     if (state.phase !== 'ready') return
     const engine = applyEvent(state, event)
-    if (event.event === 'session.updated') return set(engine)
+    if (engine === state) return
+    if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
 
     const change: Partial<State> = { ...engine, layout: pruneLayout(state.layout, engine) }
     if (event.event === 'session.closed' && event.data.id === focusedPane(state)) {
@@ -376,13 +432,25 @@ export function createStore(api: TermoApi) {
       const saveIfHidden = () => {
         if (document.visibilityState === 'hidden') saveNow()
       }
+      const followWindow = () => {
+        const windowActive = document.hasFocus() && document.visibilityState === 'visible'
+        if (windowActive !== state.windowActive) set({ windowActive })
+      }
+      followWindow()
+      window.addEventListener('focus', followWindow)
+      window.addEventListener('blur', followWindow)
+      document.addEventListener('visibilitychange', followWindow)
       window.addEventListener('pagehide', saveNow)
       document.addEventListener('visibilitychange', saveIfHidden)
       stops = [
+        () => window.removeEventListener('focus', followWindow),
+        () => window.removeEventListener('blur', followWindow),
+        () => document.removeEventListener('visibilitychange', followWindow),
         () => window.removeEventListener('pagehide', saveNow),
         () => document.removeEventListener('visibilitychange', saveIfHidden),
         // Before asking for the state, so that nothing is missed in between.
         api.onEvent(receive),
+        api.onOpenSession(openRequested),
         api.onConnection((status) => {
           if (status === 'lost') lose()
           else if (status === 'connected') void ensureLoaded()

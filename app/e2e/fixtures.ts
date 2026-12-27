@@ -2,13 +2,14 @@
 // runs the tests is seen: not their home, shell, programs, display or clipboard.
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron, type ElectronApplication, expect, type Locator, type Page, test as base } from '@playwright/test'
 import { DaemonClient } from '../src/main/daemon-client'
 import { endpointPath } from '../src/main/daemon-process'
-import type { Session, TermoApi } from '../src/shared/api'
+import type { AgentStatus, Session, TermoApi } from '../src/shared/api'
 
 declare const window: { termo: TermoApi }
 
@@ -61,6 +62,8 @@ export class Termo {
       XDG_DATA_HOME: join(this.home, '.local/share'),
       SHELL: '/bin/bash',
       LANG: 'C.UTF-8',
+      // No bus, so no notification can reach the desktop of the person.
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(this.root, 'no-bus')}`,
       TERMO_RUNTIME_DIR: join(this.root, 'run'),
       TERMO_DATA_DIR: join(this.root, 'data'),
       // An engine without sessions ends by itself. One with a session running
@@ -96,8 +99,14 @@ export class Termo {
     })
     // The clipboard of the headless instance is already its own; this also keeps
     // every read and write of the app in a variable of the test.
-    await this.app.evaluate(({ clipboard, shell, dialog }, folder) => {
-      const state = globalThis as unknown as { clipboardText: string }
+    await this.app.evaluate(({ clipboard, shell, dialog, Notification }, folder) => {
+      const state = globalThis as unknown as { clipboardText: string; notifications: unknown[] }
+      // Kept instead of shown.
+      state.notifications = []
+      Notification.isSupported = () => true
+      Notification.prototype.show = function () {
+        state.notifications.push(this)
+      }
       state.clipboardText = ''
       clipboard.readText = (async () => state.clipboardText) as never
       clipboard.writeText = (async (text: string) => void (state.clipboardText = text)) as never
@@ -155,6 +164,42 @@ export class Termo {
     }
     process.kill(pid, 'SIGTERM')
     await expect.poll(() => isAlive(pid), { message: `engine ${pid} to stop` }).toBe(false)
+  }
+
+  /**
+   * From now on `claude` runs its hooks when told by `report`. The engine takes
+   * it for an agent and not for a shell: a script has its own name on Linux.
+   */
+  installReportingClaude(): void {
+    const script = [
+      '#!/bin/sh',
+      'events="$HOME/claude-$TERMO_SESSION"',
+      'mkfifo "$events"',
+      // For reading and writing, so that it never ends.
+      'exec 3<>"$events"',
+      'echo "fake claude ready"',
+      'while read -r event <&3; do',
+      '  case "$event" in',
+      '    exit*) exit "${event#exit }" ;;',
+      '  esac',
+      // As the plugin does.
+      '  printf %s "$event" >"$events.json"',
+      `  sh -c 'test -z "$TERMO_HOOK" || "$TERMO_HOOK" hook claude 2>/dev/null || true' <"$events.json"`,
+      'done',
+      ''
+    ].join('\n')
+    writeFileSync(join(this.home, 'bin', 'claude'), script)
+  }
+
+  /** Runs a hook in the `claude` of a session, until the engine shows its status. */
+  async report(session: number, event: Record<string, unknown>, status: AgentStatus): Promise<void> {
+    const line = `${JSON.stringify({ session_id: 'abc123', cwd: this.project, permission_mode: 'default', ...event })}\n`
+    const shown = async () => (await this.state()).sessions.find(({ id }) => id === session)?.agent?.status
+    // On a busy computer a notice may be lost, by design.
+    await expect(async () => {
+      await appendFile(join(this.home, `claude-${session}`), line)
+      await expect.poll(shown, { timeout: 3000 }).toBe(status)
+    }).toPass()
   }
 
   file(name: string): string {

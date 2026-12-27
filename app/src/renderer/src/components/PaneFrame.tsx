@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import type { Session } from '../../../shared/api'
-import { exitDescription, kindNames } from '../labels'
+import { exitDescription, kindNames, shownKind, statusNames } from '../labels'
 import { useStore } from '../state/store'
 import { Icon } from './Icon'
 import { RenameField, useRename } from './SessionTitle'
+import { StatusGlyph } from './StatusGlyph'
 
 interface Props {
   session: Session
@@ -27,7 +28,8 @@ interface Props {
 export function PaneFrame(props: Props) {
   const { session, position, count, area, focused, hidden, next, accepts, children } = props
   const { state, actions } = useStore()
-  const { id, title, kind, status } = session
+  const { id, title, status, agent } = session
+  const kind = shownKind(session)
   const rename = useRename(session)
   const alone = count === 1
   const kindName = kindNames[kind]
@@ -93,6 +95,12 @@ export function PaneFrame(props: Props) {
             }}
           >
             {title}
+          </span>
+        )}
+        {agent && (
+          <span className="pane-status">
+            <StatusGlyph status={agent.status} size={14} decorative />
+            {statusNames[agent.status]}
           </span>
         )}
         <span className="pane-meta">{meta.filter(Boolean).join(' · ')}</span>

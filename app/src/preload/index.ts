@@ -19,6 +19,7 @@ const api: TermoApi = {
   createSession: (params) => ipcRenderer.invoke(channels.createSession, params),
   renameSession: (id, title) => ipcRenderer.invoke(channels.renameSession, id, title),
   closeSession: (id) => ipcRenderer.invoke(channels.closeSession, id),
+  seen: (id) => ipcRenderer.send(channels.seen, id),
   resize: (id, cols, rows) => ipcRenderer.send(channels.resize, id, cols, rows),
   attach: (id) => ipcRenderer.invoke(channels.attach, id),
   detach: (id) => ipcRenderer.send(channels.detach, id),
@@ -47,6 +48,15 @@ const api: TermoApi = {
       listening = false
       stop()
     }
+  },
+  onOpenSession(callback) {
+    const take = async () => {
+      const id: number | undefined = await ipcRenderer.invoke(channels.requestedSession)
+      if (id !== undefined) callback(id)
+    }
+    const stop = listen(channels.openSession, () => void take())
+    void take()
+    return stop
   }
 }
 

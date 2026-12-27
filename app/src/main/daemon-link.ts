@@ -2,13 +2,15 @@
 // losing it and coming back. Nothing is kept from one engine to the next.
 
 import type { ConnectionStatus, Replay, Result } from '../shared/api'
-import type { DaemonEvent, Project, Session } from '../shared/protocol'
+import type { DaemonEvent, EngineSnapshot } from '../shared/protocol'
 import { connectionLost, type DaemonClient, DaemonError, type DaemonHandlers } from './daemon-client'
 
 export interface LinkOptions {
   connect(handlers: DaemonHandlers): Promise<DaemonClient>
   onStatus(status: ConnectionStatus): void
   onEvent(event: DaemonEvent): void
+  /** Each answer of `state()`. */
+  onState?(state: EngineSnapshot): void
   onOutput(id: number, offset: number, data: Buffer): void
 }
 
@@ -98,9 +100,11 @@ export class DaemonLink {
   }
 
   /** Waits for the connection being made, if any. */
-  async state(): Promise<Result<{ projects: Project[]; sessions: Session[] }>> {
+  async state(): Promise<Result<EngineSnapshot>> {
     await this.attempt
-    return this.request('state')
+    const result = await this.request<EngineSnapshot>('state')
+    if (result.ok) this.options.onState?.(result.value)
+    return result
   }
 
   async attach(id: number): Promise<Result<Replay>> {
@@ -118,6 +122,11 @@ export class DaemonLink {
   /** When the window goes away, so that no session stays paused for its acks. */
   detachAll(): void {
     for (const id of this.attached) this.detach(id)
+  }
+
+  /** An engine from before an update does not know it, which is fine. */
+  seen(id: number): void {
+    void this.request('session.seen', { id })
   }
 
   resize(id: number, cols: number, rows: number): void {

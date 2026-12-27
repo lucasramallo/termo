@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Layout } from '../../../shared/api'
-import { FakeTermo, project, session } from '../test-support/fake-termo'
-import { createStore, currentPanes, currentProject, focusedPane, type Store } from './store'
+import { FakeTermo, project, session, withAgent } from '../test-support/fake-termo'
+import { createStore, currentPanes, currentProject, focusedPane, type Store, viewedSession } from './store'
 
 const layout = (change: Partial<Layout> = {}): Layout => ({
   version: 1,
@@ -27,6 +27,7 @@ describe('store', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
     termo = new FakeTermo()
     termo.projects = [project('a'), project('b')]
     termo.sessions = [session(1, 'a'), session(2, 'a'), session(3, 'a'), session(4, 'b')]
@@ -38,6 +39,7 @@ describe('store', () => {
   afterEach(() => {
     store.stop()
     vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
   describe('loading', () => {
@@ -209,6 +211,128 @@ describe('store', () => {
       expect(currentProject(getState())?.id).toBe('b')
       expect(getState().layout).toMatchObject({ open: ['a', 'b'], panes: { a: [1, 2, 3], b: [4] } })
       expect(focusedPane(getState())).toBe(4)
+    })
+  })
+
+  describe('what the person has seen', () => {
+    const needs = { ...withAgent('needs'), unread: true }
+    /** The focus of the window, as the browser tells it. */
+    const focusWindow = (focused: boolean) => {
+      vi.mocked(document.hasFocus).mockReturnValue(focused)
+      window.dispatchEvent(new Event(focused ? 'focus' : 'blur'))
+    }
+
+    it('tells once that the focused session was seen, for each time it calls', async () => {
+      await start()
+      expect(viewedSession(getState())).toBe(1)
+      termo.update(1, needs)
+      expect(termo.called('seen')).toEqual([[1]])
+      // Still unread: the engine has not answered, or never will.
+      termo.update(1, { title: 'outro' })
+      actions.focusPaneAt(2)
+      actions.focusPaneAt(1)
+      expect(termo.called('seen')).toEqual([[1]])
+      termo.update(1, { unread: false })
+      termo.update(1, { unread: true })
+      expect(termo.called('seen')).toEqual([[1], [1]])
+    })
+
+    it('waits for the session to be focused', async () => {
+      await start()
+      termo.update(2, needs)
+      termo.update(4, needs)
+      expect(termo.called('seen')).toEqual([])
+      actions.focusPaneAt(2)
+      actions.showSession(4)
+      expect(termo.called('seen')).toEqual([[2], [4]])
+    })
+
+    it('waits for the window to have the focus and be visible', async () => {
+      await start()
+      focusWindow(false)
+      termo.update(1, needs)
+      expect(viewedSession(getState())).toBeNull()
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      focusWindow(true)
+      expect(termo.called('seen')).toEqual([])
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      expect(termo.called('seen')).toEqual([[1]])
+    })
+
+    it('tells it of what was unread at the start, and again to another engine', async () => {
+      termo.sessions = [session(1, 'a', needs)]
+      await start()
+      expect(termo.called('seen')).toEqual([[1]])
+      termo.crash()
+      termo.sessions = [session(1, 'a', needs)]
+      await actions.restart()
+      actions.showSession(1)
+      expect(termo.called('seen')).toEqual([[1], [1]])
+    })
+
+    it('says nothing to an engine from before the update', async () => {
+      await start()
+      termo.update(1, { title: 'outro' })
+      actions.focusPaneAt(2)
+      expect(termo.called('seen')).toEqual([])
+    })
+  })
+
+  describe('the events of the update', () => {
+    it('keeps the settings, with their default for an engine without them', async () => {
+      await start()
+      expect(getState().settings).toEqual({ codexOwnProcess: true })
+      termo.emit({ event: 'settings.updated', data: { codexOwnProcess: false } })
+      expect(getState().settings).toEqual({ codexOwnProcess: false })
+      termo.crash()
+      termo.settings = { codexOwnProcess: false }
+      await actions.restart()
+      expect(getState().settings).toEqual({ codexOwnProcess: false })
+    })
+
+    it('ignores the ones it does not need, also while loading', async () => {
+      const unknown = [
+        { event: 'session.attention', data: { id: 1, status: 'needs' } },
+        { event: 'session.skipped', data: { id: 1, offset: 5, prelude: '' } },
+        { event: 'something.new', data: {} }
+      ] as const
+      store.start()
+      for (const event of unknown) termo.emit(event as never)
+      await settle()
+      const before = getState()
+      expect(before.sessions).toHaveLength(4)
+      for (const event of unknown) termo.emit(event as never)
+      expect(getState()).toBe(before)
+    })
+  })
+
+  describe('a click on a notification', () => {
+    it('opens the session, in place of a dialog', async () => {
+      await start()
+      actions.openNewSession()
+      termo.openSession(4)
+      expect(getState()).toMatchObject({ dialog: null, layout: { projectId: 'b', panes: { b: [4] } } })
+      expect(focusedPane(getState())).toBe(4)
+    })
+
+    it('waits for the state', async () => {
+      store.start()
+      termo.openSession(4)
+      await settle()
+      expect(currentProject(getState())?.id).toBe('b')
+    })
+
+    it('changes nothing for a session that is gone, or of an engine that is', async () => {
+      await start()
+      const before = getState()
+      termo.openSession(99)
+      expect(getState()).toBe(before)
+      termo.crash()
+      termo.openSession(4)
+      termo.sessions = [session(4, 'b')]
+      await actions.restart()
+      expect(currentProject(getState())?.id).toBe('a')
     })
   })
 

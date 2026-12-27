@@ -1,17 +1,40 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { channels } from '../shared/api'
+import { type AgentPlugins, createAgentPlugins, reportingAgent } from './agent-plugins'
 import { DaemonLink } from './daemon-link'
 import { daemonPath, ensureDaemon } from './daemon-process'
 import { registerIpc } from './ipc'
+import { Notifications } from './notifications'
 import { isAllowedNavigation, windowOptions } from './window'
 
 let mainWindow: BrowserWindow | undefined
+let agentPlugins: AgentPlugins | undefined
 
 function send(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args)
 }
+
+function bringWindow(): void {
+  if (!mainWindow) return createWindow()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+const notifications = new Notifications({
+  Notification,
+  window: () => {
+    if (!mainWindow) return 'none'
+    return mainWindow.isFocused() && !mainWindow.isMinimized() ? 'active' : 'inactive'
+  },
+  onRequest: () => {
+    // Before the focus, or the session on screen until now would count as seen.
+    send(channels.openSession)
+    bringWindow()
+  }
+})
 
 const link = new DaemonLink({
   connect: (handlers) =>
@@ -24,8 +47,17 @@ const link = new DaemonLink({
       env: process.env,
       handlers
     }),
-  onStatus: (status) => send(channels.connection, status),
-  onEvent: (event) => send(channels.event, event),
+  onStatus: (status) => {
+    if (status === 'lost') notifications.forget()
+    send(channels.connection, status)
+  },
+  onEvent: (event) => {
+    send(channels.event, event)
+    notifications.receive(event)
+    const agent = reportingAgent(event)
+    if (agent) agentPlugins?.markActive(agent)
+  },
+  onState: (state) => notifications.learn(state),
   // A copy: the data is a view of a larger buffer, which would be sent whole.
   onOutput: (id, offset, data) => send(channels.output, id, offset, new Uint8Array(data))
 })
@@ -43,6 +75,8 @@ function createWindow(): void {
   window.webContents.on('render-process-gone', () => link.detachAll())
   window.on('closed', () => {
     mainWindow = undefined
+    // Without a window there are none, and a click would find nothing to bring.
+    notifications.closeAll()
     link.detachAll()
   })
 
@@ -55,22 +89,19 @@ function createWindow(): void {
 }
 
 function start(): void {
-  app.on('second-instance', () => {
-    if (!mainWindow) return createWindow()
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  })
+  app.on('second-instance', bringWindow)
 
   void app.whenReady().then(() => {
     // The default menu is in English and would steal terminal shortcuts such as Ctrl+W.
     // macOS keeps it, since copy, paste and quit depend on it there.
     if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
 
+    agentPlugins = createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env })
     registerIpc({
       ipcMain,
       window: () => mainWindow,
       link,
+      notifications,
       dataDir: app.getPath('userData'),
       dialog,
       shell,

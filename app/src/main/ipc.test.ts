@@ -42,6 +42,7 @@ describe('ipc', () => {
       request: record('request', ok),
       attach: record('attach', ok),
       detach: record('detach'),
+      seen: record('seen'),
       resize: record('resize'),
       ack: record('ack'),
       input: record('input'),
@@ -53,6 +54,7 @@ describe('ipc', () => {
       ipcMain: { handle: register, on: register },
       window: () => window,
       link: currentLink as DaemonLink,
+      notifications: { takeRequested: record('takeRequested', 7) },
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
       shell: { openExternal: async (url: string) => void calls.push(['open', url]) },
@@ -109,6 +111,7 @@ describe('ipc', () => {
     invoke(channels.resize, 1, 80.5, 24)
     invoke(channels.resize, 1, 80, 70000)
     invoke(channels.detach, '1')
+    invoke(channels.seen, -1)
     invoke(channels.ack, 1, -1)
     invoke(channels.input, 1, 5)
     invoke(channels.copy, 5)
@@ -132,6 +135,12 @@ describe('ipc', () => {
       ['request', 'session.create', { projectId: 'p', kind: 'codex', cols: 80, rows: 24 }],
       ['request', 'project.remove', { id: 'p' }]
     ])
+  })
+
+  it('forwards what was seen, and gives the session asked for in a notification', () => {
+    invoke(channels.seen, 3)
+    expect(invoke(channels.requestedSession)).toBe(7)
+    expect(calls).toEqual([['seen', 3], ['takeRequested']])
   })
 
   it('copies, pastes and keeps the layout', async () => {

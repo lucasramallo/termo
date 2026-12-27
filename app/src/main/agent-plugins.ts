@@ -9,9 +9,9 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { Result } from '../shared/api'
-import type { SessionKind } from '../shared/protocol'
+import type { AgentName, DaemonEvent } from '../shared/protocol'
 
-export type Agent = Exclude<SessionKind, 'shell'>
+export type Agent = AgentName
 
 /**
  * - `absent`: there is no such agent, or no support for it on this system
@@ -135,6 +135,14 @@ interface Installed {
 type Inspection =
   | { ok: true; plugin: Installed | undefined }
   | (Failure & { /** Whether the agent may exist. */ present: boolean })
+
+/**
+ * The agent whose hooks are behind an event, if any. The failure of a session
+ * that exited is worked out by the engine alone, without them.
+ */
+export function reportingAgent({ event, data }: DaemonEvent): Agent | undefined {
+  return event === 'session.updated' && data.status === 'running' ? data.agent?.name : undefined
+}
 
 export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
   const { platform = process.platform, timeoutMs = 60_000 } = options

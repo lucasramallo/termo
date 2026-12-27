@@ -1,7 +1,20 @@
 // A `window.termo` with the engine in memory. Like the real one, it sends the
 // events of a request before the reply.
 
-import type { ConnectionStatus, DaemonEvent, Layout, Project, Replay, Result, Session, TermoApi } from '../../../shared/api'
+import type {
+  Agent,
+  AgentStatus,
+  ConnectionStatus,
+  DaemonEvent,
+  EngineSnapshot,
+  Layout,
+  Project,
+  Replay,
+  Result,
+  Session,
+  Settings,
+  TermoApi
+} from '../../../shared/api'
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value })
 const failed = (message: string): Result<never> => ({ ok: false, code: 'test', message })
@@ -27,11 +40,18 @@ export const session = (id: number, projectId: string, more: Partial<Session> = 
   ...more
 })
 
+/** What a session has with an agent in it. */
+export const withAgent = (status: AgentStatus, more: Partial<Agent> = {}): Pick<Session, 'agent'> => ({
+  agent: { name: 'claude', status, since: 1, detail: null, ...more }
+})
+
 export class FakeTermo implements TermoApi {
   platform: TermoApi['platform'] = 'linux'
   projects: Project[] = []
   sessions: Session[] = []
   layout: Layout | null = null
+  /** Without them, it is an engine from before the update. */
+  settings: Settings | undefined
   status: ConnectionStatus = 'connected'
   /** What the folder picker gives. */
   picked: Project | null = null
@@ -46,6 +66,7 @@ export class FakeTermo implements TermoApi {
 
   private readonly eventListeners = new Set<(e: DaemonEvent) => void>()
   readonly outputListeners = new Set<(id: number, offset: number, data: Uint8Array) => void>()
+  private readonly openListeners = new Set<(id: number) => void>()
   private readonly statusListeners = new Set<(s: ConnectionStatus) => void>()
 
   called(name: keyof TermoApi): unknown[][] {
@@ -74,7 +95,15 @@ export class FakeTermo implements TermoApi {
   }
 
   state() {
-    return this.answer('state', [], () => ({ projects: [...this.projects], sessions: [...this.sessions] }))
+    return this.answer(
+      'state',
+      [],
+      (): EngineSnapshot => ({
+        projects: [...this.projects],
+        sessions: [...this.sessions],
+        ...(this.settings && { settings: this.settings })
+      })
+    )
   }
 
   addProject() {
@@ -150,6 +179,16 @@ export class FakeTermo implements TermoApi {
     return () => void this.statusListeners.delete(callback)
   }
 
+  onOpenSession(callback: (id: number) => void) {
+    this.openListeners.add(callback)
+    return () => void this.openListeners.delete(callback)
+  }
+
+  /** As a click on a notification does. */
+  openSession(id: number): void {
+    for (const listener of this.openListeners) listener(id)
+  }
+
   onOutput(callback: (id: number, offset: number, data: Uint8Array) => void) {
     this.outputListeners.add(callback)
     return () => void this.outputListeners.delete(callback)
@@ -167,6 +206,7 @@ export class FakeTermo implements TermoApi {
     return this.clipboard
   }
 
+  readonly seen = this.record('seen')
   readonly resize = this.record('resize')
   readonly detach = this.record('detach')
   readonly ack = this.record('ack')

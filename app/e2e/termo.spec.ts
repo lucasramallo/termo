@@ -587,3 +587,77 @@ test('keeps the menus inside a small window', async ({ termo }) => {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 600))
   await expect(menu).toBeHidden()
 })
+
+const PERMISSION = {
+  hook_event_name: 'PermissionRequest',
+  tool_name: 'Bash',
+  tool_input: { command: 'rm -rf node_modules', description: 'Remove node_modules directory' }
+}
+
+test('shows in the side bar that an agent of another project needs the person', async ({ termo }) => {
+  termo.installReportingClaude()
+  await termo.addProject('api')
+  await termo.newSession('Claude Code', 'deploy')
+  const [agent] = (await termo.state()).sessions
+  await termo.addProject('web')
+  await termo.newSession('Terminal', 'testes')
+
+  const { page } = termo
+  const sidebar = page.getByRole('navigation')
+  const row = sidebar.getByRole('button', { name: /^deploy/ })
+  await termo.report(agent!.id, { hook_event_name: 'UserPromptSubmit', prompt: 'limpe' }, 'working')
+  await expect(row).toHaveAccessibleName('deploy Trabalhando')
+  // The hooks work: this is what makes the app say that they are active.
+  await expect.poll(() => readFileSync(join(termo.root, 'data', 'agents.json'), 'utf8')).toContain('claude')
+  await termo.report(agent!.id, PERMISSION, 'needs')
+  await expect(row).toHaveAccessibleName('deploy Não lida Precisa de você')
+  await sidebar.getByRole('button', { name: 'Fechar api' }).click()
+  await expect(sidebar.getByRole('button', { name: 'api, sessão não lida', exact: true })).toBeVisible()
+  await sidebar.getByRole('button', { name: 'Abrir api' }).click()
+  // All of it without leaving the other project.
+  await expect(page.getByRole('heading', { level: 1, name: 'web' })).toBeVisible()
+
+  await row.click()
+  await expect(row).toHaveAccessibleName('deploy Precisa de você')
+  await expect(termo.pane('deploy')).toContainText('Precisa de você')
+  await expect
+    .poll(async () => (await termo.state()).sessions.find(({ id }) => id === agent!.id))
+    .toMatchObject({ unread: false, agent: { status: 'needs', detail: 'rm -rf node_modules' } })
+})
+
+test('notifies out of the window, and a click opens the session', async ({ termo }) => {
+  termo.installReportingClaude()
+  await termo.addProject('api')
+  await termo.newSession('Claude Code', 'deploy')
+  const [agent] = (await termo.state()).sessions
+  await termo.addProject('web')
+  await termo.newSession('Terminal', 'testes')
+
+  type Kept = { title: string; body: string; emit(event: string): void }
+  await termo.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.isFocused = () => false
+  })
+  const kept = () =>
+    termo.app.evaluate(() =>
+      (globalThis as unknown as { notifications: Kept[] }).notifications.map(({ title, body }) => [title, body])
+    )
+  await termo.report(agent!.id, PERMISSION, 'needs')
+  await expect.poll(kept).toEqual([['Claude Code precisa de você', 'api · deploy']])
+
+  await termo.app.evaluate(() => {
+    ;(globalThis as unknown as { notifications: Kept[] }).notifications[0]!.emit('click')
+  })
+  await expect(termo.page.getByRole('heading', { level: 1, name: 'api' })).toBeVisible()
+  await expect(termo.pane('deploy').locator('textarea')).toBeFocused()
+
+  // Of a page that is not there yet.
+  await termo.page.getByRole('navigation').getByRole('button', { name: 'web', exact: true }).click()
+  await termo.report(agent!.id, { hook_event_name: 'Stop', stop_hook_active: false }, 'done')
+  await expect.poll(async () => (await kept()).at(-1)).toEqual(['Claude Code terminou', 'api · deploy'])
+  await termo.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.webContents.reload()
+    ;(globalThis as unknown as { notifications: Kept[] }).notifications.at(-1)!.emit('click')
+  })
+  await expect(termo.page.getByRole('heading', { level: 1, name: 'api' })).toBeVisible()
+  await expect(termo.pane('deploy')).toBeVisible()
+})

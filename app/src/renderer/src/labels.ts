@@ -1,8 +1,19 @@
 // Names shown for projects and sessions.
 
-import type { Project, Session, SessionKind } from '../../shared/api'
+import type { AgentStatus, Project, Session, SessionKind } from '../../shared/api'
 
 export const kindNames: Record<SessionKind, string> = { claude: 'Claude Code', codex: 'Codex', shell: 'Terminal' }
+
+export const statusNames: Record<AgentStatus, string> = {
+  needs: 'Precisa de você',
+  working: 'Trabalhando',
+  done: 'Pronto para revisar',
+  failed: 'Falhou',
+  idle: 'Parado'
+}
+
+/** What runs in a session: a terminal is its agent while there is one. */
+export const shownKind = ({ kind, agent }: Session): SessionKind => agent?.name ?? kind
 
 /** In the order they are offered. */
 export const kinds: SessionKind[] = ['claude', 'codex', 'shell']

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import './test-support/fake-xterm'
 import { App } from './App'
 import { createStore, type Store } from './state/store'
-import { FakeTermo, project, session } from './test-support/fake-termo'
+import { FakeTermo, project, session, withAgent } from './test-support/fake-termo'
 import './test-support/dialog'
 
 describe('App', () => {
@@ -212,6 +212,81 @@ describe('App', () => {
       await user.click(inSidebar('Fechar build'))
       expect(termo.called('closeSession')).toEqual([[3]])
       expect(sidebar().queryByRole('button', { name: /^build/ })).toBeNull()
+    })
+  })
+
+  describe('the status of the agents', () => {
+    beforeEach(() => vi.spyOn(document, 'hasFocus').mockReturnValue(true))
+    afterEach(() => vi.restoreAllMocks())
+
+    const update = (...args: Parameters<FakeTermo['update']>) => act(() => void termo.update(...args))
+    const names = (element: Element) =>
+      [...element.querySelectorAll('[role=img]')].map((sign) => sign.getAttribute('aria-label'))
+    const paths = (element: Element) => element.querySelector('.icon path')!.getAttribute('d')
+
+    it('is part of the name of the row, for each one', async () => {
+      await openWithSessions()
+      for (const [status, text] of [
+        ['needs', 'Precisa de você'],
+        ['working', 'Trabalhando'],
+        ['done', 'Pronto para revisar'],
+        ['failed', 'Falhou'],
+        ['idle', 'Parado']
+      ] as const) {
+        update(2, withAgent(status))
+        expect(names(inSidebar(/^testes/))).toEqual([text])
+        expect(inSidebar(/^testes/).title).toContain(`testes (${text.toLowerCase()})`)
+        expect(screen.getByRole('region', { name: /^testes/ }).textContent).toContain(text)
+      }
+      update(2, { agent: null })
+      expect(names(inSidebar(/^testes/))).toEqual([])
+      // Nothing of this is announced as it happens.
+      expect(inSidebar(/^testes/).closest('[aria-live], [role=status], [role=alert]')).toBeNull()
+    })
+
+    it('has a dot apart, only until the session is seen', async () => {
+      await openWithSessions()
+      update(1, { ...withAgent('needs'), unread: true })
+      update(2, { ...withAgent('done'), unread: true })
+      expect(names(inSidebar(/^deploy/))).toEqual(['Precisa de você'])
+      expect(names(inSidebar(/^testes/))).toEqual(['Não lida', 'Pronto para revisar'])
+      await user.click(inSidebar(/^testes/))
+      expect(names(inSidebar(/^testes/))).toEqual(['Pronto para revisar'])
+      expect(termo.called('seen')).toEqual([[1], [2]])
+    })
+
+    it('shows the dot in a project only while it is closed', async () => {
+      await openWithSessions()
+      act(() => void termo.createSession({ projectId: 'web', kind: 'claude', cols: 80, rows: 24 }))
+      update(4, { ...withAgent('needs'), unread: true })
+      expect(inSidebar('web, sessão não lida').querySelector('.unread-dot')).toBeTruthy()
+      await user.click(inSidebar('Abrir web'))
+      expect(inSidebar('web').querySelector('.unread-dot')).toBeNull()
+      expect(names(inSidebar(/^claude/))).toEqual(['Não lida', 'Precisa de você'])
+      await user.click(inSidebar('Fechar web'))
+      update(4, { unread: false })
+      expect(inSidebar('web').querySelector('.unread-dot')).toBeNull()
+    })
+
+    it('gives a terminal the icon of its agent while it runs', async () => {
+      await openWithSessions()
+      const pane = screen.getByRole('region', { name: /^testes/ })
+      const terminal = paths(pane)
+      update(2, withAgent('idle'))
+      expect([paths(pane), paths(inSidebar(/^testes/))]).toEqual(Array(2).fill(paths(inSidebar(/^deploy/))))
+      expect(within(pane).getByText('Claude Code')).toBeTruthy()
+      update(2, { agent: null })
+      expect([paths(pane), paths(inSidebar(/^testes/))]).toEqual([terminal, terminal])
+    })
+
+    it('keeps the look of one that ended, with the failure if there was one', async () => {
+      await openWithSessions()
+      update(3, withAgent('failed'))
+      const row = inSidebar(/^build/)
+      expect(names(row)).toEqual(['Falhou'])
+      expect(row.textContent).toContain('código 2')
+      expect(row.closest('li')!.hasAttribute('data-exited')).toBe(true)
+      expect(row.title).toContain('build (falhou, encerrada, código 2)')
     })
   })
 

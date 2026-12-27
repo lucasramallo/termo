@@ -14,8 +14,21 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type Agent, createAgentPlugins, PLUGIN_VERSION, pluginFiles } from './agent-plugins'
+import type { Session } from '../shared/protocol'
+import { type Agent, createAgentPlugins, PLUGIN_VERSION, pluginFiles, reportingAgent } from './agent-plugins'
 import { isAlive, unix, until } from './test-support/engine'
+
+it('takes for a notice of the hooks only the status of an agent that runs', () => {
+  const agent = { name: 'codex', status: 'failed', since: 1, detail: null } as const
+  const updated = (change: Partial<Session>) =>
+    reportingAgent({ event: 'session.updated', data: { id: 1, status: 'running', ...change } as Session })
+  expect(updated({ agent })).toBe('codex')
+  // Opened by Termo, and it exited with an error.
+  expect(updated({ agent, status: 'exited' })).toBeUndefined()
+  expect(updated({ agent: null })).toBeUndefined()
+  expect(updated({})).toBeUndefined()
+  expect(reportingAgent({ event: 'session.attention', data: { id: 1, status: 'needs' } })).toBeUndefined()
+})
 
 describe('the files of the plugins', () => {
   const common = [

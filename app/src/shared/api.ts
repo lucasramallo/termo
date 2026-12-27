@@ -1,9 +1,19 @@
 // What the preload exposes to the renderer as `window.termo`, and the IPC
 // channels behind it.
 
-import type { DaemonEvent, Project, Session, SessionKind } from './protocol'
+import type {
+  Agent,
+  AgentName,
+  AgentStatus,
+  DaemonEvent,
+  EngineSnapshot,
+  Project,
+  Session,
+  SessionKind,
+  Settings
+} from './protocol'
 
-export type { DaemonEvent, Project, Session, SessionKind }
+export type { Agent, AgentName, AgentStatus, DaemonEvent, EngineSnapshot, Project, Session, SessionKind, Settings }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string }
 
@@ -44,13 +54,15 @@ export interface Layout {
 
 export interface TermoApi {
   platform: Platform
-  state(): Promise<Result<{ projects: Project[]; sessions: Session[] }>>
+  state(): Promise<Result<EngineSnapshot>>
   /** Opens the folder picker; the value is null if it is cancelled. */
   addProject(): Promise<Result<Project | null>>
   removeProject(id: string): Promise<Result<void>>
   createSession(p: { projectId: string; kind: SessionKind; cols: number; rows: number }): Promise<Result<Session>>
   renameSession(id: number, title: string): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
+  /** The person is looking at the session. */
+  seen(id: number): void
   resize(id: number, cols: number, rows: number): void
   attach(id: number): Promise<Result<Replay>>
   detach(id: number): void
@@ -65,6 +77,8 @@ export interface TermoApi {
   onEvent(cb: (e: DaemonEvent) => void): () => void
   onOutput(cb: (id: number, offset: number, data: Uint8Array) => void): () => void
   onConnection(cb: (s: ConnectionStatus) => void): () => void
+  /** A click on a notification, even one from before the page was there. */
+  onOpenSession(cb: (id: number) => void): () => void
 }
 
 export const channels = {
@@ -80,7 +94,9 @@ export const channels = {
   paste: 'termo:paste',
   restartDaemon: 'termo:restart-daemon',
   connectionStatus: 'termo:connection-status',
+  requestedSession: 'termo:requested-session',
   // Fire and forget.
+  seen: 'termo:seen',
   resize: 'termo:resize',
   detach: 'termo:detach',
   ack: 'termo:ack',
@@ -91,5 +107,7 @@ export const channels = {
   // From the main process to the renderer.
   event: 'termo:event',
   output: 'termo:output',
-  connection: 'termo:connection'
+  connection: 'termo:connection',
+  /** Without the id, which the page asks for: one that is loading would miss it. */
+  openSession: 'termo:open-session'
 } as const

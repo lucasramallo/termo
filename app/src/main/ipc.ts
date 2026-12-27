@@ -7,11 +7,13 @@ import type { Project, SessionKind } from '../shared/protocol'
 import { connectionLost } from './daemon-client'
 import type { DaemonLink } from './daemon-link'
 import { isLayout, loadLayout, saveLayout } from './layout-store'
+import type { Notifications } from './notifications'
 
 export interface IpcDependencies {
   ipcMain: Pick<IpcMain, 'handle' | 'on'>
   window(): BrowserWindow | undefined
   link: DaemonLink
+  notifications: Pick<Notifications, 'takeRequested'>
   /** Where the layout is kept. */
   dataDir: string
   dialog: Pick<Dialog, 'showOpenDialog'>
@@ -49,6 +51,7 @@ export function registerIpc(deps: IpcDependencies): void {
 
   handle(channels.state, invalid, () => link.state())
   handle(channels.connectionStatus, null, () => link.status)
+  handle(channels.requestedSession, undefined, () => deps.notifications.takeRequested())
   handle(channels.restartDaemon, invalid, () => link.connect())
 
   handle(channels.addProject, invalid, async (): Promise<Result<Project | null>> => {
@@ -84,6 +87,9 @@ export function registerIpc(deps: IpcDependencies): void {
 
   on(channels.detach, (id) => {
     if (isId(id)) link.detach(id)
+  })
+  on(channels.seen, (id) => {
+    if (isId(id)) link.seen(id)
   })
   on(channels.resize, (id, cols, rows) => {
     if (isId(id) && isSize(cols) && isSize(rows)) link.resize(id, cols, rows)

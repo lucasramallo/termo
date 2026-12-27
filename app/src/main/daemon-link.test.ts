@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ConnectionStatus } from '../shared/api'
-import type { DaemonEvent, Project, Session } from '../shared/protocol'
+import type { DaemonEvent, EngineSnapshot, Project, Session } from '../shared/protocol'
 import { DaemonLink } from './daemon-link'
 import { ensureDaemon } from './daemon-process'
 import { binary, failingBinary, type Sandbox, sandbox, stop, until } from './test-support/engine'
@@ -9,6 +9,7 @@ let box: Sandbox
 let engineBinary: string
 let statuses: ConnectionStatus[]
 let events: DaemonEvent[]
+let states: EngineSnapshot[]
 let outputs: number[]
 let link: DaemonLink
 
@@ -17,6 +18,7 @@ beforeEach(() => {
   engineBinary = binary
   statuses = []
   events = []
+  states = []
   outputs = []
   link = new DaemonLink({
     connect: async (handlers) => {
@@ -26,6 +28,7 @@ beforeEach(() => {
     },
     onStatus: (status) => statuses.push(status),
     onEvent: (event) => events.push(event),
+    onState: (state) => states.push(state),
     onOutput: (id) => outputs.push(id)
   })
 })
@@ -49,7 +52,9 @@ async function openShell(): Promise<Session> {
 describe('DaemonLink', () => {
   it('makes state() wait for the first connection', async () => {
     void link.connect()
-    await expect(link.state()).resolves.toEqual({ ok: true, value: { projects: [], sessions: [] } })
+    const value = { projects: [], sessions: [], settings: { codexOwnProcess: true } }
+    await expect(link.state()).resolves.toEqual({ ok: true, value })
+    expect(states).toEqual([value])
     expect(link.status).toBe('connected')
     expect(statuses).toEqual(['connected'])
   })
@@ -113,6 +118,7 @@ describe('DaemonLink', () => {
   it('ignores what has no answer while disconnected, and keeps nothing for later', async () => {
     link.input(1, Buffer.from('x'))
     link.resize(1, 10, 10)
+    link.seen(1)
     link.ack(1, 0)
     link.detach(1)
     link.detachAll()

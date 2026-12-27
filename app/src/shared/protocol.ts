@@ -7,6 +7,25 @@ export const MAX_FRAME_LEN = 8 * 1024 * 1024
 
 export type SessionKind = 'shell' | 'claude' | 'codex'
 
+export type AgentName = Exclude<SessionKind, 'shell'>
+
+/** `needs` waits for the person; `idle` has nothing to do. */
+export type AgentStatus = 'needs' | 'working' | 'done' | 'failed' | 'idle'
+
+export interface Agent {
+  name: AgentName
+  status: AgentStatus
+  /** When it got this status, in milliseconds since the Unix epoch. */
+  since: number
+  /** One short line. */
+  detail: string | null
+}
+
+export interface Settings {
+  /** Run Codex without the server that all the terminals share. */
+  codexOwnProcess: boolean
+}
+
 export interface Project {
   id: string
   name: string
@@ -26,6 +45,18 @@ export interface Session {
   rows: number
   /** Milliseconds since the Unix epoch. */
   createdAt: number
+  /** Null if nothing is known. An engine from before an update does not send it. */
+  agent?: Agent | null
+  /** The agent called for attention and nobody looked since. As old as `agent`. */
+  unread?: boolean
+}
+
+/** What `state` answers. */
+export interface EngineSnapshot {
+  projects: Project[]
+  sessions: Session[]
+  /** An engine from before an update does not send it. */
+  settings?: Settings
 }
 
 export type DaemonEvent =
@@ -34,6 +65,9 @@ export type DaemonEvent =
   | { event: 'session.created'; data: Session }
   | { event: 'session.updated'; data: Session }
   | { event: 'session.closed'; data: { id: number } }
+  /** After the `session.updated` with the same status. */
+  | { event: 'session.attention'; data: { id: number; status: AgentStatus } }
+  | { event: 'settings.updated'; data: Settings }
   /**
    * Only to a client attached to it that fell behind: the next output starts at
    * `offset`, with the modes that `prelude` sets.

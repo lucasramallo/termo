@@ -1,10 +1,12 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
-import { exitDescription, exitLabel, folderHint, kindNames, kinds } from '../labels'
-import { currentProject, focusedPane, useStore } from '../state/store'
+import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames } from '../labels'
+import { showsUnread } from '../state/attention'
+import { currentProject, focusedPane, useStore, viewedSession } from '../state/store'
 import { Icon, Logo } from './Icon'
 import { Menu, type MenuAnchor } from './Menu'
 import { RenameField, useRename } from './SessionTitle'
+import { StatusGlyph } from './StatusGlyph'
 
 export function Sidebar() {
   const { state, actions } = useStore()
@@ -48,6 +50,8 @@ function ProjectItem({ project }: { project: Project }) {
   const { id, name, path, color } = project
   const sessions = state.sessions.filter(({ projectId }) => projectId === id)
   const open = state.layout.open.includes(id)
+  // Open, each session shows its own.
+  const unread = !open && sessions.some((session) => showsUnread(session, viewedSession(state)))
   const hint = folderHint(project, state.projects)
   // With the path in the names of the actions too, if the folder name is not enough.
   const fullName = hint === undefined ? name : `${name}, ${hint}`
@@ -57,13 +61,14 @@ function ProjectItem({ project }: { project: Project }) {
         <button
           className="project-name"
           title={path}
-          aria-label={fullName}
+          aria-label={unread ? `${fullName}, sessão não lida` : fullName}
           aria-current={currentProject(state)?.id === id || undefined}
           onClick={() => actions.selectProject(id)}
         >
           <span className="swatch" style={{ color }} />
           <span className="name">{name}</span>
           {hint !== undefined && <span className="hint">{hint}</span>}
+          {unread && <span className="unread-dot" />}
         </button>
         {state.phase === 'ready' && (
           <>
@@ -140,12 +145,14 @@ function NewSessionButton({ projectId, label }: { projectId: string; label: stri
 
 function SessionItem({ session }: { session: Session }) {
   const { state, actions } = useStore()
-  const { id, title, kind, status } = session
+  const { id, title, status, agent } = session
+  const kind = shownKind(session)
   const rename = useRename(session)
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const button = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
   const exited = status === 'exited'
+  const notes = [agent ? statusNames[agent.status] : '', exited ? exitDescription(session) : ''].filter(Boolean)
 
   // After the field gives its place back to the button.
   useEffect(() => {
@@ -180,11 +187,16 @@ function SessionItem({ session }: { session: Session }) {
     )
   }
   return (
-    <li className="row session" data-exited={exited || undefined} onContextMenu={openMenu}>
+    <li
+      className="row session"
+      data-exited={exited || undefined}
+      data-status={agent?.status}
+      onContextMenu={openMenu}
+    >
       <button
         ref={button}
         className="session-name"
-        title={`${title}${exited ? ` (${exitDescription(session).toLowerCase()})` : ''}\nClique duas vezes ou F2 para renomear`}
+        title={`${title}${notes.length > 0 ? ` (${notes.join(', ').toLowerCase()})` : ''}\nClique duas vezes ou F2 para renomear`}
         aria-current={(currentProject(state)?.id === session.projectId && focusedPane(state) === id) || undefined}
         aria-keyshortcuts="F2"
         onClick={() => actions.showSession(id)}
@@ -194,6 +206,8 @@ function SessionItem({ session }: { session: Session }) {
         <Icon name={kind} size={13} />
         <span className="name">{title}</span>
         {exited && <span className="hint">{exitLabel(session)}</span>}
+        {showsUnread(session, viewedSession(state)) && <span className="unread-dot" role="img" aria-label="Não lida" />}
+        {agent && <StatusGlyph status={agent.status} size={13} />}
       </button>
       <button
         className="icon-button reveal"

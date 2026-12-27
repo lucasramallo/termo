@@ -20,6 +20,11 @@
   --ink-3: #a1a1a6;
   --ink-4: #8a8a90;
   --on-ink: #0b0b0c;
+  --needs: #f5b85a;
+  --working: #8ab4ff;
+  --done: #6fcf97;
+  --failed: #ff7a70;
+  --idle: #77777d;
   --mono: 'Geist Mono', ui-monospace, monospace;
   color-scheme: dark;
 }
@@ -84,6 +89,52 @@ select {
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
+}
+
+/* The status of an agent */
+.status-glyph {
+  flex: none;
+  stroke: var(--status);
+}
+[data-status='needs'] {
+  --status: var(--needs);
+}
+[data-status='working'] {
+  --status: var(--working);
+}
+[data-status='done'] {
+  --status: var(--done);
+}
+[data-status='failed'] {
+  --status: var(--failed);
+}
+[data-status='idle'] {
+  --status: var(--idle);
+}
+.status-glyph:is([data-status='needs'], [data-status='failed']) {
+  circle {
+    fill: var(--status);
+  }
+  path {
+    stroke: var(--on-ink);
+  }
+}
+.status-glyph[data-status='working'] circle {
+  stroke-dasharray: 23 12;
+  transform-origin: 8px 8px;
+  animation: turn 1.6s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.unread-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink);
 }
 
 /* Buttons */
@@ -255,6 +306,15 @@ select {
 }
 .session:has([aria-current]) {
   background: var(--selected);
+}
+/* The only status that goes beyond its sign: it is the one to be found at a glance. */
+.session[data-status='needs'] {
+  background: rgb(245 170 60 / 10%);
+  color: var(--ink);
+  font-weight: 500;
+}
+.session[data-status='needs']:is(:hover, :has([aria-current])) {
+  background: rgb(245 170 60 / 17%);
 }
 .session[data-exited] {
   color: var(--ink-4);
@@ -458,6 +518,15 @@ main {
   min-width: 0;
   color: var(--ink-4);
   font-size: 12px;
+}
+.pane-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
 }
 /* Over the end of the title, so that narrow panes still show it. */
 .pane-actions {
@@ -702,7 +771,8 @@ dialog::backdrop {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .toast {
+  .toast,
+  .status-glyph[data-status='working'] circle {
     animation: none;
   }
 }
