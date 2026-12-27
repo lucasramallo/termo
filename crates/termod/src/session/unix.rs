@@ -138,17 +138,22 @@ impl Pty {
     }
 
     pub fn kill(&self) {
-        let shared = &self.shared;
-        let mut group = lock(&shared.group);
+        self.shared.kill();
+    }
+}
+
+impl Shared {
+    fn kill(self: &Arc<Self>) {
+        let mut group = lock(&self.group);
         if group.reaped || group.kill_requested {
             return;
         }
         group.kill_requested = true;
         // Errors mean there is nobody left to signal.
-        let _ = kill_process_group(shared.pid, Signal::HUP);
+        let _ = kill_process_group(self.pid, Signal::HUP);
 
-        let killer = shared.clone();
-        let name = format!("pty-k-{}", shared.pid.as_raw_nonzero());
+        let killer = self.clone();
+        let name = format!("pty-k-{}", self.pid.as_raw_nonzero());
         let scheduled = spawn_thread(name, move || {
             std::thread::sleep(KILL_GRACE);
             let mut group = lock(&killer.group);
@@ -161,13 +166,11 @@ impl Pty {
             Ok(()) => group.kill_pending = true,
             // Without a thread to wait for the grace period, force it now.
             Err(_) => {
-                let _ = kill_process_group(shared.pid, Signal::KILL);
+                let _ = kill_process_group(self.pid, Signal::KILL);
             }
         }
     }
-}
 
-impl Shared {
     fn wake_reader(&self) {
         // A full socket means that a wake-up is already pending.
         let _ = (&self.reader_wake).write(&[0]);
@@ -210,7 +213,18 @@ fn wait_loop(
     group.reaped = true;
 }
 
-fn read_loop(shared: &Shared, mut master: &File, mut woken: &UnixStream, output: &Output) {
+/// `poll` that only fails for reasons that trying again would not solve.
+fn wait_ready(fds: &mut [PollFd], timeout: Option<&Timespec>) -> Result<(), Errno> {
+    loop {
+        match poll(fds, timeout) {
+            Ok(_) => return Ok(()),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn read_loop(shared: &Arc<Shared>, mut master: &File, mut woken: &UnixStream, output: &Output) {
     let mut chunk = vec![0; IO_CHUNK];
     let mut disconnected = false;
     let exit_code = loop {
@@ -233,7 +247,11 @@ fn read_loop(shared: &Shared, mut master: &File, mut woken: &UnixStream, output:
         } else if !shared.paused.load(Ordering::SeqCst) {
             fds.push(PollFd::new(master, PollFlags::IN));
         }
-        let _ = poll(&mut fds, retry.as_ref());
+        if wait_ready(&mut fds, retry.as_ref()).is_err() {
+            // Without a reader the process would hang on its next output.
+            shared.kill();
+            break *shared.exit.wait();
+        }
 
         if fds.get(1).is_some_and(|fd| !fd.revents().is_empty()) {
             match master.read(&mut chunk) {
@@ -275,7 +293,10 @@ fn write_loop(input: &InputQueue, mut master: &File, exited: &UnixStream) {
                     PollFd::new(&exited, PollFlags::IN),
                     PollFd::from_borrowed_fd(master.as_fd(), PollFlags::OUT),
                 ];
-                let _ = poll(&mut fds, None);
+                if wait_ready(&mut fds, None).is_err() {
+                    // Refuse further input instead of queueing it for nobody.
+                    return input.close();
+                }
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             // Nobody has the terminal open: there is no one to read this.

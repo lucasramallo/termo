@@ -188,14 +188,22 @@ async fn exit_while_paused_still_delivers_the_output() {
 
 #[tokio::test]
 async fn exit_does_not_wait_for_background_processes() {
-    // The survivor ignores SIGHUP and keeps the terminal open.
-    let session = spawn("(trap '' HUP; exec sleep 600) & printf 'BG=%s;' $!; exit 0");
-    assert_eq!(wait_exit(&session).await, Some(0));
+    // The survivor ignores SIGHUP and keeps the terminal open. The leader only
+    // exits once the survivor is ready, or its end could take it along.
+    let session = spawn(
+        "(trap '' HUP; printf 'READY;'; exec sleep 600) & printf 'BG=%s;' $!; read -r _; exit 0",
+    );
     let survivor = wait_number(&session, "BG").await;
+    wait_text(&session, "READY;").await;
+    session.write(Bytes::from_static(b"\n")).unwrap();
+    assert_eq!(wait_exit(&session).await, Some(0));
+
+    let survived = is_running(survivor);
     Command::new("kill")
         .args(["-9", &survivor.to_string()])
         .status()
         .unwrap();
+    assert!(survived, "the background process ended with the shell");
 }
 
 #[tokio::test]
