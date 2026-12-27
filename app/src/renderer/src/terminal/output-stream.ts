@@ -17,6 +17,11 @@ export interface StreamTarget {
   ack(offset: number): void
   /** The history is all on screen. Not called if there was none. */
   onReplayed(): void
+  /**
+   * All that was received is on screen, for the first time since the start or
+   * since a gap. The modes are then those of the program, not of its past.
+   */
+  onCaughtUp(): void
 }
 
 export class OutputStream {
@@ -26,6 +31,8 @@ export class OutputStream {
    * the program would take another answer for typing.
    */
   acceptsInput = false
+  /** See `onCaughtUp`. */
+  isCaughtUp = false
 
   private started = false
   private disposed = false
@@ -53,13 +60,17 @@ export class OutputStream {
     this.replayEnd = replayEnd
     this.replaying = replayStart < replayEnd
     this.acceptsInput = !this.replaying || (unseen && replayStart === 0)
-    if (prelude) this.target.write(new TextEncoder().encode(prelude), () => {})
+    this.isCaughtUp = false
+    if (prelude) this.target.write(new TextEncoder().encode(prelude), () => this.catchUp())
+    else this.catchUp()
   }
 
   /** The engine dropped what comes before `offset`, where `prelude` sets the modes. */
   skip(offset: number, prelude: string): void {
     if (!this.started || this.disposed || offset <= this.expected) return
     this.expected = offset
+    this.isCaughtUp = false
+    // Not caught up by itself: the output from `offset` on comes right behind.
     this.target.reset(prelude, () => this.advance(offset))
   }
 
@@ -77,6 +88,7 @@ export class OutputStream {
   dispose(): void {
     this.disposed = true
     this.acceptsInput = false
+    this.isCaughtUp = false
     clearTimeout(this.ackTimer)
   }
 
@@ -84,7 +96,16 @@ export class OutputStream {
     if (data.length === 0) return
     this.expected += data.length
     const end = this.expected
-    this.target.write(data, () => this.advance(end))
+    this.target.write(data, () => {
+      this.advance(end)
+      this.catchUp()
+    })
+  }
+
+  private catchUp(): void {
+    if (this.disposed || this.replaying || this.isCaughtUp || this.processed !== this.expected) return
+    this.isCaughtUp = true
+    this.target.onCaughtUp()
   }
 
   private advance(offset: number): void {

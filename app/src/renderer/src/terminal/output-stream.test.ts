@@ -10,11 +10,17 @@ describe('OutputStream', () => {
   let shown: { data: string; done: () => void }[]
   let acks: number[]
   let replayed: number
+  /** How many bytes were on screen each time it caught up. */
+  let caughtUp: number[]
+  let processed: number
   let stream: OutputStream
 
   /** The screen processes what is waiting. */
   const process = (count = Infinity) => {
-    for (const { done } of shown.splice(0, count)) done()
+    for (const { data, done } of shown.splice(0, count)) {
+      processed += data.length
+      done()
+    }
   }
   const waiting = () => shown.map(({ data }) => data)
 
@@ -23,11 +29,14 @@ describe('OutputStream', () => {
     shown = []
     acks = []
     replayed = 0
+    caughtUp = []
+    processed = 0
     stream = new OutputStream({
       write: (data, done) => shown.push({ data: text(data), done }),
       reset: (prelude, done) => shown.push({ data: `<reset>${prelude}`, done }),
       ack: (offset) => acks.push(offset),
-      onReplayed: () => (replayed += 1)
+      onReplayed: () => (replayed += 1),
+      onCaughtUp: () => caughtUp.push(processed)
     })
   })
 
@@ -158,6 +167,50 @@ describe('OutputStream', () => {
     expect(stream.acceptsInput).toBe(true)
   })
 
+  it('catches up at the end of the replay, once', () => {
+    stream.start({ replayStart: 10, replayEnd: 16, prelude: '<p>' })
+    stream.receive(10, bytes('abc'))
+    process()
+    expect([stream.isCaughtUp, caughtUp]).toEqual([false, []])
+    stream.receive(13, bytes('def'))
+    process()
+    expect([stream.isCaughtUp, caughtUp]).toEqual([true, [9]])
+    stream.receive(16, bytes('live'))
+    process()
+    expect(caughtUp).toEqual([9])
+  })
+
+  it('catches up after the live output that came with the replay', () => {
+    // Even if what answers the replay is let through.
+    stream.start({ replayStart: 0, replayEnd: 3 }, true)
+    stream.receive(0, bytes('oldnew'))
+    process(1)
+    expect([stream.acceptsInput, stream.isCaughtUp]).toEqual([true, false])
+    process()
+    expect(caughtUp).toEqual([6])
+  })
+
+  it('has caught up from the start without a replay, but for the modes', () => {
+    stream.start({ replayStart: 7, replayEnd: 7 })
+    expect([stream.isCaughtUp, caughtUp]).toEqual([true, [0]])
+    stream.start({ replayStart: 7, replayEnd: 7, prelude: '<p>' })
+    expect(stream.isCaughtUp).toBe(false)
+    process()
+    expect(caughtUp).toEqual([0, 3])
+  })
+
+  it('catches up again after a gap, with the output that follows it', () => {
+    stream.start({ replayStart: 0, replayEnd: 0 })
+    stream.skip(7, '<p>')
+    expect(stream.isCaughtUp).toBe(false)
+    process()
+    // The modes there may be long gone.
+    expect(stream.isCaughtUp).toBe(false)
+    stream.receive(7, bytes('hi'))
+    process()
+    expect([stream.isCaughtUp, caughtUp.length]).toEqual([true, 2])
+  })
+
   it('drops_overlap', () => {
     stream.start({ replayStart: 0, replayEnd: 0 })
     stream.receive(0, bytes('abcd'))
@@ -208,6 +261,7 @@ describe('OutputStream', () => {
     stream.receive(3, bytes('def'))
     expect(waiting()).toEqual([])
     expect([acks, replayed, stream.acceptsInput]).toEqual([[], 0, false])
+    expect([stream.isCaughtUp, caughtUp]).toEqual([false, []])
     expect(vi.getTimerCount()).toBe(0)
   })
 })

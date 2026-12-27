@@ -255,6 +255,14 @@ impl PtySession {
         self.input.push(&data)
     }
 
+    /// Tells the program that the terminal lost the focus, if it asked to know.
+    pub fn blur(&self) {
+        if lock(&self.output.history).reports_focus() {
+            // One that exited, or that reads nothing, has no use for it.
+            let _ = self.write(Bytes::from_static(b"\x1b[O"));
+        }
+    }
+
     /// Does nothing after the process has exited.
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         self.pty.resize(pty_size(cols, rows))

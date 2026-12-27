@@ -1058,6 +1058,81 @@ fn two_clients_have_their_own_offsets() {
     assert_eq!(second.data(id).len(), before);
 }
 
+/// Runs a program that writes `output` and keeps all of its input in a file.
+fn record_input(sandbox: &Sandbox, client: &mut Client, session: u32, output: &str) -> Recorded {
+    let file = sandbox.path(&format!("home/input{session}"));
+    client.attach(session);
+    client.input(
+        session,
+        &format!("stty raw -echo; printf '{output}REA''DY'; cat >~/input{session}\n"),
+    );
+    client.wait_text(session, "READY");
+    // Not swallowed by the change of the terminal to raw.
+    eventually("the program to start", || file.exists());
+    Recorded { file }
+}
+
+struct Recorded {
+    file: PathBuf,
+}
+
+impl Recorded {
+    /// Waits for the end of the input and checks all of it.
+    fn assert_input(&self, expected: &str) {
+        let last = expected.as_bytes().last();
+        let mut input = Vec::new();
+        eventually("the input", || {
+            input = fs::read(&self.file).unwrap();
+            input.len() >= expected.len() && input.last() == last
+        });
+        assert_eq!(String::from_utf8_lossy(&input), expected);
+    }
+}
+
+#[test]
+fn a_program_is_told_when_nobody_shows_it_anymore() {
+    let (sandbox, _engine, mut first, project) = setup();
+    let id = first.create(&project, "shell");
+    let program = record_input(&sandbox, &mut first, id, "\\033[?1004h");
+    let mut second = sandbox.client();
+    second.attach(id);
+
+    // Not while another client is attached, nor when one starts over.
+    first.ok("session.detach", json!({"id": id}));
+    second.attach(id);
+    second.input(id, "a");
+    program.assert_input("a");
+
+    // The connection of the last one ends.
+    drop(second);
+    program.assert_input("a\x1b[O");
+
+    // Back at once, and what it tells about the focus comes after.
+    first.attach(id);
+    first.ok("session.detach", json!({"id": id}));
+    first.attach(id);
+    first.input(id, "\x1b[I");
+    program.assert_input("a\x1b[O\x1b[O\x1b[I");
+
+    // Whoever is not attached does not leave.
+    first.ok("session.detach", json!({"id": id}));
+    first.ok("session.detach", json!({"id": id}));
+    first.input(id, "b");
+    program.assert_input("a\x1b[O\x1b[O\x1b[I\x1b[Ob");
+}
+
+#[test]
+fn a_program_that_did_not_ask_is_not_told_about_the_focus() {
+    let (sandbox, _engine, mut client, project) = setup();
+    for output in ["", "\\033[?1004h\\033[?1004l"] {
+        let id = client.create(&project, "shell");
+        let program = record_input(&sandbox, &mut client, id, output);
+        client.ok("session.detach", json!({"id": id}));
+        client.input(id, "a");
+        program.assert_input("a");
+    }
+}
+
 // Life of the engine
 
 #[test]

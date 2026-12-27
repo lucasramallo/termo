@@ -434,6 +434,27 @@ fn an_agent_that_is_killed_loses_its_status() {
 }
 
 #[test]
+fn the_focus_is_not_an_answer() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let session = client.create(&project, "shell");
+    let agent = FakeAgent::start(&sandbox, &mut client, session);
+    let program = record_input(&sandbox, &mut client, session, "\\033[?1004h");
+    let fields = json!({"tool": "Bash", "input": "a", "detail": "run a"});
+    agent.report(&sandbox, "PermissionRequest", fields);
+
+    // From the client, and then from the engine.
+    client.input(session, "\x1b[O\x1b[I");
+    client.input(session, "\x1b[I");
+    client.ok("session.detach", json!({"id": session}));
+    program.assert_input("\x1b[O\x1b[I\x1b[I\x1b[O");
+    assert_eq!(
+        shown(&mut client, session),
+        ("needs".into(), "run a".into(), true)
+    );
+    agent.kill();
+}
+
+#[test]
 fn the_status_survives_a_disconnect() {
     let (sandbox, _engine, mut client, project) = setup();
     let session = client.create(&project, "shell");

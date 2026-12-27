@@ -18,6 +18,8 @@ pub struct History {
     end: u64,
     /// Has read exactly what was dropped, so it knows the modes at `start()`.
     dropped: ModeTracker,
+    /// Has read everything, so it knows the modes at `end()`.
+    newest: ModeTracker,
 }
 
 /// Where to start showing the history in a new terminal.
@@ -35,6 +37,7 @@ impl History {
             data: VecDeque::new(),
             end: 0,
             dropped: ModeTracker::default(),
+            newest: ModeTracker::default(),
         }
     }
 
@@ -52,6 +55,7 @@ impl History {
         self.data.drain(..old);
         self.data.extend(kept);
         self.end += bytes.len() as u64;
+        self.newest.feed(bytes);
     }
 
     /// Everything stored or, if the beginning was dropped, from the next line
@@ -77,6 +81,11 @@ impl History {
             }
         }
         whole.unwrap_or_else(|| at(0, &self.dropped))
+    }
+
+    /// Whether the program wants to know about the focus, as of now.
+    pub fn reports_focus(&self) -> bool {
+        self.newest.reports_focus()
     }
 
     /// Offset of the oldest byte still stored.
@@ -182,6 +191,23 @@ mod tests {
             replay_of(11, &[output]),
             (12, "\x1b[?1h\x1b[?25l".to_owned())
         );
+    }
+
+    #[test]
+    fn focus_reports_follow_the_end_of_the_output() {
+        let mut history = History::new(4);
+        assert!(!history.reports_focus());
+        for (push, on) in [
+            // Stored, dropped, and in two halves.
+            ("\x1b[?1004h", true),
+            ("abcdefgh", true),
+            ("\x1b[?10", true),
+            ("04l", false),
+            ("\x1b[?1004h\x1b[!p", false),
+        ] {
+            history.push(push.as_bytes());
+            assert_eq!(history.reports_focus(), on, "{push:?}");
+        }
     }
 
     #[test]

@@ -12,10 +12,11 @@ export class FakeTerminal {
   textarea: HTMLTextAreaElement | undefined
   selection = ''
   readonly unicode = { activeVersion: '6' }
+  readonly modes = { sendFocusMode: false }
   readonly pasted: string[] = []
   /** Everything written, processed or not. */
   written = ''
-  private readonly pending: (() => void)[] = []
+  private readonly pending: { text: string; done: () => void }[] = []
   private onDataListener = (_: string) => {}
   private onBinaryListener = (_: string) => {}
   /** Draws, as after a change of the scale. */
@@ -34,17 +35,33 @@ export class FakeTerminal {
         if (this.keyHandler(event)) this.onDataListener(event.key)
       })
     }
+    for (const type of ['focus', 'blur'] as const) {
+      this.textarea.addEventListener(type, () => {
+        if (this.modes.sendFocusMode) this.reportFocus(type === 'focus')
+      })
+    }
     container.append(this.textarea)
   }
 
-  write(data: Uint8Array, done: () => void): void {
-    this.written += new TextDecoder().decode(data)
-    this.pending.push(done)
+  private reportFocus(focused: boolean): void {
+    if (!this.options['disableStdin']) this.onDataListener(focused ? '\x1b[I' : '\x1b[O')
   }
 
-  /** Processes what was written. */
-  process(): void {
-    for (const done of this.pending.splice(0)) done()
+  write(data: Uint8Array, done: () => void): void {
+    const text = new TextDecoder().decode(data)
+    this.written += text
+    this.pending.push({ text, done })
+  }
+
+  /** Processes what was written, or its first pieces. Like xterm.js, tells the focus when asked to. */
+  process(count = Infinity): void {
+    for (const { text, done } of this.pending.splice(0, count)) {
+      for (const [sequence] of text.matchAll(/\x1b\[\?1004[hl]|\x1bc/g)) {
+        this.modes.sendFocusMode = sequence.endsWith('h')
+        if (this.modes.sendFocusMode) this.reportFocus(document.activeElement === this.textarea)
+      }
+      done()
+    }
   }
 
   onData(listener: (data: string) => void): void {
@@ -66,7 +83,7 @@ export class FakeTerminal {
   }
 
   input(data: string): void {
-    this.onDataListener(data)
+    if (!this.options['disableStdin']) this.onDataListener(data)
   }
 
   paste(data: string): void {

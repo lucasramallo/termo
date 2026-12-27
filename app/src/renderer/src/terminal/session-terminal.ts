@@ -17,6 +17,9 @@ const RESIZE_DELAY_MS = 50
 const MAX_PASTE_BYTES = 8 * 1024 * 1024
 /** Aborts a sequence cut in half, then resets the terminal. */
 const RESET = '\x18\x1bc'
+/** What tells a program about the focus, if it asks with the mode 1004. */
+const FOCUS_IN = '\x1b[I'
+const FOCUS_OUT = '\x1b[O'
 
 export interface SessionTerminalOptions {
   api: TermoApi
@@ -105,9 +108,13 @@ export class SessionTerminal {
           this.requestRepaint()
         }),
       ack: (offset) => api.ack(id, offset),
-      onReplayed: () => this.requestRepaint()
+      onReplayed: () => this.requestRepaint(),
+      onCaughtUp: () => this.reportFocus()
     })
     terminal.onData((data) => {
+      // While the screen is behind, the mode may be of a program that is gone,
+      // and the shell would show the report as typing.
+      if (!this.stream.isCaughtUp && (data === FOCUS_IN || data === FOCUS_OUT)) return
       if (this.stream.acceptsInput) api.input(id, data)
     })
     terminal.onBinary((data) => {
@@ -207,6 +214,15 @@ export class SessionTerminal {
     this.size.fit(this.terminal.cols, this.terminal.rows)
     if (!this.stopOutput) void this.attach()
     this.repaint()
+  }
+
+  /** In place of the reports that were held back until now. */
+  private reportFocus(): void {
+    if (!this.terminal.modes.sendFocusMode) return
+    const { textarea } = this.terminal
+    // The page keeps its active element when the window loses the focus.
+    const focused = textarea !== undefined && document.activeElement === textarea && document.hasFocus()
+    this.terminal.input(focused ? FOCUS_IN : FOCUS_OUT, false)
   }
 
   private requestRepaint(): void {

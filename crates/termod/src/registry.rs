@@ -415,7 +415,10 @@ impl Registry {
     pub fn disconnect(&self, client: &Client) {
         let mut state = lock(&self.state);
         state.clients.remove(&client.id);
-        client.detach_all();
+        // Not through `input`: it is no answer of the person.
+        for terminal in client.detach_all() {
+            terminal.pty.blur();
+        }
     }
 
     /// Ends every session and refuses new ones. `processes` reaches zero when
@@ -854,7 +857,9 @@ impl Registry {
         let SessionId { id } = parse(params)?;
         let mut state = lock(&self.state);
         state.entry(id)?;
-        reply.client.detach(id);
+        if let Some(terminal) = reply.client.detach(id) {
+            terminal.pty.blur();
+        }
         reply.ok(json!({}));
         Ok(())
     }

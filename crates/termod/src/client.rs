@@ -248,24 +248,26 @@ impl Client {
         });
     }
 
-    pub fn detach(&self, session: u32) {
+    /// Returns the terminal if this was the last client attached to it.
+    pub fn detach(&self, session: u32) -> Option<Arc<Terminal>> {
         let detached = lock(&self.outbox).attached.remove(&session);
-        if let Some(attachment) = detached {
-            self.unwatch(&attachment.terminal);
-        }
+        detached.and_then(|attachment| self.unwatch(attachment))
     }
 
-    pub fn detach_all(&self) {
+    /// Returns the terminals that no client is attached to anymore.
+    pub fn detach_all(&self) -> Vec<Arc<Terminal>> {
         let detached = std::mem::take(&mut lock(&self.outbox).attached);
-        for attachment in detached.values() {
-            self.unwatch(&attachment.terminal);
-        }
+        let detached = detached.into_values();
+        detached.filter_map(|each| self.unwatch(each)).collect()
     }
 
-    fn unwatch(&self, terminal: &Terminal) {
+    fn unwatch(&self, Attachment { terminal, .. }: Attachment) -> Option<Arc<Terminal>> {
+        let mut was_last = false;
         terminal.update(|clients| {
             clients.remove(&self.id);
+            was_last = clients.is_empty();
         });
+        was_last.then_some(terminal)
     }
 
     pub fn ack(&self, session: u32, offset: u64) {

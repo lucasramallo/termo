@@ -7,19 +7,24 @@ const ESC: u8 = 0x1b;
 /// As many as xterm.js takes in one sequence.
 const MAX_PARAMS: usize = 32;
 
+/// Tells the program when the terminal gains or loses the focus.
+const FOCUS: u16 = 1004;
+
 /// Private modes that are only on or off, with their value in a new terminal.
-const FLAGS: [(u16, bool); 6] = [
-    (1, false),    // application cursor keys
-    (6, false),    // origin
-    (7, true),     // wraparound
-    (25, true),    // visible cursor
-    (45, false),   // reverse wraparound
+const FLAGS: [(u16, bool); 7] = [
+    (1, false),  // application cursor keys
+    (6, false),  // origin
+    (7, true),   // wraparound
+    (25, true),  // visible cursor
+    (45, false), // reverse wraparound
+    (FOCUS, false),
     (2004, false), // bracketed paste
 ];
 
 /// Left out on purpose, since setting them does more than change a mode: 3
-/// resizes, 1048 moves the cursor, 1004 makes the terminal report the focus at
-/// once and 2026 stops it from drawing.
+/// resizes, 1048 moves the cursor and 2026 stops it from drawing. 1004 also makes
+/// the terminal report the focus at once, which the client has to hold back
+/// until the replay is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Modes {
     flags: [bool; FLAGS.len()],
@@ -242,8 +247,14 @@ impl ModeTracker {
         self.state == State::Ground
     }
 
+    /// Whether the program wants to know about the focus.
+    pub fn reports_focus(&self) -> bool {
+        let mut flags = FLAGS.iter().zip(self.modes.flags);
+        flags.any(|((mode, _), on)| *mode == FOCUS && on)
+    }
+
     /// The sequences that take a new terminal to these modes. The terminal
-    /// neither answers nor shows anything for them.
+    /// shows nothing for them, and answers only the one for the focus.
     pub fn prelude(&self) -> String {
         let modes = &self.modes;
         let changed = FLAGS
@@ -359,7 +370,7 @@ mod tests {
 
     #[test]
     fn resets_undo_modes() {
-        let all = "\x1b[?1049h\x1b[?1;6;45;2004h\x1b[?7;25l\x1b[?1003;1006h\x1b=";
+        let all = "\x1b[?1049h\x1b[?1;6;45;1004;2004h\x1b[?7;25l\x1b[?1003;1006h\x1b=";
         assert_eq!(prelude(&format!("{all}\x1bc")), "");
         assert_eq!(
             prelude(&format!("{all}\x1b[!p")),
@@ -370,9 +381,21 @@ mod tests {
     #[test]
     fn leaves_out_what_makes_the_terminal_act() {
         assert_eq!(
-            prelude("\x1b[?3h\x1b[?1048h\x1b[?1004h\x1b[?2026h\x1b[c\x1b[6n\x1b[?2004$p\x1b[5n"),
+            prelude("\x1b[?3h\x1b[?1048h\x1b[?2026h\x1b[c\x1b[6n\x1b[?2004$p\x1b[5n"),
             ""
         );
+    }
+
+    #[test]
+    fn brings_the_focus_reports_back() {
+        assert_eq!(prelude("\x1b[?1004h"), "\x1b[?1004h");
+        assert_eq!(
+            prelude("\x1b[?2004;1004h\x1b[?1003h"),
+            "\x1b[?1004h\x1b[?2004h\x1b[?1003h"
+        );
+        for off in ["\x1b[?1004l", "\x1b[!p", "\x1bc"] {
+            assert_eq!(prelude(&format!("\x1b[?1004h{off}")), "", "{off:?}");
+        }
     }
 
     #[test]

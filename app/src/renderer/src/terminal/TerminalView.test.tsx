@@ -388,6 +388,122 @@ describe('terminals', () => {
     })
   })
 
+  describe('reports of the focus', () => {
+    const ON = '\x1b[?1004h'
+    const OFF = '\x1b[?1004l'
+    const IN = '\x1b[I'
+    const OUT = '\x1b[O'
+    let windowHasFocus: boolean
+
+    beforeEach(() => {
+      windowHasFocus = true
+      vi.spyOn(document, 'hasFocus').mockImplementation(() => windowHasFocus)
+    })
+
+    afterEach(() => vi.restoreAllMocks())
+
+    async function openWith(history: string, prelude = '') {
+      termo.replay = { replayStart: 5, replayEnd: 5 + history.length, prelude }
+      await open()
+    }
+
+    it('wait for the end of the history, and then tell the current one once', async () => {
+      await openWith('abc', ON)
+      termo.output(1, 5, 'ab')
+      termo.output(2, 5, 'abc')
+      terminal(0).process()
+      // Nor what happens meanwhile.
+      act(() => terminal(1).focus())
+      act(() => terminal(0).focus())
+      expect(termo.called('input')).toEqual([])
+      terminal(1).process()
+      expect(termo.called('input')).toEqual([[2, OUT]])
+      termo.output(1, 7, 'c')
+      terminal(0).process()
+      expect(termo.called('input')).toEqual([
+        [2, OUT],
+        [1, IN]
+      ])
+      // From here on xterm.js tells.
+      act(() => terminal(1).focus())
+      expect(termo.called('input').slice(2)).toEqual([
+        [1, OUT],
+        [2, IN]
+      ])
+    })
+
+    it('are of the window too', async () => {
+      await openWith('abc', ON)
+      windowHasFocus = false
+      termo.output(1, 5, 'abc')
+      terminal().process()
+      expect(document.activeElement).toBe(terminal().textarea)
+      expect(termo.called('input')).toEqual([[1, OUT]])
+    })
+
+    it('go only to a program that wants them at the end of the history', async () => {
+      const history = `${ON}abc${OFF}$ `
+      await openWith(history, ON)
+      termo.output(1, 5, history)
+      terminal(0).process()
+      act(() => terminal(1).focus())
+      expect(termo.called('input')).toEqual([])
+      termo.output(2, 5, `${OFF}${ON}`.padEnd(history.length))
+      terminal(1).process()
+      expect(termo.called('input')).toEqual([[2, IN]])
+    })
+
+    it('consider the live output that came with the history', async () => {
+      await openWith('abc', ON)
+      termo.output(1, 5, `abc${OFF}$ `)
+      terminal().process()
+      expect(termo.called('input')).toEqual([])
+    })
+
+    it('do not answer the history even in a session created here', async () => {
+      await open()
+      const history = `${ON}abc${OFF}$ `
+      termo.replay = { replayStart: 0, replayEnd: history.length }
+      await act(() => store.actions.createSession('api', 'codex'))
+      await waitFor(() => expect(termo.called('attach').at(-1)).toEqual([4]))
+      await act(async () => {})
+      termo.output(4, 0, history)
+      terminal(2).process()
+      expect(termo.called('input')).toEqual([])
+    })
+
+    it('are told once by xterm.js when a program asks for them live', async () => {
+      await open()
+      termo.output(1, 0, ON)
+      terminal().process()
+      expect(termo.called('input')).toEqual([[1, IN]])
+    })
+
+    it('wait for the output after a gap', async () => {
+      await open()
+      const skip = (id: number) =>
+        act(() => termo.emit({ event: 'session.skipped', data: { id, offset: 9, prelude: ON } }))
+      skip(1)
+      skip(2)
+      terminal(0).process()
+      terminal(1).process()
+      expect(termo.called('input')).toEqual([])
+      termo.output(1, 9, 'abc')
+      termo.output(2, 9, `${OFF}$ `)
+      terminal(0).process()
+      terminal(1).process()
+      expect(termo.called('input')).toEqual([[1, IN]])
+    })
+
+    it('are not sent to a session that ended', async () => {
+      await openWith('abc', ON)
+      act(() => void termo.update(1, { status: 'exited', exitCode: 0 }))
+      termo.output(1, 5, 'abc')
+      terminal().process()
+      expect(termo.called('input')).toEqual([])
+    })
+  })
+
   describe('shortcuts', () => {
     it('work in a terminal, without reaching the program', async () => {
       await open()
