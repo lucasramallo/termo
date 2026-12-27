@@ -68,9 +68,12 @@ const commands = {
     }
   },
   codex: {
-    'plugin list --json': () => console.log(JSON.stringify({
+    // Without a marketplace it first downloads the whole catalog of OpenAI,
+    // which may take minutes.
+    'plugin list --json': () => finish(1, 'the catalog is still on its way'),
+    // Of one that it does not know, the list is empty.
+    'plugin list --marketplace termo --json': () => console.log(JSON.stringify({
       installed: [
-        ...(state.others ?? []).map(({ id }) => ({ pluginId: id, version: '1', installed: true, enabled: true })),
         ...(state.plugin ? [{ pluginId: 'termo-status@termo', installed: true, ...state.plugin }] : [])
       ],
       available: []

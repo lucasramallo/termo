@@ -36,6 +36,15 @@ const PLUGIN = 'termo-status'
 const PLUGIN_ID = `${PLUGIN}@${MARKETPLACE}`
 
 /**
+ * Codex lists only our marketplace. For all of them, a person signed in with
+ * ChatGPT waits for the whole catalog of OpenAI, which may take minutes.
+ */
+const LIST: Record<Agent, string[]> = {
+  claude: ['plugin', 'list', '--json'],
+  codex: ['plugin', 'list', '--marketplace', MARKETPLACE, '--json']
+}
+
+/**
  * Of the plugins, not of Termo. Change it whenever a file changes, and only
  * then: any difference makes Codex ask the person for a new approval.
  */
@@ -175,7 +184,7 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
   }
 
   async function inspect(agent: Agent): Promise<Inspection> {
-    const output = await run(agent, ['plugin', 'list', '--json'])
+    const output = await run(agent, LIST[agent])
     const failed = failureOf(agent, output)
     if (failed) return { ...failed, present: output.started && failed.code !== 'agent_not_found' }
     try {

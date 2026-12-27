@@ -101,7 +101,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
     lines<Call>('calls')
       .filter((call) => call.agent === agent)
       .map(({ args }) => args.join(' '))
-  const changes = (agent: Agent) => calls(agent).filter((call) => call !== 'plugin list --json' && call !== 'app-server')
+  const changes = (agent: Agent) => calls(agent).filter((call) => !call.startsWith('plugin list ') && call !== 'app-server')
   const forget = () => rmSync(join(home, 'calls'), { force: true })
   const behave = (behavior: object) => writeFileSync(join(home, 'behave'), JSON.stringify(behavior))
   const state = (agent: Agent) => JSON.parse(readFileSync(join(home, `state-${agent}`), 'utf8'))
@@ -242,6 +242,15 @@ describe.runIf(unix)('createAgentPlugins', () => {
     expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed' })
   })
 
+  it('does not make Codex download its catalog', async () => {
+    const agents = plugins()
+    await agents.install('codex')
+    await agents.states()
+    await agents.remove('codex')
+    const lists = calls('codex').filter((call) => call.startsWith('plugin list'))
+    expect(new Set(lists)).toEqual(new Set(['plugin list --marketplace termo --json']))
+  })
+
   it('leaves alone a plugin that is only in a project', async () => {
     const list = [{ id: 'termo-status@termo', version: PLUGIN_VERSION, scope: 'project', enabled: true }]
     behave({ print: { 'plugin list --json': JSON.stringify(list) } })
@@ -325,7 +334,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
     const agents = plugins()
     await agents.install('claude')
     agents.markActive('claude')
-    behave({ fail: { 'plugin list --json': 'busy' } })
+    behave({ fail: { 'plugin list --json': 'busy', 'plugin list --marketplace termo --json': 'busy' } })
     expect(await agents.states()).toEqual({ claude: 'active', codex: 'available' })
     behave({ print: { 'plugin list --json': 'not json' } })
     expect(await agents.states()).toEqual({ claude: 'active', codex: 'available' })
