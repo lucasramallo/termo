@@ -1,7 +1,8 @@
 ---
 id: jrgtyzrm
 title: "Plano da entrega 2"
-status: rascunho
+status: aprovado
+approved_hash: dcd7bf5ebcedcd92c1281b37bbd4e38a0fd89c1cb42492a4ed12eab7565d3579
 ---
 
 # Plano da entrega 2
