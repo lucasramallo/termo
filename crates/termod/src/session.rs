@@ -103,7 +103,8 @@ pub fn command_for(kind: SessionKind, env: &Env) -> CommandSpec {
     }
 }
 
-/// Variables about how the engine itself was started.
+/// Variables about how the engine itself was started, or about the terminal
+/// that the app was opened from.
 fn is_private_var(name: &OsStr) -> bool {
     let name = name.to_string_lossy();
     // Variable names are case insensitive on Windows.
@@ -114,6 +115,12 @@ fn is_private_var(name: &OsStr) -> bool {
             "ELECTRON_RUN_AS_NODE",
             "CLAUDECODE",
             "CLAUDE_CODE_ENTRYPOINT",
+            "CHROME_DESKTOP",
+            "TMUX",
+            "TMUX_PANE",
+            "VTE_VERSION",
+            "KITTY_WINDOW_ID",
+            "TERM_PROGRAM_VERSION",
         ]
         .contains(&&*name)
 }
@@ -427,6 +434,12 @@ mod tests {
                 ("CLAUDECODE", "1"),
                 ("CLAUDE_CODE_ENTRYPOINT", "cli"),
                 ("CLAUDE_CONFIG_DIR", "/c"),
+                ("CHROME_DESKTOP", "local.termo.Termo.desktop"),
+                ("TMUX", "/tmp/tmux-1000/default,1,0"),
+                ("TMUX_PANE", "%0"),
+                ("VTE_VERSION", "8000"),
+                ("KITTY_WINDOW_ID", "1"),
+                ("TERM_PROGRAM_VERSION", "3.5"),
                 ("TERMO_RUNTIME_DIR", "/r"),
                 ("TERMO_DATA_DIR", "/d"),
             ]),
