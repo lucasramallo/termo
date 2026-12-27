@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { DaemonEvent, Project, Session } from '../shared/protocol'
 import { DaemonClient, type DaemonHandlers } from './daemon-client'
+import { endpointPath } from './daemon-process'
 import { encodeFrame, FrameDecoder } from './frames'
-import { type Sandbox, sandbox, startEngine, stop, unix, until } from './test-support/engine'
+import { type Sandbox, sandbox, startEngine, stop, unix, until }from './test-support/engine'
 
 let box: Sandbox
 let endpoint: string
@@ -14,7 +15,7 @@ let servers: Server[]
 
 beforeEach(() => {
   box = sandbox()
-  endpoint = join(box.env['TERMO_RUNTIME_DIR']!, 'termod.sock')
+  endpoint = endpointPath(box.env)
   clients = []
   servers = []
 })
@@ -49,7 +50,7 @@ async function fakeEngine(onRequest: (request: { id: number; method: string }, s
 const json = (value: unknown) => encodeFrame({ type: 'json', value })
 const helloReply = (id: number) => json({ id, result: { protocol: 1, version: 'x', pid: 1 } })
 
-describe.runIf(unix)('DaemonClient against the engine', () => {
+describe('DaemonClient against the engine', () => {
   it('says hello and keeps the pid of the engine', async () => {
     const pid = await startEngine(box)
     expect((await connect()).pid).toBe(pid)
@@ -80,17 +81,22 @@ describe.runIf(unix)('DaemonClient against the engine', () => {
     await client.request('session.attach', { id: session.id }).then(() => (outputBeforeReply = output.length))
     expect(outputBeforeReply).toBe(0)
 
-    client.input(session.id, Buffer.from('echo ter""mo-$((6*7))\n'))
+    // Means the same to sh and to PowerShell, which needs CR to run it.
+    client.input(session.id, Buffer.from('echo ter""mo-$((6*7))\r'))
     await until(
       () => Buffer.concat(output.map((piece) => piece.data)).includes('termo-42'),
-      'the output of the command'
+      'the output of the command',
+      // PowerShell takes seconds to start.
+      12000
     )
     expect(output[0]!.session).toBe(session.id)
     expect(output[0]!.offset).toBe(0)
     expect(output[1]?.offset ?? output[0]!.data.length).toBe(output[0]!.data.length)
   })
 
-  it('rejects pending and later requests when the engine goes away', async () => {
+  // Windows has no SIGSTOP to hold a request unanswered. The same rejection is
+  // covered there with the stand-in engine below.
+  it.runIf(unix)('rejects pending and later requests when the engine goes away', async () => {
     const pid = await startEngine(box)
     const client = await connect()
     // Stopped, the engine cannot answer before it dies.
@@ -108,7 +114,18 @@ describe.runIf(unix)('DaemonClient against the engine', () => {
   })
 })
 
-describe.runIf(unix)('DaemonClient ordering and errors', () => {
+describe('DaemonClient ordering and errors', () => {
+  it('rejects a pending request when the connection ends', async () => {
+    await fakeEngine(({ id, method }, socket) => {
+      if (method === 'hello') socket.write(helloReply(id))
+      else socket.destroy()
+    })
+    const client = await connect()
+    await expect(client.request('state')).rejects.toMatchObject({ code: 'connection_lost' })
+    await client.closed
+    await expect(client.request('state')).rejects.toMatchObject({ code: 'connection_lost' })
+  })
+
   it('lets a reply be handled before the frames that follow it', async () => {
     await fakeEngine(({ id, method }, socket) => {
       if (method === 'hello') return void socket.write(helloReply(id))

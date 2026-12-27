@@ -1,19 +1,10 @@
 // Finds the engine, and starts it if nobody is listening.
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DaemonClient, type DaemonHandlers, DaemonError } from './daemon-client'
 
 const RETRY_MS = 50
-
-const BASH = '/bin/bash'
-/**
- * Chromium leaves descriptors open across exec, and Node cannot close them in a
- * child. Bash closes all but the standard ones and becomes the engine.
- */
-const CLOSE_AND_EXEC =
-  'for path in /dev/fd/*; do fd=${path##*/}; if ((fd > 2)); then eval "exec $fd>&-"; fi; done; exec "$0" "$@"'
 
 /** Where the engine listens. Must match `crates/termod/src/paths.rs`. */
 export function endpointPath(
@@ -64,8 +55,6 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
   const { binary, handlers, timeoutMs = 5000, lockedTimeoutMs = 8000 } = options
   const env = { ...options.env }
   delete env['ELECTRON_RUN_AS_NODE']
-  // The engine would take an empty TMPDIR as a relative directory.
-  if (env['TMPDIR'] === '') delete env['TMPDIR']
   const endpoint = endpointPath(env)
 
   const start = Date.now()
@@ -97,10 +86,7 @@ interface Engine {
 function startEngine(binary: string, env: NodeJS.ProcessEnv): Engine {
   const engine: Engine = {}
   try {
-    const direct = process.platform === 'win32' || !existsSync(BASH)
-    // -p: run no startup file of the person.
-    const [command, args] = direct ? [binary, ['serve']] : [BASH, ['-p', '-c', CLOSE_AND_EXEC, binary, 'serve']]
-    const child = spawn(command, args, { env, detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawn(binary, ['serve'], { env, detached: true, stdio: 'ignore', windowsHide: true })
     child.on('error', () => (engine.outcome = 'failed'))
     child.on('exit', (code) => (engine.outcome = code === 0 ? 'locked' : 'failed'))
     child.unref()

@@ -3,7 +3,7 @@ import type { ConnectionStatus } from '../shared/api'
 import type { DaemonEvent, Project, Session } from '../shared/protocol'
 import { DaemonLink } from './daemon-link'
 import { ensureDaemon } from './daemon-process'
-import { binary, type Sandbox, sandbox, stop, unix, until } from './test-support/engine'
+import { binary, failingBinary, type Sandbox, sandbox, stop, until } from './test-support/engine'
 
 let box: Sandbox
 let engineBinary: string
@@ -46,7 +46,7 @@ async function openShell(): Promise<Session> {
   return (created as { ok: true; value: Session }).value
 }
 
-describe.runIf(unix)('DaemonLink', () => {
+describe('DaemonLink', () => {
   it('makes state() wait for the first connection', async () => {
     void link.connect()
     await expect(link.state()).resolves.toEqual({ ok: true, value: { projects: [], sessions: [] } })
@@ -55,7 +55,7 @@ describe.runIf(unix)('DaemonLink', () => {
   })
 
   it('returns a failed first connection as an error, without reporting lost, and can restart', async () => {
-    engineBinary = '/bin/false'
+    engineBinary = failingBinary
     void link.connect()
     await expect(link.state()).resolves.toMatchObject({ ok: false, code: 'connection_failed' })
     expect(link.status).toBe('connecting')
@@ -85,7 +85,7 @@ describe.runIf(unix)('DaemonLink', () => {
     await link.connect()
     await stop(link.pid!)
     await until(() => link.status === 'lost', 'the loss')
-    engineBinary = '/bin/false'
+    engineBinary = failingBinary
     await expect(link.connect()).resolves.toMatchObject({ ok: false, code: 'connection_failed' })
     expect(link.status).toBe('lost')
   })
@@ -94,17 +94,18 @@ describe.runIf(unix)('DaemonLink', () => {
     await link.connect()
     const session = await openShell()
     await link.attach(session.id)
-    link.input(session.id, Buffer.from('echo one\n'))
+    link.input(session.id, Buffer.from('echo one\r'))
     await until(() => outputs.length > 0, 'output')
 
     link.detachAll()
     // A later request is answered after the detach was processed.
     await link.state()
     outputs = []
-    link.input(session.id, Buffer.from('exit\n'))
+    link.input(session.id, Buffer.from('exit\r'))
     await until(
       () => events.some((event) => event.event === 'session.updated' && event.data.status === 'exited'),
-      'the end of the shell'
+      'the end of the shell',
+      12000
     )
     expect(outputs).toEqual([])
   })

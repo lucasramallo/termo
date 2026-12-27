@@ -6,10 +6,21 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-/** These tests use Unix signals, sockets and scripts. */
+/** For the tests that need Unix signals or shell scripts. */
 export const unix = process.platform !== 'win32'
 
-export const binary = join(import.meta.dirname, '../../../../target/debug/termod')
+export const binary = join(import.meta.dirname, '../../../../target/debug', unix ? 'termod' : 'termod.exe')
+
+/** A program that fails when started as the engine, on every system. */
+export const failingBinary = process.execPath
+
+/** What the engine and a shell in it need, with `home` as the home directory. */
+function userEnv(home: string): Record<string, string> {
+  if (unix) return { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: home, SHELL: '/bin/sh' }
+  // Windows programs need much of the environment, including USERNAME for the pipe.
+  const inherited = { ...process.env } as Record<string, string>
+  return { ...inherited, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home }
+}
 
 export interface Sandbox {
   root: string
@@ -26,9 +37,7 @@ export function sandbox(): Sandbox {
   return {
     root,
     env: {
-      PATH: process.env['PATH'] ?? '/usr/bin:/bin',
-      HOME: root,
-      SHELL: '/bin/sh',
+      ...userEnv(root),
       TERMO_RUNTIME_DIR: join(root, 'run'),
       TERMO_DATA_DIR: join(root, 'data'),
       // Ends an engine that a failed test left behind.
@@ -37,7 +46,8 @@ export function sandbox(): Sandbox {
     track: (pid) => void pids.add(pid),
     async dispose() {
       for (const pid of pids) await stop(pid)
-      rmSync(root, { recursive: true, force: true })
+      // Windows frees the directory of a dead process a moment later.
+      rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
 }
