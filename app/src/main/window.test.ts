@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { windowOptions } from './window'
+import { isAllowedNavigation, windowOptions } from './window'
 
 describe('windowOptions', () => {
   it('isolates the renderer from Node', () => {
@@ -9,4 +9,19 @@ describe('windowOptions', () => {
       nodeIntegration: false
     })
   })
+})
+
+describe('isAllowedNavigation', () => {
+  const current = 'http://localhost:5173/'
+
+  it('allows the loaded page to reload itself', () => {
+    expect(isAllowedNavigation(current, current)).toBe(true)
+  })
+
+  it.each(['http://localhost:5173/other', 'https://example.com/', 'file:///etc/passwd', 'javascript:alert(1)'])(
+    'blocks %s',
+    (target) => {
+      expect(isAllowedNavigation(target, current)).toBe(false)
+    }
+  )
 })

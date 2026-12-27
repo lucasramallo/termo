@@ -16,3 +16,8 @@ export function windowOptions(): BrowserWindowConstructorOptions {
     }
   }
 }
+
+// Only a reload of the loaded page is allowed: Vite reloads that way in development.
+export function isAllowedNavigation(targetUrl: string, currentUrl: string): boolean {
+  return targetUrl === currentUrl
+}

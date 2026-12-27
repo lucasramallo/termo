@@ -1,12 +1,14 @@
 import { app, BrowserWindow, Menu } from 'electron'
 import { join } from 'node:path'
-import { windowOptions } from './window'
+import { isAllowedNavigation, windowOptions } from './window'
 
 function createWindow(): void {
   const window = new BrowserWindow(windowOptions())
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  window.webContents.on('will-navigate', (event) => event.preventDefault())
+  window.webContents.on('will-navigate', (event) => {
+    if (!isAllowedNavigation(event.url, window.webContents.getURL())) event.preventDefault()
+  })
 
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']
   if (devServerUrl) {
