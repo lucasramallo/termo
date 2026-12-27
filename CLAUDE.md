@@ -5,7 +5,7 @@ Terminal de desktop para agents: motor Rust (`crates/termod`) e janela Electron 
 ## Comandos
 
 - Raiz: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
-- `app/`: `npm run dev`, `npm run build`, `npm run typecheck`, `npm test`
+- `app/`: `npm run dev`, `npm run build`, `npm run typecheck`, `npm test`, `npm run test:e2e` (ponta a ponta, sem abrir janela na tela)
 - O shell padrão usa Node 20. Prefixe: `PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"`
 
 ## Regras

@@ -33,7 +33,7 @@ A instalação é só para o seu usuário, sem `sudo`. O Termo aparece no menu d
 
 Atualize o código e repita `npm ci`, `npm run dist` e `./scripts/install-local.sh`. Depois feche e abra o Termo.
 
-Dá para atualizar com o Termo aberto: a versão antiga fica no disco até a próxima instalação em que ela já não esteja em uso. O motor em execução também continua sendo o antigo, com as sessões dele, até encerrar.
+Dá para atualizar com o Termo aberto, mas a janela aberta só passa para a versão nova, e só funciona direito, depois de fechar e abrir de novo. A versão antiga fica no disco até a próxima instalação em que ela já não esteja em uso. O motor em execução também continua sendo o antigo, com as sessões dele, até encerrar.
 
 ## Desinstalar
 
@@ -41,7 +41,7 @@ Dá para atualizar com o Termo aberto: a versão antiga fica no disco até a pr�
 ./scripts/uninstall-local.sh
 ```
 
-Remove só o que o instalador criou. Projetos, layout e log ficam no disco.
+Feche o Termo antes: com a janela aberta, o script avisa e não remove nada. Ele remove só o que o instalador criou. Projetos, layout e log ficam no disco.
 
 ## Atalhos
 
@@ -69,8 +69,8 @@ No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não
 ## Sessões
 
 - Fechar a janela não encerra nada: o motor continua com as sessões, e ao abrir de novo elas voltam com os últimos 2 MiB de saída de cada uma.
-- Sem sessões rodando e sem janela por 60 segundos, o motor se encerra sozinho.
-- Reiniciar o computador encerra as sessões. Os projetos e a disposição ficam salvos.
+- Sem sessões rodando e sem janela por 60 segundos, o motor se encerra sozinho. A última saída das sessões encerradas some com ele.
+- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos e a disposição ficam salvos.
 
 ## Encerrar o motor à mão
 
