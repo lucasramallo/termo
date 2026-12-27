@@ -124,6 +124,8 @@ test('holds four panes, and a fifth takes the place of the focused one', async (
 })
 
 test('runs a very large output to its end, also with the window hidden', async ({ termo }) => {
+  // Its two long waits do not fit in the limit of a test.
+  test.slow()
   await termo.addProject()
   await termo.newSession()
   await termo.run('seq 1 300000; echo done > first')

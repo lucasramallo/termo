@@ -2,6 +2,7 @@
 // runs the tests is seen: not their home, shell, programs, display or clipboard.
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron, type ElectronApplication, expect, type Locator, type Page, test as base } from '@playwright/test'
@@ -62,7 +63,8 @@ export class Termo {
       LANG: 'C.UTF-8',
       TERMO_RUNTIME_DIR: join(this.root, 'run'),
       TERMO_DATA_DIR: join(this.root, 'data'),
-      // Ends an engine that a failed test left behind.
+      // An engine without sessions ends by itself. One with a session running
+      // does not, even without a window: only `stopEngine` ends it.
       TERMO_IDLE_MS: '10000'
     }
   }
@@ -132,9 +134,9 @@ export class Termo {
   }
 
   /** The process id of the engine listening, if one is. */
-  async enginePid(): Promise<number | undefined> {
+  async enginePid(timeoutMs = 1000): Promise<number | undefined> {
     try {
-      const client = await DaemonClient.connect(endpointPath(this.env), {}, 1000)
+      const client = await DaemonClient.connect(endpointPath(this.env), {}, timeoutMs)
       client.close()
       return client.pid
     } catch {
@@ -143,8 +145,14 @@ export class Termo {
   }
 
   async stopEngine(): Promise<void> {
-    const pid = await this.enginePid()
-    if (pid === undefined) return
+    const endpoint = endpointPath(this.env)
+    if (!(await isListening(endpoint))) return
+    const pid = await this.enginePid(10_000)
+    if (pid === undefined) {
+      // It may have been leaving.
+      if (!(await isListening(endpoint))) return
+      throw new Error(`the engine of ${this.root} does not answer, and was left running`)
+    }
     process.kill(pid, 'SIGTERM')
     await expect.poll(() => isAlive(pid), { message: `engine ${pid} to stop` }).toBe(false)
   }
@@ -214,6 +222,18 @@ export class Termo {
 }
 
 const exact = (text: string) => new RegExp(`^${text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+
+/** Whether there is an engine, even one that answers nothing. */
+function isListening(endpoint: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection(endpoint)
+    socket.once('error', () => resolve(false))
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+  })
+}
 
 export function isAlive(pid: number): boolean {
   try {
