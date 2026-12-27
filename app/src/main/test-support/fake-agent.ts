@@ -2,20 +2,41 @@
 // name it is called with, keeps its state in HOME and does what the real ones
 // were seen to do.
 
-/** What `$HOME/behave` says changes what it does. */
-export const FAKE_AGENT = `#!${process.execPath}
+/** What both scripts know about the files of an agent. */
+const COMMON = `#!${process.execPath}
 const fs = require('node:fs')
 const path = require('node:path')
 const home = process.env.HOME
 const agent = path.basename(process.argv[1])
 const args = process.argv.slice(2)
-const call = args.join(' ')
 const record = (file, value) => fs.appendFileSync(path.join(home, file), JSON.stringify(value) + '\\n')
+const readJson = (file, otherwise) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : otherwise)
+const stateFile = path.join(home, 'state-' + agent)
+const state = readJson(stateFile, {})
+const behavior = readJson(path.join(home, 'behave'), {})
+// Codex runs a copy of the plugin, and an approval is only for those bytes.
+const copy = path.join(home, '.codex/plugins/cache/termo/termo-status')
+const approval = path.join(home, 'approved-codex')
+const digest = () => {
+  const hash = require('node:crypto').createHash('sha256')
+  for (const name of fs.readdirSync(copy, { recursive: true }).sort()) {
+    const file = path.join(copy, name)
+    if (fs.statSync(file).isFile()) hash.update(name + '\\0').update(fs.readFileSync(file)).update('\\0')
+  }
+  return hash.digest('hex')
+}
+const approved = () =>
+  fs.existsSync(copy) && fs.existsSync(approval) && fs.readFileSync(approval, 'utf8') === digest()
+`
+
+/** What `$HOME/behave` says changes what it does. */
+export const FAKE_AGENT = `${COMMON}
+const call = args.join(' ')
 record('calls', { agent, args, env: process.env, cwd: process.cwd(), stdin: fs.fstatSync(0).isCharacterDevice() })
 
-const { fail = {}, hang, meet, trust = 'trusted', print = {} } = JSON.parse(fs.readFileSync(path.join(home, 'behave'), 'utf8'))
-const stateFile = path.join(home, 'state-' + agent)
-const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {}
+const { fail = {}, hang, meet, print = {} } = behavior
+// By hand is with /hooks in FAKE_SESSION.
+const trust = behavior.trust === 'by-hand' ? (approved() ? 'trusted' : 'untrusted') : (behavior.trust ?? 'trusted')
 const save = () => fs.writeFileSync(stateFile, JSON.stringify(state))
 const finish = (code, text) => {
   if (text) process.stderr.write(text + '\\n')
@@ -30,6 +51,7 @@ const commands = {
   claude: {
     'plugin list --json': () => console.log(JSON.stringify([
       { id: 'other@builtin', version: '9', scope: 'user', enabled: true },
+      ...(state.others ?? []).map(({ id }) => ({ id, version: '1', scope: 'user', enabled: true })),
       ...(state.plugin ? [{ id: 'termo-status@termo', scope: 'user', readFromFolder: source(), ...state.plugin }] : [])
     ])),
     'plugin marketplace add': () => { state.marketplace = args[3] },
@@ -47,7 +69,10 @@ const commands = {
   },
   codex: {
     'plugin list --json': () => console.log(JSON.stringify({
-      installed: state.plugin ? [{ pluginId: 'termo-status@termo', installed: true, ...state.plugin }] : [],
+      installed: [
+        ...(state.others ?? []).map(({ id }) => ({ pluginId: id, version: '1', installed: true, enabled: true })),
+        ...(state.plugin ? [{ pluginId: 'termo-status@termo', installed: true, ...state.plugin }] : [])
+      ],
       available: []
     })),
     'plugin marketplace add': () => {
@@ -56,8 +81,16 @@ const commands = {
       }
       state.marketplace = args[3]
     },
-    'plugin add termo-status@termo': () => { known(); state.plugin = { version: version(source()), enabled: true } },
-    'plugin remove termo-status@termo': () => { delete state.plugin },
+    'plugin add termo-status@termo': () => {
+      known()
+      fs.rmSync(copy, { recursive: true, force: true })
+      fs.cpSync(source(), copy, { recursive: true })
+      state.plugin = { version: version(copy), enabled: true }
+    },
+    'plugin remove termo-status@termo': () => {
+      fs.rmSync(copy, { recursive: true, force: true })
+      delete state.plugin
+    },
     'plugin marketplace remove termo': () => {
       if (state.plugin) finish(1, 'the plugin would stay behind')
       if (!state.marketplace) finish(1, 'Error: marketplace \`termo\` is not configured or installed')
@@ -104,4 +137,180 @@ if (hang === call) {
   commands[agent][name]()
   if (name !== 'app-server') save()
 }
+`
+
+/**
+ * An agent at work, in a terminal. The keyboard is the person: a prompt, the
+ * key that answers, `/hooks` (approves, only Codex) and `/exit`. What the
+ * model decides comes from the test, as lines of JSON in `cues-<session>`.
+ *
+ * At each step it runs the hooks that it finds installed, the way the real ones
+ * do: those of the person, of other plugins, and of Termo as its activation
+ * wrote them. Codex runs none that was not approved, nor outside of its own process.
+ */
+export const FAKE_SESSION = `${COMMON}
+const { spawn, spawnSync } = require('node:child_process')
+const codex = agent === 'codex'
+const say = (text) => process.stdout.write(text + '\\r\\n')
+
+const own = codex ? path.join(home, '.codex/hooks.json') : path.join(home, '.claude/settings.json')
+const folders = (state.others ?? []).map(({ folder }) => folder)
+const installed = state.plugin?.enabled && state.marketplace
+if (installed) folders.push(codex ? copy : path.join(state.marketplace, 'termo-status'))
+// Read once: a session goes on with the hooks that it started with.
+const sources = [own, ...folders.map((folder) => path.join(folder, 'hooks/hooks.json'))].map((file) => ({
+  ofTermo: file.includes('termo-status'),
+  hooks: readJson(file, {}).hooks ?? {}
+}))
+
+const refusal = () => {
+  if (!installed) return 'the plugin is not installed'
+  if (codex && !args.includes('--no-daemon')) return 'they would run in the shared server'
+  if (codex && behavior.trust !== 'trusted' && !approved()) return 'they were not approved'
+}
+
+const conversation = require('node:crypto').randomUUID()
+const context = {
+  session_id: conversation,
+  transcript_path: path.join(home, agent + '-transcript.jsonl'),
+  cwd: process.cwd(),
+  permission_mode: 'default',
+  ...(codex && { model: 'fake' })
+}
+let turn = 0
+function hook(name, fields = {}) {
+  const refused = refusal()
+  const input = JSON.stringify({ ...context, ...(codex && turn > 0 && { turn_id: 'turn-' + turn }), hook_event_name: name, ...fields })
+  for (const { ofTermo, hooks } of sources) {
+    if (ofTermo && refused) continue
+    for (const { matcher, hooks: commands } of hooks[name] ?? []) {
+      if (matcher && matcher !== fields.notification_type) continue
+      for (const { command, timeout = 60 } of commands) {
+        const { status, stdout, stderr } = spawnSync('sh', ['-c', command], { input, timeout: timeout * 1000, encoding: 'utf8' })
+        record('hooks', { agent, name, ofTermo, status, output: stdout + stderr })
+      }
+    }
+  }
+}
+
+let started = false
+let uses = 0
+let line = ''
+let onKey = type
+let busy = false
+let reminder
+
+function type(key) {
+  if (key === '\\r') {
+    const text = line
+    line = ''
+    say('')
+    submit(text)
+  } else if (key >= ' ' && key !== '\\x7f') {
+    line += key
+    process.stdout.write(key)
+  }
+}
+
+function submit(text) {
+  if (text === '') return
+  if (text === '/exit') {
+    if (started) hook('SessionEnd', { reason: 'prompt_input_exit' })
+    process.exit(0)
+  }
+  if (codex && text === '/hooks') {
+    if (installed) fs.writeFileSync(approval, digest())
+    return say(installed ? 'hooks approved' : 'no hooks to approve')
+  }
+  onKey = () => {}
+  turn += 1
+  // Codex tells that it started only now.
+  if (codex && !started) hook('SessionStart', { source: 'startup' })
+  started = true
+  hook('UserPromptSubmit', { prompt: text })
+  const refused = refusal()
+  say('working' + (refused ? ' without hooks: ' + refused : ''))
+  busy = true
+}
+
+/** Calls back with the first key that answers. */
+function waitForAnswer(keys, then) {
+  onKey = (key) => {
+    if (!keys.includes(key)) return
+    clearTimeout(reminder)
+    onKey = () => {}
+    then()
+  }
+}
+
+const cues = {
+  /** Runs a command, after a permission. */
+  run({ command }) {
+    const tool = { tool_name: 'Bash', tool_input: { command } }
+    const use = { tool_use_id: 'use-' + (uses += 1) }
+    const described = { command, description: 'Runs ' + command }
+    // Codex describes it only when it asks.
+    if (!codex) tool.tool_input = described
+    hook('PreToolUse', { ...tool, ...use })
+    hook('PermissionRequest', { tool_name: 'Bash', tool_input: described })
+    say('allow ' + command + '?')
+    if (!codex) {
+      const waiting = { message: 'Claude needs your permission to use Bash', notification_type: 'permission_prompt' }
+      reminder = setTimeout(() => hook('Notification', waiting), 6000)
+    }
+    waitForAnswer(codex ? '\\ry1' : '\\r1', () => {
+      say('running')
+      spawn('sh', ['-c', command], { stdio: 'ignore' }).on('exit', (code) => {
+        hook('PostToolUse', { ...tool, ...use, tool_response: codex ? '' : { stdout: '', stderr: '', interrupted: false } })
+        say('exit code ' + code)
+        busy = true
+      })
+    })
+  },
+  ask({ question }) {
+    const options = [{ label: 'Sim', description: '' }, { label: 'Não', description: '' }]
+    const tool = {
+      tool_name: codex ? 'request_user_input' : 'AskUserQuestion',
+      tool_input: { questions: [{ question, header: 'Escolha', options }] }
+    }
+    const use = { tool_use_id: 'use-' + (uses += 1) }
+    hook('PreToolUse', { ...tool, ...use })
+    if (!codex) hook('PermissionRequest', tool)
+    say(question)
+    waitForAnswer('\\r1', () => {
+      hook('PostToolUse', { ...tool, ...use, tool_response: { answers: { [question]: 'Sim' } } })
+      say('answered')
+      busy = true
+    })
+  },
+  stop() {
+    hook('Stop', { stop_hook_active: false, last_assistant_message: 'ok', ...(!codex && { background_tasks: [] }) })
+    say('finished')
+    onKey = type
+  }
+}
+
+const cueFile = path.join(home, 'cues-' + process.env.TERMO_SESSION)
+const readCues = () => (fs.existsSync(cueFile) ? fs.readFileSync(cueFile, 'utf8').split('\\n').slice(0, -1) : [])
+// Those of an agent that was here before are not for this one.
+let taken = readCues().length
+setInterval(() => {
+  const cue = busy && readCues()[taken]
+  if (!cue) return
+  taken += 1
+  busy = false
+  const { do: name, ...fields } = JSON.parse(cue)
+  cues[name](fields)
+}, 20)
+
+process.stdin.setRawMode(true)
+process.stdin.setEncoding('utf8').on('data', (keys) => {
+  for (const key of keys) onKey(key)
+})
+record('sessions', { agent, pid: process.pid, session: Number(process.env.TERMO_SESSION), args })
+if (!codex) {
+  hook('SessionStart', { source: 'startup' })
+  started = true
+}
+say(['fake', agent, 'ready', ...args].join(' '))
 `

@@ -1,15 +1,14 @@
 // A built app with a real engine in temporary directories. Nothing of whoever
 // runs the tests is seen: not their home, shell, programs, display or clipboard.
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { appendFile } from 'node:fs/promises'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron, type ElectronApplication, expect, type Locator, type Page, test as base } from '@playwright/test'
 import { DaemonClient } from '../src/main/daemon-client'
 import { endpointPath } from '../src/main/daemon-process'
-import { FAKE_AGENT } from '../src/main/test-support/fake-agent'
+import { FAKE_AGENT, FAKE_SESSION } from '../src/main/test-support/fake-agent'
 import type { AgentName, AgentStatus, Session, TermoApi } from '../src/shared/api'
 
 declare const window: { termo: TermoApi }
@@ -48,12 +47,15 @@ export class Termo {
     mkdirSync(this.project)
     // Stand-ins for the agents: the real ones are never started.
     const commands = join(this.home, 'plugin-commands')
+    const sessions = join(this.home, 'agent-sessions')
     mkdirSync(commands)
+    mkdirSync(sessions)
     for (const agent of ['claude', 'codex']) {
       const script = `echo "fake ${agent} ready $*"\nstty raw -echo\nexec cat -v > "$HOME/${agent}-input"`
       writeFileSync(join(bin, agent), `#!/bin/sh\n${COMMANDS}\n${script}\n`)
       writeFileSync(join(commands, agent), FAKE_AGENT)
-      for (const folder of [bin, commands]) chmodSync(join(folder, agent), 0o755)
+      writeFileSync(join(sessions, agent), FAKE_SESSION)
+      for (const folder of [bin, commands, sessions]) chmodSync(join(folder, agent), 0o755)
     }
     this.behave({})
     // After /etc/profile, which changes PATH and the prompt.
@@ -181,53 +183,81 @@ export class Termo {
   }
 
   /** Changes what the commands about plugins do. */
-  behave(behavior: { trust?: 'trusted' | 'untrusted'; fail?: Record<string, string> }): void {
+  behave(behavior: { trust?: 'trusted' | 'untrusted' | 'by-hand'; fail?: Record<string, string> }): void {
     writeFileSync(join(this.home, 'behave'), JSON.stringify(behavior))
   }
 
   /** The commands about plugins that an agent was given. */
   pluginCalls(agent: AgentName): string[] {
-    const path = join(this.home, 'calls')
-    if (!existsSync(path)) return []
-    const calls = readFileSync(path, 'utf8').trim().split('\n')
-    return calls.map((call) => JSON.parse(call)).filter((call) => call.agent === agent).map(({ args }) => args.join(' '))
+    const calls = this.records<{ agent: AgentName; args: string[] }>('calls')
+    return calls.filter((call) => call.agent === agent).map(({ args }) => args.join(' '))
   }
 
   /**
-   * From now on `claude` runs its hooks when told by `report`. The engine takes
-   * it for an agent and not for a shell: a script has its own name on Linux.
+   * From now on `claude` and `codex` work as FAKE_SESSION says, running the
+   * hooks that are installed. None is yet.
    */
-  installReportingClaude(): void {
-    const script = [
-      '#!/bin/sh',
-      COMMANDS,
-      'events="$HOME/claude-$TERMO_SESSION"',
-      'mkfifo "$events"',
-      // For reading and writing, so that it never ends.
-      'exec 3<>"$events"',
-      'echo "fake claude ready"',
-      'while read -r event <&3; do',
-      '  case "$event" in',
-      '    exit*) exit "${event#exit }" ;;',
-      '  esac',
-      // As the plugin does.
-      '  printf %s "$event" >"$events.json"',
-      `  sh -c 'test -z "$TERMO_HOOK" || "$TERMO_HOOK" hook claude 2>/dev/null || true' <"$events.json"`,
-      'done',
-      ''
-    ].join('\n')
-    writeFileSync(join(this.home, 'bin', 'claude'), script)
+  installWorkingAgents(): void {
+    this.behave({ trust: 'by-hand' })
+    for (const agent of ['claude', 'codex']) {
+      writeFileSync(join(this.home, 'bin', agent), `#!/bin/sh\n${COMMANDS}\nexec "$HOME/agent-sessions/${agent}" "$@"\n`)
+    }
   }
 
-  /** Runs a hook in the `claude` of a session, until the engine shows its status. */
-  async report(session: number, event: Record<string, unknown>, status: AgentStatus): Promise<void> {
-    const line = `${JSON.stringify({ session_id: 'abc123', cwd: this.project, permission_mode: 'default', ...event })}\n`
-    const shown = async () => (await this.state()).sessions.find(({ id }) => id === session)?.agent?.status
-    // On a busy computer a notice may be lost, by design.
-    await expect(async () => {
-      await appendFile(join(this.home, `claude-${session}`), line)
-      await expect.poll(shown, { timeout: 3000 }).toBe(status)
-    }).toPass()
+  /** The card of an agent in Agora. */
+  card(name: 'Claude Code' | 'Codex'): Locator {
+    return this.page.getByRole('article', { name: `Avisos do ${name}` })
+  }
+
+  /** With agents that work, activates the notices of Claude Code from its card. */
+  async activateClaude(): Promise<void> {
+    this.installWorkingAgents()
+    await this.page.getByRole('button', { name: /^Agora/ }).click()
+    await this.card('Claude Code').getByRole('button', { name: 'Ativar' }).click()
+    await expect(this.card('Claude Code')).toContainText('Abra uma sessão nova do Claude Code')
+  }
+
+  /** The same for Codex, whose hooks are still to be approved with `/hooks`. */
+  async activateCodex(): Promise<void> {
+    this.installWorkingAgents()
+    await this.page.getByRole('button', { name: /^Agora/ }).click()
+    await this.card('Codex').getByRole('button', { name: 'Ativar' }).click()
+    await expect(this.card('Codex')).toContainText('Falta aprovar, uma única vez.')
+  }
+
+  /** Asks the agent of the focused terminal for something, which it begins to do. */
+  async prompt(session: number, text = 'faça o deploy'): Promise<void> {
+    await this.run(text)
+    await this.expectStatus(session, 'working')
+  }
+
+  /** What the model of an agent that is working does next. */
+  cue(session: number, cue: { do: 'run'; command: string } | { do: 'ask'; question: string } | { do: 'stop' }): void {
+    appendFileSync(join(this.home, `cues-${session}`), `${JSON.stringify(cue)}\n`)
+  }
+
+  async agentOf(session: number): Promise<Session['agent']> {
+    return (await this.state()).sessions.find(({ id }) => id === session)?.agent
+  }
+
+  async expectStatus(session: number, status: AgentStatus | undefined): Promise<void> {
+    await expect.poll(async () => (await this.agentOf(session))?.status, { message: `status of ${session}` }).toBe(status)
+  }
+
+  private records<T>(name: string): T[] {
+    const path = join(this.home, name)
+    if (!existsSync(path)) return []
+    return readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as T)
+  }
+
+  /** The hooks that the agents ran. */
+  hooks(): { agent: AgentName; name: string; ofTermo: boolean; status: number | null; output: string }[] {
+    return this.records('hooks')
+  }
+
+  /** The process of the last agent started in a session. */
+  agentPid(session: number): number {
+    return this.records<{ pid: number; session: number }>('sessions').findLast((entry) => entry.session === session)!.pid
   }
 
   file(name: string): string {
