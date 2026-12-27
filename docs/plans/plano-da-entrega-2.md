@@ -149,9 +149,9 @@ Confirma a base antes de construir. **Só roda com autorização da pessoa.** Us
 
 **Pedidos pendentes**
 - `PermissionRequest` cria um pedido identificado por subagent, ferramenta e `input`. `PreToolUse` de `AskUserQuestion`, `ExitPlanMode` e `request_user_input` cria uma pergunta identificada por `toolUse`. `Elicitation` também cria uma pergunta.
-- `PermissionRequest` das ferramentas de pergunta é ignorado, para não duplicar.
+- `PermissionRequest` das ferramentas de pergunta só conta se o aviso da pergunta se perdeu, para não duplicar.
 - `PostToolUse`, `PostToolUseFailure`, `PermissionDenied` e `ElicitationResult` retiram só o pedido correspondente. `SubagentStop` retira os daquele subagent. `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` e `SessionEnd` retiram todos.
-- Entrada exatamente igual a Enter, Esc ou um dígito marca como respondida a permissão mais antiga. O status vira `working`, com "Respondido". Perguntas não mudam assim.
+- Entrada exatamente igual a Enter, Esc, um dígito ou, no Codex, uma das letras `y a p d n c r` marca como respondida a permissão mais antiga. O status vira `working`, com "Respondido". Perguntas não mudam assim.
 - `Notification` de `permission_prompt` reabre a última permissão respondida ou, se não houver, cria uma. Cobre um Enter que não respondeu e a permissão de rede.
 
 **Status**

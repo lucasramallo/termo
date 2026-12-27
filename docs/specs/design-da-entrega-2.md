@@ -92,7 +92,7 @@ O motor é o dono do status e da bolinha. Assim, fechar e reabrir a janela não 
 
 Quatro casos precisam de cuidado:
 
-- **Permissão aceita.** Nenhum agent avisa quando a pessoa aprova. Se o comando demorar, o status ficaria preso. Depois de um pedido de permissão, Enter, Esc ou um número digitado naquela sessão muda o status para trabalhando, com o texto "Respondido". O próximo aviso do agent confirma ou corrige. Isso usa o que a pessoa digitou, não o texto da tela, e não vale para perguntas, que têm aviso próprio de resposta.
+- **Permissão aceita.** Nenhum agent avisa quando a pessoa aprova. Se o comando demorar, o status ficaria preso. Depois de um pedido de permissão, Enter, Esc, um número ou, no Codex, a letra de uma das opções muda o status para trabalhando, com o texto "Respondido". O próximo aviso do agent confirma ou corrige. Isso usa o que a pessoa digitou, não o texto da tela, e não vale para perguntas, que têm aviso próprio de resposta.
 - **Pedidos ao mesmo tempo.** O aviso de um subagent não apaga o pedido pendente de outro.
 - **Agent dentro de agent.** Um `claude` ou `codex` chamado por outro agent herda os dados da sessão. O motor acompanha só o primeiro, até ele terminar.
 - **Tarefa em segundo plano.** Um servidor deixado rodando não segura o status em trabalhando. A sessão fica pronta, com a nota "1 tarefa em segundo plano".
