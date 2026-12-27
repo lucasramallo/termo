@@ -194,3 +194,14 @@ Atalhos (Ctrl+Shift; no macOS, Cmd): C copiar, V colar, T nova sessão, W tirar 
 - [ ] `install-local.sh` copia o diretório desempacotado para `~/.local/share/termo/app`, cria `~/.local/bin/termo` e a entrada `.desktop`; aceita `PREFIX` para teste; avisa sem apagar quando o destino não é uma instalação do Termo. Atualizar não pode quebrar o motor em execução. `uninstall-local.sh` remove só esses arquivos e preserva os dados.
 - [ ] Testar os scripts com `PREFIX` temporário. Não instalar na conta real da pessoa.
 - [ ] README final com instalação, atalhos, onde ficam os dados e como encerrar o motor. Commit.
+
+## Mudanças durante a implementação
+
+Onde esta seção difere do texto acima, vale o que está aqui.
+
+- **Protocolo:** a resposta de `session.attach` ganhou `prelude`, com os modos do terminal que valiam no começo do histórico. O evento `session.skipped` (`{id, offset, prelude}`) avisa quando parte da saída foi pulada. Nenhum dos dois conta nos offsets.
+- **Erros:** existe também o código `internal`, para falhas ao salvar um projeto ou redimensionar.
+- **Conexão no Windows:** usa tokio com `windows-sys` no lugar de `interprocess`, para limitar o acesso ao próprio usuário.
+- **Início no Linux:** o motor roda em um escopo próprio do systemd, separado do app. Sem suporte do systemd, inicia direto.
+- **Fim da sessão do usuário:** sair da conta no Fedora também encerra as sessões do Termo.
+- **Processo que se suspende:** se o programa principal de uma sessão parar a si mesmo, como com Ctrl+Z em um agent, o motor o retoma.
