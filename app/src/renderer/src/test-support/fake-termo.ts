@@ -1,0 +1,167 @@
+// A `window.termo` with the engine in memory. Like the real one, it sends the
+// events of a request before the reply.
+
+import type { ConnectionStatus, DaemonEvent, Layout, Project, Result, Session, TermoApi } from '../../../shared/api'
+
+const ok = <T>(value: T): Result<T> => ({ ok: true, value })
+const failed = (message: string): Result<never> => ({ ok: false, code: 'test', message })
+
+export const project = (id: string, path = `/work/${id}`): Project => ({
+  id,
+  name: path.split('/').at(-1)!,
+  path,
+  color: '#4f9dff'
+})
+
+export const session = (id: number, projectId: string, more: Partial<Session> = {}): Session => ({
+  id,
+  projectId,
+  kind: 'shell',
+  title: `sessão ${id}`,
+  cwd: `/work/${projectId}`,
+  status: 'running',
+  exitCode: null,
+  cols: 80,
+  rows: 24,
+  createdAt: id,
+  ...more
+})
+
+export class FakeTermo implements TermoApi {
+  readonly platform = 'linux'
+  projects: Project[] = []
+  sessions: Session[] = []
+  layout: Layout | null = null
+  status: ConnectionStatus = 'connected'
+  /** What the folder picker gives. */
+  picked: Project | null = null
+  /** Message that the next requests answer with, by name. */
+  readonly errors: Partial<Record<keyof TermoApi, string>> = {}
+  /** Every request made, by name and arguments. */
+  readonly calls: [keyof TermoApi, ...unknown[]][] = []
+  readonly saved: Layout[] = []
+
+  private readonly eventListeners = new Set<(e: DaemonEvent) => void>()
+  private readonly statusListeners = new Set<(s: ConnectionStatus) => void>()
+
+  called(name: keyof TermoApi): unknown[][] {
+    return this.calls.filter(([called]) => called === name).map(([, ...args]) => args)
+  }
+
+  emit(event: DaemonEvent): void {
+    for (const listener of this.eventListeners) listener(event)
+  }
+
+  setStatus(status: ConnectionStatus): void {
+    this.status = status
+    for (const listener of this.statusListeners) listener(status)
+  }
+
+  /** As when the engine dies: a new one knows the projects, but no session. */
+  crash(): void {
+    this.sessions = []
+    this.setStatus('lost')
+  }
+
+  private async answer<T>(name: keyof TermoApi, args: unknown[], run: () => T): Promise<Result<T>> {
+    this.calls.push([name, ...args])
+    const message = this.errors[name]
+    return message === undefined ? ok(run()) : failed(message)
+  }
+
+  state() {
+    return this.answer('state', [], () => ({ projects: [...this.projects], sessions: [...this.sessions] }))
+  }
+
+  addProject() {
+    return this.answer('addProject', [], () => {
+      const added = this.picked
+      if (added && !this.projects.some(({ id }) => id === added.id)) {
+        this.projects.push(added)
+        this.emit({ event: 'project.added', data: added })
+      }
+      return added
+    })
+  }
+
+  removeProject(id: string) {
+    return this.answer('removeProject', [id], () => {
+      for (const { id: ended } of this.sessions.filter(({ projectId }) => projectId === id)) this.drop(ended)
+      this.projects = this.projects.filter((project) => project.id !== id)
+      this.emit({ event: 'project.removed', data: { id } })
+    })
+  }
+
+  createSession(params: Parameters<TermoApi['createSession']>[0]) {
+    return this.answer('createSession', [params], () => {
+      const { projectId, kind } = params
+      const id = Math.max(0, ...this.sessions.map((other) => other.id)) + 1
+      const created = session(id, projectId, { kind, title: kind })
+      this.sessions.push(created)
+      this.emit({ event: 'session.created', data: created })
+      return created
+    })
+  }
+
+  renameSession(id: number, title: string) {
+    return this.answer('renameSession', [id, title], () => this.update(id, { title }))
+  }
+
+  closeSession(id: number) {
+    return this.answer('closeSession', [id], () => this.drop(id))
+  }
+
+  update(id: number, change: Partial<Session>): Session {
+    const updated = { ...this.sessions.find((session) => session.id === id)!, ...change }
+    this.sessions = this.sessions.map((session) => (session.id === id ? updated : session))
+    this.emit({ event: 'session.updated', data: updated })
+    return updated
+  }
+
+  private drop(id: number): void {
+    this.sessions = this.sessions.filter((session) => session.id !== id)
+    this.emit({ event: 'session.closed', data: { id } })
+  }
+
+  async loadLayout() {
+    return this.layout
+  }
+
+  saveLayout(layout: Layout) {
+    this.saved.push(layout)
+  }
+
+  restartDaemon() {
+    return this.answer('restartDaemon', [], () => this.setStatus('connected'))
+  }
+
+  onEvent(callback: (e: DaemonEvent) => void) {
+    this.eventListeners.add(callback)
+    return () => void this.eventListeners.delete(callback)
+  }
+
+  onConnection(callback: (s: ConnectionStatus) => void) {
+    this.statusListeners.add(callback)
+    void Promise.resolve().then(() => callback(this.status))
+    return () => void this.statusListeners.delete(callback)
+  }
+
+  onOutput() {
+    return () => {}
+  }
+
+  async attach() {
+    return ok({ replayStart: 0, replayEnd: 0 })
+  }
+
+  async paste() {
+    return ''
+  }
+
+  resize() {}
+  detach() {}
+  ack() {}
+  input() {}
+  copy() {}
+  openLink() {}
+}

@@ -1,0 +1,380 @@
+// What the window shows. The engine owns projects and sessions: they only
+// change here through its events. The rest is the layout and passing UI state.
+
+import { createContext, useContext, useSyncExternalStore } from 'react'
+import type { DaemonEvent, Layout, Project, Result, Session, SessionKind, TermoApi } from '../../../shared/api'
+import { clampSplit, DEFAULT_SPLIT, hideSession, neighbour, pruneLayout, showSession, swapPanes } from './panes'
+
+const SAVE_DELAY_MS = 300
+const TOAST_MS = 6000
+/** Until a terminal is attached and tells its own. */
+const INITIAL_SIZE = { cols: 80, rows: 24 }
+
+export type DialogState =
+  | { type: 'new-session'; projectId: string }
+  | { type: 'close-session'; id: number }
+  | { type: 'remove-project'; id: string }
+
+interface EngineState {
+  projects: Project[]
+  sessions: Session[]
+}
+
+export interface State extends EngineState {
+  /** `failed` is a first connection that did not work; `lost`, an engine that is gone. */
+  phase: 'connecting' | 'failed' | 'ready' | 'lost'
+  /** Why, in `failed`. */
+  failure: string
+  restarting: boolean
+  layout: Layout
+  /** Read it through `focusedPane`: it may not be in the current project. */
+  focusedId: number | null
+  /** Only the focused pane is on screen. */
+  maximized: boolean
+  dialog: DialogState | null
+  toast: { id: number; text: string } | null
+}
+
+const initial: State = {
+  phase: 'connecting',
+  failure: '',
+  restarting: false,
+  projects: [],
+  sessions: [],
+  layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
+  focusedId: null,
+  maximized: false,
+  dialog: null,
+  toast: null
+}
+
+export const currentProject = (state: State): Project | undefined =>
+  state.projects.find(({ id }) => id === state.layout.projectId)
+
+const panesOf = (layout: Layout): number[] => layout.panes[layout.projectId ?? ''] ?? []
+
+/** Sessions in the grid of the current project, in order. */
+export const currentPanes = (state: State): number[] => panesOf(state.layout)
+
+export function focusedPane(state: State): number | null {
+  const panes = currentPanes(state)
+  return panes.find((id) => id === state.focusedId) ?? panes[0] ?? null
+}
+
+/** Taking the same event twice changes nothing. */
+function applyEvent({ projects, sessions }: EngineState, { event, data }: DaemonEvent): EngineState {
+  const upsert = <T extends { id: unknown }>(list: T[], item: T) =>
+    list.some(({ id }) => id === item.id) ? list.map((old) => (old.id === item.id ? item : old)) : [...list, item]
+  switch (event) {
+    case 'project.added':
+      return { projects: upsert(projects, data), sessions }
+    case 'project.removed':
+      return {
+        projects: projects.filter(({ id }) => id !== data.id),
+        sessions: sessions.filter(({ projectId }) => projectId !== data.id)
+      }
+    case 'session.created':
+    case 'session.updated':
+      return { projects, sessions: upsert(sessions, data) }
+    case 'session.closed':
+      return { projects, sessions: sessions.filter(({ id }) => id !== data.id) }
+  }
+}
+
+function targetExists(dialog: DialogState, { projects, sessions }: EngineState): boolean {
+  if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
+  const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
+  return projects.some(({ id }) => id === projectId)
+}
+
+export type Store = ReturnType<typeof createStore>
+
+export function createStore(api: TermoApi) {
+  let state = initial
+  const listeners = new Set<() => void>()
+  let stops: (() => void)[] = []
+
+  /** The load under way, and the events that arrived during it. */
+  let loading: Promise<void> | undefined
+  let early: DaemonEvent[] = []
+
+  let layoutLoaded = false
+  /** The saved panes hold ids of an engine that is gone. */
+  let panesAreStale = false
+  let savedLayout = ''
+  let saveTimer: ReturnType<typeof setTimeout> | undefined
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
+  let toasts = 0
+
+  function set(change: Partial<State>): void {
+    const before = state
+    state = { ...state, ...change }
+    // With a single pane there is nothing to come back to.
+    if (state.maximized && currentPanes(state).length < 2) state.maximized = false
+    if (layoutLoaded && state.layout !== before.layout) {
+      clearTimeout(saveTimer)
+      saveTimer = setTimeout(saveNow, SAVE_DELAY_MS)
+    }
+    for (const listener of listeners) listener()
+  }
+
+  function saveNow(): void {
+    clearTimeout(saveTimer)
+    const text = JSON.stringify(state.layout)
+    if (!layoutLoaded || text === savedLayout) return
+    savedLayout = text
+    api.saveLayout(state.layout)
+  }
+
+  function say(text: string): void {
+    clearTimeout(toastTimer)
+    toasts += 1
+    set({ toast: { id: toasts, text } })
+    toastTimer = setTimeout(() => set({ toast: null }), TOAST_MS)
+  }
+
+  /** The value of a request, or undefined after telling the person what went wrong. */
+  async function ask<T>(request: Promise<Result<T>>): Promise<{ value: T } | undefined> {
+    const result = await request
+    if (result.ok) return { value: result.value }
+    say(result.message)
+    return undefined
+  }
+
+  function fail(message: string): void {
+    if (state.phase === 'lost') say(message)
+    else set({ phase: 'failed', failure: message })
+  }
+
+  /** Loads the state of the engine, unless it is there or on its way. */
+  function ensureLoaded(): Promise<void> {
+    if (state.phase === 'ready') return Promise.resolve()
+    if (loading) return loading
+    early = []
+    const run: Promise<void> = load(() => loading === run).finally(() => {
+      if (loading === run) loading = undefined
+    })
+    loading = run
+    return run
+  }
+
+  async function load(isCurrent: () => boolean): Promise<void> {
+    const [result, saved] = await Promise.all([api.state(), layoutLoaded ? null : api.loadLayout()])
+    if (!isCurrent()) return
+    if (!result.ok) return fail(result.message)
+    const engine = early.reduce(applyEvent, result.value)
+    let layout = saved ?? state.layout
+    if (saved) savedLayout = JSON.stringify(saved)
+    if (panesAreStale) layout = { ...layout, panes: {} }
+    panesAreStale = false
+    layoutLoaded = true
+    set({ ...engine, layout: pruneLayout(layout, engine), phase: 'ready', failure: '' })
+  }
+
+  function lose(): void {
+    loading = undefined
+    panesAreStale = true
+    set({
+      phase: 'lost',
+      sessions: [],
+      layout: { ...state.layout, panes: {} },
+      focusedId: null,
+      maximized: false,
+      dialog: null
+    })
+  }
+
+  function receive(event: DaemonEvent): void {
+    if (loading) {
+      early.push(event)
+      return
+    }
+    // Without a load under way the state is still to be asked for.
+    if (state.phase !== 'ready') return
+    const engine = applyEvent(state, event)
+    if (event.event === 'session.updated') return set(engine)
+
+    const change: Partial<State> = { ...engine, layout: pruneLayout(state.layout, engine) }
+    if (event.event === 'session.closed' && event.data.id === focusedPane(state)) {
+      change.focusedId = neighbour(currentPanes(state), event.data.id)
+      change.maximized = false
+    }
+    if (event.event === 'project.removed' && event.data.id === state.layout.projectId) change.maximized = false
+    if (state.dialog && !targetExists(state.dialog, engine)) change.dialog = null
+    set(change)
+  }
+
+  function setPanes(panes: number[], change: Partial<State> = {}): void {
+    const { layout } = state
+    if (layout.projectId === null) return
+    set({ ...change, layout: { ...layout, panes: { ...layout.panes, [layout.projectId]: panes } } })
+  }
+
+  const withOpen = (open: string[], id: string) => (open.includes(id) ? open : [...open, id])
+
+  const actions = {
+    /** Starts the engine again, or retries the first connection. */
+    async restart(): Promise<void> {
+      if (state.restarting) return
+      set({ restarting: true, phase: state.phase === 'failed' ? 'connecting' : state.phase })
+      const result = await api.restartDaemon()
+      if (result.ok) await ensureLoaded()
+      else fail(result.message)
+      set({ restarting: false })
+    },
+
+    async addProject(): Promise<void> {
+      const added = await ask(api.addProject())
+      if (added?.value) actions.selectProject(added.value.id)
+    },
+
+    /** Asks first if there are ended sessions to lose. With some running, the engine refuses. */
+    requestRemoveProject(id: string): void {
+      const sessions = state.sessions.filter(({ projectId }) => projectId === id)
+      const lossy = sessions.length > 0 && sessions.every(({ status }) => status === 'exited')
+      if (lossy) set({ dialog: { type: 'remove-project', id } })
+      else void actions.removeProject(id)
+    },
+
+    async removeProject(id: string): Promise<void> {
+      set({ dialog: null })
+      await ask(api.removeProject(id))
+    },
+
+    selectProject(id: string): void {
+      if (!state.projects.some((project) => project.id === id)) return
+      const { layout } = state
+      const changed = id !== layout.projectId
+      set({
+        layout: { ...layout, projectId: id, open: withOpen(layout.open, id) },
+        ...(changed && { focusedId: null, maximized: false })
+      })
+    },
+
+    toggleProject(id: string): void {
+      const { layout } = state
+      const open = layout.open.includes(id) ? layout.open.filter((other) => other !== id) : [...layout.open, id]
+      set({ layout: { ...layout, open } })
+    },
+
+    /** Opens the dialog for the current project. */
+    openNewSession(): void {
+      if (state.phase !== 'ready') return
+      const project = currentProject(state)
+      if (project) set({ dialog: { type: 'new-session', projectId: project.id } })
+      else say('Adicione um projeto antes de abrir uma sessão.')
+    },
+
+    dismissDialog(): void {
+      set({ dialog: null })
+    },
+
+    async createSession(projectId: string, kind: SessionKind): Promise<void> {
+      set({ dialog: null })
+      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE }))
+      if (created) actions.showSession(created.value.id)
+    },
+
+    async renameSession(id: number, title: string): Promise<void> {
+      await ask(api.renameSession(id, title))
+    },
+
+    /** Asks first if the session is running. */
+    requestCloseSession(id: number): void {
+      const session = state.sessions.find((session) => session.id === id)
+      if (session?.status === 'running') set({ dialog: { type: 'close-session', id } })
+      else if (session) void actions.closeSession(id)
+    },
+
+    async closeSession(id: number): Promise<void> {
+      set({ dialog: null })
+      await ask(api.closeSession(id))
+    },
+
+    /** Puts a session in the grid of its project, if it is not there, and focuses it. */
+    showSession(id: number): void {
+      const session = state.sessions.find((session) => session.id === id)
+      if (!session) return
+      actions.selectProject(session.projectId)
+      setPanes(showSession(currentPanes(state), id, focusedPane(state)), { focusedId: id })
+    },
+
+    focusPane(id: number): void {
+      if (state.focusedId !== id && currentPanes(state).includes(id)) set({ focusedId: id })
+    },
+
+    /** By position in the grid, from 1 to 4. */
+    focusPaneAt(position: number): void {
+      const id = currentPanes(state)[position - 1]
+      if (id !== undefined) actions.focusPane(id)
+    },
+
+    /** Takes a pane out of the grid; the session goes on. */
+    hidePane(id: number): void {
+      const panes = currentPanes(state)
+      const change = id === focusedPane(state) ? { focusedId: neighbour(panes, id), maximized: false } : {}
+      setPanes(hideSession(panes, id), change)
+    },
+
+    hideFocusedPane(): void {
+      const id = focusedPane(state)
+      if (id !== null) actions.hidePane(id)
+    },
+
+    swapPanes(a: number, b: number): void {
+      setPanes(swapPanes(currentPanes(state), a, b), { focusedId: a })
+    },
+
+    /** Shows only one pane, the focused one if none is given, or all again. */
+    toggleMaximized(id: number | null = focusedPane(state)): void {
+      set({ focusedId: id, maximized: !state.maximized })
+    },
+
+    setSplit(split: number): void {
+      set({ layout: { ...state.layout, split: clampSplit(split) } })
+    }
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+    actions,
+
+    start(): void {
+      const saveIfHidden = () => {
+        if (document.visibilityState === 'hidden') saveNow()
+      }
+      window.addEventListener('pagehide', saveNow)
+      document.addEventListener('visibilitychange', saveIfHidden)
+      stops = [
+        () => window.removeEventListener('pagehide', saveNow),
+        () => document.removeEventListener('visibilitychange', saveIfHidden),
+        // Before asking for the state, so that nothing is missed in between.
+        api.onEvent(receive),
+        api.onConnection((status) => {
+          if (status === 'lost') lose()
+          else if (status === 'connected') void ensureLoaded()
+        })
+      ]
+      void ensureLoaded()
+    },
+
+    stop(): void {
+      saveNow()
+      clearTimeout(toastTimer)
+      for (const stop of stops) stop()
+      stops = []
+    }
+  }
+}
+
+export const StoreContext = createContext<Store | null>(null)
+
+export function useStore(): { state: State; actions: Store['actions'] } {
+  const store = useContext(StoreContext)
+  if (!store) throw new Error('useStore needs a StoreContext')
+  return { state: useSyncExternalStore(store.subscribe, store.getState), actions: store.actions }
+}

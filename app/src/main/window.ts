@@ -6,6 +6,8 @@ export function windowOptions(): BrowserWindowConstructorOptions {
     title: 'Termo',
     width: 1200,
     height: 800,
+    // Below this the side bar leaves no room for two columns of panes.
+    minWidth: 800,
     minHeight: 480,
     backgroundColor: '#050506',
     webPreferences: {

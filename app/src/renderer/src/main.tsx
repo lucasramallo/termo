@@ -1,8 +1,14 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { App } from './App'
+import { createStore } from './state/store'
+import './styles.css'
+
+const store = createStore(window.termo)
+store.start()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <h1 style={{ margin: 0, padding: 18, fontSize: 13, lineHeight: '20px' }}>Termo</h1>
+    <App store={store} />
   </StrictMode>
 )

@@ -1,0 +1,120 @@
+import type { ReactNode } from 'react'
+import type { Session } from '../../../shared/api'
+import { exitLabel, kindNames } from '../labels'
+import { useStore } from '../state/store'
+import { Icon } from './Icon'
+import { RenameField, useRename } from './SessionTitle'
+
+interface Props {
+  session: Session
+  /** From 1, among `count` panes. */
+  position: number
+  count: number
+  /** Its `grid-area`. */
+  area: string
+  focused: boolean
+  hidden: boolean
+  /** The pane it changes places with, without dragging. */
+  next: Session
+  onDragStart: () => void
+  onDragEnd: () => void
+  /** If what is over it can be dropped. */
+  accepts: () => boolean
+  onDrop: () => void
+  children: ReactNode
+}
+
+export function PaneFrame(props: Props) {
+  const { session, position, count, area, focused, hidden, next, accepts, children } = props
+  const { state, actions } = useStore()
+  const { id, title, kind, status } = session
+  const rename = useRename(session)
+  const alone = count === 1
+  const kindName = kindNames[kind]
+  const meta = [
+    title.toLowerCase() === kindName.toLowerCase() ? '' : kindName,
+    status === 'exited' ? `Encerrada, ${exitLabel(session)}` : ''
+  ]
+  const maximizeLabel = state.maximized ? 'Voltar à grade' : 'Focar em uma'
+
+  return (
+    <section
+      className="pane"
+      aria-label={alone ? title : `${title}, painel ${position} de ${count}`}
+      data-focused={(focused && !alone) || undefined}
+      hidden={hidden}
+      style={{ gridArea: area }}
+      onMouseDown={() => actions.focusPane(id)}
+      onFocus={() => actions.focusPane(id)}
+      onDragOver={(event) => {
+        if (accepts()) event.preventDefault()
+      }}
+      onDrop={(event) => {
+        event.preventDefault()
+        props.onDrop()
+      }}
+    >
+      <div
+        className="pane-bar"
+        draggable={!alone && !state.maximized && !rename.editing}
+        onDragStart={(event) => {
+          event.dataTransfer.effectAllowed = 'move'
+          props.onDragStart()
+        }}
+        onDragEnd={props.onDragEnd}
+        onDoubleClick={() => {
+          if (!alone) actions.toggleMaximized(id)
+        }}
+        onKeyDown={rename.onKeyDown}
+      >
+        <Icon name={kind} size={14} />
+        {rename.editing ? (
+          <RenameField title={title} onFinish={rename.finish} />
+        ) : (
+          <span
+            className="pane-title"
+            title="Clique duas vezes para renomear"
+            onDoubleClick={(event) => {
+              event.stopPropagation()
+              rename.start()
+            }}
+          >
+            {title}
+          </span>
+        )}
+        <span className="pane-meta">{meta.filter(Boolean).join(' · ')}</span>
+        <div className="pane-actions" onDoubleClick={(event) => event.stopPropagation()}>
+          {!alone && !state.maximized && (
+            <button
+              className="icon-button"
+              aria-label={`Trocar de lugar com ${next.title}`}
+              title={`Trocar de lugar com ${next.title}`}
+              onClick={() => actions.swapPanes(id, next.id)}
+            >
+              <Icon name="swap" size={13} />
+            </button>
+          )}
+          {!alone && (
+            <button
+              className="icon-button"
+              aria-label={`${maximizeLabel}: ${title}`}
+              title={maximizeLabel}
+              onClick={() => actions.toggleMaximized(id)}
+            >
+              <Icon name={state.maximized ? 'collapse' : 'expand'} size={13} />
+            </button>
+          )}
+          <button
+            className="icon-button"
+            aria-label="Tirar do painel"
+            title="Tirar do painel (a sessão continua)"
+            onClick={() => actions.hidePane(id)}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      </div>
+      <div className="terminal-slot">{children}</div>
+    </section>
+  )
+}

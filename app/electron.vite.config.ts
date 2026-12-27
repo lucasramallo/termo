@@ -8,5 +8,10 @@ export default defineConfig({
       rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } }
     }
   },
-  renderer: {}
+  renderer: {
+    build: {
+      // The CSP refuses the data: URLs that small fonts would become.
+      assetsInlineLimit: 0
+    }
+  }
 })

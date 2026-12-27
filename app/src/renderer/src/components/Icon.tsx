@@ -1,0 +1,51 @@
+import type { SessionKind } from '../../../shared/api'
+
+const icons = {
+  plus: { box: 16, stroke: 1.4, path: 'M8 3v10M3 8h10' },
+  folder: {
+    box: 16,
+    stroke: 1.4,
+    path: 'M14 8V6a1.500 1.500 0 0 0-1.500-1.500H8L6.500 3h-3A1.500 1.500 0 0 0 2 4.500v7A1.500 1.500 0 0 0 3.500 13H8M12 10v4M10 12h4'
+  },
+  'chevron-down': { box: 12, stroke: 1.5, path: 'M3 4.500L6 7.500l3-3' },
+  'chevron-right': { box: 12, stroke: 1.5, path: 'M4.500 3l3 3-3 3' },
+  close: { box: 14, stroke: 1.4, path: 'M3 3l8 8M11 3l-8 8' },
+  expand: { box: 14, stroke: 1.4, path: 'M8.500 2H12v3.500M12 2L8.300 5.700M5.500 12H2V8.500M2 12l3.700-3.700' },
+  collapse: { box: 14, stroke: 1.4, path: 'M12 5.500H8.500V2M8.500 5.500L12.200 1.800M2 8.500h3.500V12M5.500 8.500L1.800 12.200' },
+  swap: { box: 14, stroke: 1.4, path: 'M2 4.500h9M8.500 2L11 4.500 8.500 7M12 9.500H3M5.500 7L3 9.500 5.500 12' },
+  // The kinds of session.
+  shell: { box: 16, stroke: 1.7, path: 'M3.500 4.500L7 8l-3.500 3.500M8.500 12h4' },
+  claude: { box: 16, stroke: 1.7, path: 'M8 2.500v11M3.200 5.200l9.600 5.600M12.800 5.200l-9.600 5.600' },
+  codex: { box: 16, stroke: 1.7, path: 'M8 2.200l5 2.900v5.800l-5 2.900-5-2.900V5.100z' }
+} satisfies Record<string, { box: number; stroke: number; path: string }> & Record<SessionKind, unknown>
+
+/** Always beside a text or inside something with a label, so it has none. */
+export function Icon({ name, size }: { name: keyof typeof icons; size: number }) {
+  const { box, stroke, path } = icons[name]
+  return (
+    <svg
+      className="icon"
+      width={size}
+      height={size}
+      viewBox={`0 0 ${box} ${box}`}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={stroke}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={path} />
+    </svg>
+  )
+}
+
+export function Logo() {
+  return (
+    <svg className="icon" width="18" height="18" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+      <rect x="0.500" y="0.500" width="7.400" height="13" rx="2" />
+      <rect x="9.300" y="0.500" width="4.200" height="5.700" rx="1.500" fill="#77777d" />
+      <rect x="9.300" y="7.800" width="4.200" height="5.700" rx="1.500" />
+    </svg>
+  )
+}

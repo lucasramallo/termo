@@ -1,0 +1,286 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { App } from './App'
+import { createStore, type Store } from './state/store'
+import { FakeTermo, project, session } from './test-support/fake-termo'
+import './test-support/dialog'
+
+describe('App', () => {
+  let termo: FakeTermo
+  let store: Store
+  const user = userEvent.setup()
+
+  beforeEach(() => {
+    termo = new FakeTermo()
+  })
+
+  afterEach(() => {
+    cleanup()
+    store.stop()
+  })
+
+  async function open() {
+    store = createStore(termo)
+    store.start()
+    render(<App store={store} />)
+    await waitFor(() => expect(store.getState().phase).not.toBe('connecting'))
+  }
+
+  /** Two projects; the first shows sessions 1 and 2, and 3 has exited. */
+  async function openWithSessions() {
+    termo.projects = [project('api'), project('web')]
+    termo.sessions = [
+      session(1, 'api', { title: 'deploy', kind: 'claude' }),
+      session(2, 'api', { title: 'testes' }),
+      session(3, 'api', { title: 'build', status: 'exited', exitCode: 2 })
+    ]
+    termo.layout = { version: 1, projectId: 'api', open: ['api'], panes: { api: [1, 2] }, split: 0.56 }
+    await open()
+  }
+
+  const sidebar = () => within(screen.getByRole('navigation', { name: 'Projetos e sessões' }))
+  const button = (name: string | RegExp) => screen.getByRole('button', { name })
+  const inSidebar = (name: string | RegExp) => sidebar().getByRole('button', { name })
+  const panes = () => screen.queryAllByRole('region').map((pane) => pane.getAttribute('aria-label'))
+  const status = () => screen.getByRole('status', { name: 'Avisos' }).textContent
+
+  describe('projects', () => {
+    it('starts by asking for a folder, and adds it', async () => {
+      await open()
+      expect(screen.getByText('Adicione uma pasta para começar.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Nova sessão' })).toBeNull()
+      termo.picked = project('api')
+      await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Adicionar projeto' }))
+      expect(await screen.findByRole('heading', { level: 1, name: 'api' })).toBeTruthy()
+      expect(inSidebar('api').getAttribute('aria-current')).toBe('true')
+      expect(screen.getByText('Nenhuma sessão no painel. Clique em uma na lateral ou abra outra.')).toBeTruthy()
+    })
+
+    it('does nothing when the folder picker is cancelled', async () => {
+      await open()
+      await user.click(inSidebar('Adicionar projeto'))
+      expect(termo.called('addProject')).toHaveLength(1)
+      expect(status()).toBe('')
+    })
+
+    it('opens and folds the sessions of a project', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Fechar api'))
+      expect(sidebar().queryByRole('button', { name: /^deploy/ })).toBeNull()
+      await user.click(inSidebar('Abrir api'))
+      expect(inSidebar(/^deploy/)).toBeTruthy()
+    })
+
+    it('tells apart two projects with the same folder name', async () => {
+      termo.projects = [project('1', '/work/loja/api'), project('2', '/work/banco/api')]
+      await open()
+      expect(inSidebar('api, loja').title).toBe('/work/loja/api')
+      expect(inSidebar('api, banco')).toBeTruthy()
+    })
+
+    it('removes an empty project at once', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Remover web'))
+      expect(sidebar().queryByRole('button', { name: 'web' })).toBeNull()
+    })
+
+    it('asks before removing a project with sessions that have exited', async () => {
+      await openWithSessions()
+      act(() => {
+        termo.update(1, { status: 'exited', exitCode: 0 })
+        termo.update(2, { status: 'exited', exitCode: 0 })
+      })
+      await user.click(inSidebar('Remover api'))
+      expect(termo.called('removeProject')).toEqual([])
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remover' }))
+      expect(termo.called('removeProject')).toEqual([['api']])
+      expect(sidebar().queryByRole('button', { name: 'api' })).toBeNull()
+    })
+
+    it('shows the message of the engine when sessions are running', async () => {
+      await openWithSessions()
+      termo.errors.removeProject = 'Encerre as sessões do projeto antes de removê-lo.'
+      await user.click(inSidebar('Remover api'))
+      await waitFor(() => expect(status()).toBe('Encerre as sessões do projeto antes de removê-lo.'))
+    })
+  })
+
+  describe('sessions', () => {
+    it('creates one of the chosen kind and project, and shows it', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Nova sessão'))
+      const dialog = within(screen.getByRole('dialog', { name: 'Nova sessão' }))
+      expect(dialog.getByRole<HTMLInputElement>('radio', { name: 'Claude Code' }).checked).toBe(true)
+      await user.click(dialog.getByRole('radio', { name: 'Codex' }))
+      await user.selectOptions(dialog.getByRole('combobox', { name: 'Projeto' }), 'web')
+      await user.click(dialog.getByRole('button', { name: 'Abrir sessão' }))
+      expect(termo.called('createSession')).toEqual([[{ projectId: 'web', kind: 'codex', cols: 80, rows: 24 }]])
+      expect(await screen.findByRole('heading', { level: 1, name: 'web' })).toBeTruthy()
+      expect(panes()).toEqual(['codex'])
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('leaves the dialog with Esc or Cancelar', async () => {
+      await openWithSessions()
+      for (const leave of [() => user.keyboard('{Escape}'), () => user.click(button('Cancelar'))]) {
+        await user.click(inSidebar('Nova sessão'))
+        await leave()
+        expect(screen.queryByRole('dialog')).toBeNull()
+      }
+      expect(termo.called('createSession')).toEqual([])
+    })
+
+    it('turns an error of the engine into a toast', async () => {
+      await openWithSessions()
+      termo.errors.createSession = 'A pasta do projeto não existe mais.'
+      await user.click(inSidebar('Nova sessão'))
+      await user.click(button('Abrir sessão'))
+      await waitFor(() => expect(status()).toBe('A pasta do projeto não existe mais.'))
+    })
+
+    it('renames with a double click', async () => {
+      await openWithSessions()
+      await user.dblClick(inSidebar(/^testes/))
+      const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Nome da sessão' })
+      expect(input.value).toBe('testes')
+      await user.clear(input)
+      await user.type(input, 'e2e{Enter}')
+      expect(termo.called('renameSession')).toEqual([[2, 'e2e']])
+      expect(inSidebar(/^e2e/)).toBe(document.activeElement)
+      expect(panes()).toContain('e2e, painel 2 de 2')
+    })
+
+    it('renames with F2, and gives up with Esc or without a change', async () => {
+      await openWithSessions()
+      inSidebar(/^testes/).focus()
+      await user.keyboard('{F2}outro{Escape}')
+      await user.keyboard('{F2}{Enter}')
+      await user.keyboard('{F2}   {Enter}')
+      expect(termo.called('renameSession')).toEqual([])
+      await user.keyboard('{F2}outro')
+      await user.click(document.body)
+      expect(termo.called('renameSession')).toEqual([[2, 'outro']])
+    })
+
+    it('renames from the title of a pane', async () => {
+      await openWithSessions()
+      const pane = within(screen.getByRole('region', { name: /^deploy/ }))
+      await user.dblClick(pane.getByText('deploy'))
+      await user.keyboard('produção{Enter}')
+      expect(termo.called('renameSession')).toEqual([[1, 'produção']])
+      expect(store.getState().maximized).toBe(false)
+    })
+
+    it('asks before ending one that is running', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Encerrar deploy'))
+      const dialog = within(screen.getByRole('dialog'))
+      expect(screen.getByRole('dialog').textContent).toContain('Encerrar deploy? O processo será finalizado.')
+      expect(dialog.getByRole('button', { name: 'Cancelar' })).toBe(document.activeElement)
+      await user.keyboard('{Enter}')
+      expect(termo.called('closeSession')).toEqual([])
+      await user.click(inSidebar('Encerrar deploy'))
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Encerrar' }))
+      expect(termo.called('closeSession')).toEqual([[1]])
+      expect(panes()).toEqual(['testes'])
+    })
+
+    it('lists the ones that exited with their code, and closes them without asking', async () => {
+      await openWithSessions()
+      expect(inSidebar(/^build.*código 2/)).toBeTruthy()
+      await user.click(inSidebar('Fechar build'))
+      expect(termo.called('closeSession')).toEqual([[3]])
+      expect(sidebar().queryByRole('button', { name: /^build/ })).toBeNull()
+    })
+  })
+
+  describe('panes', () => {
+    it('takes one out without ending the session', async () => {
+      await openWithSessions()
+      const pane = within(screen.getByRole('region', { name: /^deploy/ }))
+      await user.click(pane.getByRole('button', { name: 'Tirar do painel' }))
+      expect(panes()).toEqual(['testes'])
+      expect(termo.called('closeSession')).toEqual([])
+      await user.click(inSidebar(/^deploy/))
+      expect(panes()).toEqual(['testes, painel 1 de 2', 'deploy, painel 2 de 2'])
+    })
+
+    it('changes places by dragging the bar', async () => {
+      await openWithSessions()
+      const [first, second] = screen.getAllByRole('region') as [HTMLElement, HTMLElement]
+      // Something else dragged over a pane is not taken.
+      expect(fireEvent.dragOver(second)).toBe(true)
+      fireEvent.dragStart(first.querySelector('.pane-bar')!, { dataTransfer: {} })
+      expect(fireEvent.dragOver(second)).toBe(false)
+      fireEvent.drop(second)
+      expect(panes()).toEqual(['testes, painel 1 de 2', 'deploy, painel 2 de 2'])
+      expect(termo.called('closeSession')).toEqual([])
+    })
+
+    it('changes places by keyboard, keeping the same elements', async () => {
+      await openWithSessions()
+      const pane = screen.getByRole('region', { name: /^deploy/ })
+      const move = within(pane).getByRole('button', { name: 'Trocar de lugar com testes' })
+      move.focus()
+      await user.keyboard('{Enter}')
+      expect(panes()).toEqual(['testes, painel 1 de 2', 'deploy, painel 2 de 2'])
+      expect(screen.getByRole('region', { name: /^deploy/ })).toBe(pane)
+      expect(document.activeElement).toBe(move)
+    })
+
+    it('shows only one and goes back, keeping the others mounted', async () => {
+      await openWithSessions()
+      const other = screen.getByRole('region', { name: /^testes/ })
+      await user.click(button('Focar em uma'))
+      expect(panes()).toEqual(['deploy, painel 1 de 2'])
+      expect(other.isConnected).toBe(true)
+      expect(screen.queryByRole('separator')).toBeNull()
+      await user.click(button('Voltar à grade'))
+      expect(screen.getByRole('region', { name: /^testes/ })).toBe(other)
+    })
+
+    it('resizes the columns with the arrows', async () => {
+      await openWithSessions()
+      const splitter = screen.getByRole('separator', { name: 'Largura das colunas' })
+      splitter.focus()
+      await user.keyboard('{ArrowRight}')
+      expect(splitter.getAttribute('aria-valuenow')).toBe('59')
+      await user.keyboard('{ArrowLeft}{ArrowLeft}')
+      expect(splitter.getAttribute('aria-valuenow')).toBe('53')
+    })
+  })
+
+  describe('connection', () => {
+    it('says that the engine stopped, and restarts it', async () => {
+      await openWithSessions()
+      act(() => termo.crash())
+      expect(screen.getByRole('alert').textContent).toContain('O motor parou. As sessões abertas foram perdidas.')
+      expect(panes()).toEqual([])
+      await user.click(button('Reiniciar motor'))
+      expect(termo.called('restartDaemon')).toHaveLength(1)
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      expect(inSidebar('Nova sessão')).toBeTruthy()
+    })
+
+    it('explains a first connection that failed, and tries again', async () => {
+      termo.errors.state = 'Não foi possível iniciar o motor (/x).'
+      await open()
+      expect(screen.getByRole('alert').textContent).toContain('Não foi possível iniciar o motor (/x).')
+      expect(screen.queryByText('Adicione uma pasta para começar.')).toBeNull()
+      delete termo.errors.state
+      await user.click(button('Tentar de novo'))
+      expect(await screen.findByText('Adicione uma pasta para começar.')).toBeTruthy()
+    })
+
+    it('does not show the empty state while connecting', () => {
+      termo.state = () => new Promise(() => {})
+      store = createStore(termo)
+      store.start()
+      render(<App store={store} />)
+      expect(screen.getByText('Conectando ao motor…')).toBeTruthy()
+      expect(screen.queryByText('Adicione uma pasta para começar.')).toBeNull()
+    })
+  })
+})

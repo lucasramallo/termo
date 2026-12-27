@@ -1,0 +1,152 @@
+import { useEffect, useRef } from 'react'
+import type { Project, Session } from '../../../shared/api'
+import { exitLabel, folderHint } from '../labels'
+import { currentProject, focusedPane, useStore } from '../state/store'
+import { Icon, Logo } from './Icon'
+import { RenameField, useRename } from './SessionTitle'
+
+export function Sidebar() {
+  const { state, actions } = useStore()
+  const { phase, projects } = state
+  return (
+    <nav className="sidebar" aria-label="Projetos e sessões">
+      <div className="brand">
+        <Logo />
+        Termo
+      </div>
+      {phase === 'ready' && (
+        <div className="sidebar-actions">
+          {projects.length > 0 && (
+            <button className="row" onClick={actions.openNewSession}>
+              <Icon name="plus" size={16} />
+              Nova sessão
+            </button>
+          )}
+          <button className="row" onClick={() => void actions.addProject()}>
+            <Icon name="folder" size={16} />
+            Adicionar projeto
+          </button>
+        </div>
+      )}
+      {projects.length > 0 && (
+        <>
+          <h2>Projetos</h2>
+          <ul className="projects">
+            {projects.map((project) => (
+              <ProjectItem key={project.id} project={project} />
+            ))}
+          </ul>
+        </>
+      )}
+    </nav>
+  )
+}
+
+function ProjectItem({ project }: { project: Project }) {
+  const { state, actions } = useStore()
+  const { id, name, path, color } = project
+  const sessions = state.sessions.filter(({ projectId }) => projectId === id)
+  const open = state.layout.open.includes(id)
+  const hint = folderHint(project, state.projects)
+  // With the path in the names of the actions too, if the folder name is not enough.
+  const fullName = hint === undefined ? name : `${name}, ${hint}`
+  return (
+    <li>
+      <div className="row project">
+        <button
+          className="project-name"
+          title={path}
+          aria-label={fullName}
+          aria-current={currentProject(state)?.id === id || undefined}
+          onClick={() => actions.selectProject(id)}
+        >
+          <span className="swatch" style={{ color }} />
+          <span className="name">{name}</span>
+          {hint !== undefined && <span className="hint">{hint}</span>}
+        </button>
+        {state.phase === 'ready' && (
+          <button
+            className="icon-button reveal"
+            aria-label={`Remover ${fullName}`}
+            title="Remover projeto (a pasta continua)"
+            onClick={() => actions.requestRemoveProject(id)}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        )}
+        <button
+          className="toggle"
+          aria-label={`${open ? 'Fechar' : 'Abrir'} ${fullName}`}
+          aria-expanded={open}
+          onClick={() => actions.toggleProject(id)}
+        >
+          <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
+        </button>
+      </div>
+      {open && sessions.length > 0 && (
+        <ul className="sessions">
+          {sessions.map((session) => (
+            <SessionItem key={session.id} session={session} />
+          ))}
+        </ul>
+      )}
+    </li>
+  )
+}
+
+function SessionItem({ session }: { session: Session }) {
+  const { state, actions } = useStore()
+  const { id, title, kind, status } = session
+  const rename = useRename(session)
+  const button = useRef<HTMLButtonElement>(null)
+  const refocus = useRef(false)
+  const exited = status === 'exited'
+
+  // After the field gives its place back to the button.
+  useEffect(() => {
+    if (!rename.editing && refocus.current) button.current?.focus()
+    refocus.current = false
+  }, [rename.editing])
+
+  if (rename.editing) {
+    return (
+      <li className="row session">
+        <Icon name={kind} size={13} />
+        <RenameField
+          title={title}
+          onFinish={(value) => {
+            // Not if it finished because the focus went elsewhere.
+            refocus.current = document.activeElement instanceof HTMLInputElement
+            rename.finish(value)
+          }}
+        />
+      </li>
+    )
+  }
+  return (
+    <li className="row session" data-exited={exited || undefined}>
+      <button
+        ref={button}
+        className="session-name"
+        title={`${title}${exited ? ` (encerrada, ${exitLabel(session)})` : ''}\nClique duas vezes ou F2 para renomear`}
+        aria-current={(currentProject(state)?.id === session.projectId && focusedPane(state) === id) || undefined}
+        aria-keyshortcuts="F2"
+        onClick={() => actions.showSession(id)}
+        onDoubleClick={rename.start}
+        onKeyDown={rename.onKeyDown}
+      >
+        <Icon name={kind} size={13} />
+        <span className="name">{title}</span>
+        {exited && <span className="hint">{exitLabel(session)}</span>}
+      </button>
+      <button
+        className="icon-button reveal"
+        aria-label={`${exited ? 'Fechar' : 'Encerrar'} ${title}`}
+        title={exited ? 'Fechar sessão' : 'Encerrar sessão'}
+        onClick={() => actions.requestCloseSession(id)}
+      >
+        <Icon name="close" size={12} />
+      </button>
+    </li>
+  )
+}
