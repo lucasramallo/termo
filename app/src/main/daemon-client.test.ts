@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DaemonEvent, Project, Session } from '../shared/protocol'
 import { DaemonClient, type DaemonHandlers } from './daemon-client'
 import { endpointPath } from './daemon-process'
@@ -101,6 +102,9 @@ describe('DaemonClient against the engine', () => {
     const client = await connect()
     // Stopped, the engine cannot answer before it dies.
     process.kill(pid, 'SIGSTOP')
+    // Which takes a moment on a busy computer.
+    const status = () => execFileSync('ps', ['-o', 'state=', '-p', String(pid)], { encoding: 'utf8' })
+    await vi.waitFor(() => expect(status()).toMatch(/^T/))
     const pending = expect(client.request('state')).rejects.toMatchObject({ code: 'connection_lost' })
     process.kill(pid, 'SIGKILL')
     await pending
