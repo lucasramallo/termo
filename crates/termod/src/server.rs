@@ -88,13 +88,10 @@ fn log_panics() {
 
 async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
     let endpoint = paths::endpoint();
-    let bind = || {
-        Listener::bind(&endpoint)
-            .with_context(|| format!("cannot listen on {}", endpoint.display()))
-    };
     let stop = stop_signal()?;
     tokio::pin!(stop);
-    let mut listener = bind()?;
+    let mut listener = Listener::bind(&endpoint)
+        .with_context(|| format!("cannot listen on {}", endpoint.display()))?;
     let mut clients = Clients {
         registry: registry.clone(),
         connected: Counter::default(),
@@ -109,6 +106,7 @@ async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
     // Whoever started the engine may not be listening.
     let _ = writeln!(io::stdout(), "ready");
 
+    let mut accept_failed = false;
     loop {
         let idle = idle(
             clients.connected.subscribe(),
@@ -117,20 +115,27 @@ async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
         );
         tokio::select! {
             accepted = listener.accept() => match accepted {
-                Ok(stream) => clients.serve(stream),
+                Ok(stream) => {
+                    accept_failed = false;
+                    clients.serve(stream);
+                }
                 Err(error) => {
-                    log::write(format_args!("accept: {error}"));
+                    // Once in a row, or it could fill the disk.
+                    if !accept_failed {
+                        log::write(format_args!("accept: {error}"));
+                    }
+                    accept_failed = true;
                     // It may be out of descriptors, and would fail right away.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
             () = idle => {
-                let waiting = listener.retire().await.context("cannot stop listening")?;
-                if waiting.is_empty() {
+                let retired = listener.retire().await.context("cannot stop listening")?;
+                let Some((next, waiting)) = retired else {
                     log::write("idle");
                     return Ok(());
-                }
-                listener = bind()?;
+                };
+                listener = next;
                 for stream in waiting {
                     clients.serve(stream);
                 }
@@ -140,7 +145,7 @@ async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
     }
 
     // New clients should not find an engine that is leaving.
-    drop(listener.retire().await);
+    listener.close();
     registry.shut_down();
     let mut processes = registry.processes.subscribe();
     let gone = processes.wait_for(|count| *count == 0);

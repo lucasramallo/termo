@@ -36,9 +36,15 @@ mod sys {
             Ok(self.socket.accept().await?.0)
         }
 
-        /// Stops listening and returns the clients that had connected but were
-        /// not accepted yet: for them the connection has already succeeded.
-        pub async fn retire(self) -> io::Result<Vec<Stream>> {
+        /// Stops listening for good. Clients not accepted yet are dropped.
+        pub fn close(self) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+
+        /// Stops listening, unless clients had connected and were not accepted
+        /// yet: for them the connection has already succeeded. They are then
+        /// returned with a listener for the next ones.
+        pub async fn retire(self) -> io::Result<Option<(Self, Vec<Stream>)>> {
             std::fs::remove_file(&self.path)?;
             // Not through tokio, which might not have noticed them yet.
             let socket = self.socket.into_std()?;
@@ -58,9 +64,13 @@ mod sys {
                             error.kind(),
                             ErrorKind::Interrupted | ErrorKind::ConnectionAborted
                         ) => {}
-                    Err(_) => return Ok(waiting),
+                    Err(_) => break,
                 }
             }
+            if waiting.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((Self::bind(&self.path)?, waiting)))
         }
     }
 
@@ -76,11 +86,13 @@ mod sys {
             let clients: Vec<_> = (0..3)
                 .map(|_| std::os::unix::net::UnixStream::connect(&path).unwrap())
                 .collect();
-            assert_eq!(listener.retire().await.unwrap().len(), clients.len());
-            assert!(!path.exists());
+            let (mut listener, waiting) = listener.retire().await.unwrap().unwrap();
+            assert_eq!(waiting.len(), clients.len());
 
-            let listener = Listener::bind(&path).unwrap();
-            assert!(listener.retire().await.unwrap().is_empty());
+            let _next = std::os::unix::net::UnixStream::connect(&path).unwrap();
+            listener.accept().await.unwrap();
+            assert!(listener.retire().await.unwrap().is_none());
+            assert!(!path.exists());
             assert!(std::os::unix::net::UnixStream::connect(&path).is_err());
         }
 
@@ -146,12 +158,17 @@ mod sys {
             Ok(std::mem::replace(&mut self.next, next))
         }
 
-        /// Stops listening and returns a client that had just connected. There
-        /// is no way to refuse one that connects right after this look.
-        pub async fn retire(mut self) -> io::Result<Vec<Stream>> {
+        /// Stops listening for good.
+        pub fn close(self) {}
+
+        /// Stops listening, unless a client had just connected: it is then
+        /// returned with this same listener, because the name cannot be claimed
+        /// again while the client has it open. There is no way to refuse one
+        /// that connects right after this look.
+        pub async fn retire(mut self) -> io::Result<Option<(Self, Vec<Stream>)>> {
             match tokio::time::timeout(Duration::from_millis(20), self.accept()).await {
-                Ok(Ok(stream)) => Ok(vec![stream]),
-                _ => Ok(Vec::new()),
+                Ok(Ok(stream)) => Ok(Some((self, vec![stream]))),
+                _ => Ok(None),
             }
         }
     }
@@ -205,6 +222,32 @@ mod sys {
         fn drop(&mut self) {
             // SAFETY: allocated by the conversion and freed only here.
             unsafe { LocalFree(self.0) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        use super::*;
+
+        #[tokio::test]
+        async fn retiring_with_a_client_waiting_keeps_listening() {
+            let path = PathBuf::from(format!(r"\\.\pipe\termo-test-{}", std::process::id()));
+            let listener = Listener::bind(&path).unwrap();
+            let first = ClientOptions::new().open(&path).unwrap();
+            let (mut listener, waiting) = listener.retire().await.unwrap().unwrap();
+            assert_eq!(waiting.len(), 1);
+
+            // The first client is still connected.
+            let second = ClientOptions::new().open(&path).unwrap();
+            let accepted = listener.accept().await.unwrap();
+            assert!(listener.retire().await.unwrap().is_none());
+            drop((first, second, waiting, accepted));
+            assert!(ClientOptions::new().open(&path).is_err());
+
+            // Nothing is left of it, so the name can be claimed again.
+            Listener::bind(&path).unwrap();
         }
     }
 }

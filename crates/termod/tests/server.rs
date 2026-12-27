@@ -738,28 +738,34 @@ fn replay_and_live_output_join_without_loss() {
     typist.attach(id);
     // Below the size of the history, so that nothing may be missing. The empty
     // line keeps the first number apart from what the shell prints before it.
-    typist.input(id, "echo; seq 100000 250000 | tr -d '\\r'; echo DO''NE\n");
+    typist.input(
+        id,
+        "stty -echo; echo; seq 100000 175000; read _; seq 175001 250000; echo DO''NE\n",
+    );
+    typist.wait_text(id, "\n100001");
 
-    // Attach over and over while the output is coming.
+    // Attach over and over while the output is coming. The second half only
+    // starts after the first attach, which therefore has to see live output.
     let mut viewer = sandbox.client();
-    let mut attaches = 0;
+    let mut live = Vec::new();
     loop {
         let (start, end) = viewer.attach(id);
-        attaches += 1;
         assert_eq!(start, 0);
-        viewer.wait("the replay", |c| match c.output.get(&id) {
-            Some(output) => {
-                assert_eq!(output.start, Some(start));
-                (output.end >= end).then_some(())
-            }
-            None => (end == 0).then_some(()),
+        if live.is_empty() {
+            typist.input(id, "\n");
+        }
+        let done = viewer.wait("output after the replay", |c| {
+            let output = c.output.get(&id)?;
+            assert_eq!(output.start, Some(start));
+            let done = output.data.windows(4).any(|part| part == b"DONE");
+            (output.end > end || done).then_some(done)
         });
-        let seen = String::from_utf8_lossy(viewer.data(id)).into_owned();
-        if seen.contains("DONE") {
+        live.push(viewer.output[&id].end > end);
+        if done {
             break;
         }
     }
-    assert!(attaches >= 1);
+    assert!(live[0], "no attach received live output");
     typist.wait_text(id, "DONE");
     for client in [&typist, &viewer] {
         let text = String::from_utf8_lossy(client.data(id)).into_owned();
@@ -816,6 +822,48 @@ fn flood_respects_ack_window() {
     client.ok("session.ack", json!({"id": id, "offset": end}));
     client.run(id, "echo sto''pped");
     client.wait_text(id, "stopped");
+}
+
+#[test]
+fn a_client_that_falls_behind_skips_ahead() {
+    // Acknowledges like the window does, by the amount it processed.
+    const ACK_EVERY: usize = 128 * 1024;
+
+    let (sandbox, _engine, mut probe, project) = setup();
+    let id = probe.create(&project, "shell");
+    let mut late = sandbox.client();
+    late.auto_ack = false;
+    late.attach(id);
+    late.input(id, "yes\n");
+
+    // `late` stops reading. The socket fills up before the window does, so the
+    // process goes on, and the history drops what `late` was not sent.
+    let start = Instant::now();
+    while probe.attach(id).0 < 4 * WINDOW as u64 {
+        assert!(start.elapsed() < DEADLINE, "the output does not advance");
+        probe.ok("session.detach", json!({"id": id}));
+    }
+    probe.ok("session.detach", json!({"id": id}));
+
+    let skipped = |c: &Client| {
+        let output = &c.output[&id];
+        output.end - output.start.unwrap() - output.data.len() as u64
+    };
+    let mut acked = 0;
+    let mut until = None;
+    late.wait("the output to skip ahead and go on", |c| {
+        let len = c.data(id).len();
+        if len - acked >= ACK_EVERY {
+            acked = len;
+            let end = c.output[&id].end;
+            c.send_request("session.ack", json!({"id": id, "offset": end}));
+        }
+        if until.is_none() && len > 0 && skipped(c) > 0 {
+            until = Some(len + 4 * WINDOW);
+        }
+        (len >= until?).then_some(())
+    });
+    assert!(skipped(&late) > WINDOW as u64);
 }
 
 #[test]
@@ -876,17 +924,15 @@ fn a_client_that_reads_nothing_blocks_nobody() {
     let start = Instant::now();
     let mut renames = 0;
     let closed = |deaf: &Client| {
-        // Writing fails once the engine closed its end.
-        (&deaf.stream).write_all(b"").is_err()
-            || rustix::event::poll(
-                &mut [rustix::event::PollFd::new(
-                    &deaf.stream,
-                    rustix::event::PollFlags::empty(),
-                )],
-                Some(&rustix::event::Timespec::default()),
-            )
-            .unwrap()
-                > 0
+        rustix::event::poll(
+            &mut [rustix::event::PollFd::new(
+                &deaf.stream,
+                rustix::event::PollFlags::empty(),
+            )],
+            Some(&rustix::event::Timespec::default()),
+        )
+        .unwrap()
+            > 0
     };
     while !closed(&deaf) {
         assert!(start.elapsed() < DEADLINE, "still open after {renames}");
@@ -1001,10 +1047,10 @@ fn stale_socket_is_replaced() {
 #[test]
 fn idle_exit() {
     let sandbox = Sandbox::new();
-    let mut engine = sandbox.start_with(&[("TERMO_IDLE_MS", "100")]);
+    let mut engine = sandbox.start_with(&[("TERMO_IDLE_MS", "1500")]);
     let stays = |engine: &mut Engine, mut busy: Option<&mut Client>| {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(500) {
+        while start.elapsed() < Duration::from_millis(2000) {
             assert!(engine.is_running());
             match &mut busy {
                 Some(client) => drop(client.receive(Duration::from_millis(20)).unwrap()),
