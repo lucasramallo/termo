@@ -1,0 +1,232 @@
+// A built app with a real engine in temporary directories. Nothing of whoever
+// runs the tests is seen: not their home, shell, programs, display or clipboard.
+
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { _electron, type ElectronApplication, expect, type Locator, type Page, test as base } from '@playwright/test'
+import { DaemonClient } from '../src/main/daemon-client'
+import { endpointPath } from '../src/main/daemon-process'
+import type { Session, TermoApi } from '../src/shared/api'
+
+declare const window: { termo: TermoApi }
+
+export const appDir = join(import.meta.dirname, '..')
+
+export const PROMPT = 'ready$ '
+
+export interface Options {
+  /** The packaged executable. Without it, the build in `out`. */
+  executablePath?: string
+}
+
+export class Termo {
+  readonly root = mkdtempSync(join(tmpdir(), 'termo-e2e-'))
+  readonly home = join(this.root, 'home')
+  /** The folder added as a project, where its shells start. */
+  readonly project = join(this.root, 'projeto')
+  readonly env: Record<string, string>
+  private running: ElectronApplication | undefined
+  page!: Page
+  private readonly options: Options
+
+  constructor(options: Options = {}) {
+    this.options = options
+    const bin = join(this.home, 'bin')
+    mkdirSync(bin, { recursive: true })
+    mkdirSync(this.project)
+    // Stand-ins for the agents: the real ones are never started.
+    for (const agent of ['claude', 'codex']) {
+      writeFileSync(join(bin, agent), `#!/bin/sh\necho "fake ${agent} ready"\nstty raw -echo\nexec cat -v > "$HOME/${agent}-input"\n`)
+      chmodSync(join(bin, agent), 0o755)
+    }
+    // After /etc/profile, which changes PATH and the prompt.
+    writeFileSync(
+      join(this.home, '.bash_profile'),
+      [
+        `export PATH="$HOME/bin:/usr/bin:/bin"`,
+        `unset PROMPT_COMMAND`,
+        `PS1='${PROMPT}'`,
+        `bind 'set enable-bracketed-paste on'`,
+        ''
+      ].join('\n')
+    )
+    // Nothing else is inherited: without DISPLAY and WAYLAND_DISPLAY there is no
+    // screen to open a window on, nor a clipboard of the person to touch.
+    this.env = {
+      PATH: `${bin}:/usr/bin:/bin`,
+      HOME: this.home,
+      XDG_CONFIG_HOME: join(this.home, '.config'),
+      XDG_DATA_HOME: join(this.home, '.local/share'),
+      SHELL: '/bin/bash',
+      LANG: 'C.UTF-8',
+      TERMO_RUNTIME_DIR: join(this.root, 'run'),
+      TERMO_DATA_DIR: join(this.root, 'data'),
+      // Ends an engine that a failed test left behind.
+      TERMO_IDLE_MS: '10000'
+    }
+  }
+
+  get app(): ElectronApplication {
+    return this.running!
+  }
+
+  /** Arguments of Electron, for this and for a second instance. */
+  args(): string[] {
+    return [
+      '--ozone-platform=headless',
+      // Without WebGL, xterm.js draws rows that can be read. It is one of the
+      // supported ways of running; one test keeps WebGL.
+      '--disable-gpu',
+      '--disable-software-rasterizer',
+      ...(this.options.executablePath ? [] : [appDir])
+    ]
+  }
+
+  async launch({ webgl = false } = {}): Promise<Page> {
+    this.running = await _electron.launch({
+      executablePath: this.options.executablePath,
+      args: this.args().filter((arg) => !(webgl && arg.startsWith('--disable-'))),
+      cwd: this.root,
+      env: this.env,
+      // Playwright turns the sandbox off unless asked not to.
+      chromiumSandbox: true
+    })
+    // The clipboard of the headless instance is already its own; this also keeps
+    // every read and write of the app in a variable of the test.
+    await this.app.evaluate(({ clipboard, shell, dialog }, folder) => {
+      const state = globalThis as unknown as { clipboardText: string }
+      state.clipboardText = ''
+      clipboard.readText = (async () => state.clipboardText) as never
+      clipboard.writeText = (async (text: string) => void (state.clipboardText = text)) as never
+      shell.openExternal = async () => {}
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [folder] })) as never
+    }, this.project)
+    this.page = await this.app.firstWindow()
+    return this.page
+  }
+
+  /** Closes the window and quits. The engine stays. */
+  async close(): Promise<void> {
+    const app = this.running
+    if (!app) return
+    this.running = undefined
+    const child = app.process()
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+    await app.close().catch(() => {})
+    clearTimeout(timer)
+  }
+
+  async dispose(): Promise<void> {
+    await this.close()
+    await this.stopEngine()
+    rmSync(this.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  }
+
+  /** The process id of the engine listening, if one is. */
+  async enginePid(): Promise<number | undefined> {
+    try {
+      const client = await DaemonClient.connect(endpointPath(this.env), {}, 1000)
+      client.close()
+      return client.pid
+    } catch {
+      return undefined
+    }
+  }
+
+  async stopEngine(): Promise<void> {
+    const pid = await this.enginePid()
+    if (pid === undefined) return
+    process.kill(pid, 'SIGTERM')
+    await expect.poll(() => isAlive(pid), { message: `engine ${pid} to stop` }).toBe(false)
+  }
+
+  file(name: string): string {
+    return join(this.project, name)
+  }
+
+  /** The content of a file written by a shell, or undefined. */
+  read(name: string): string | undefined {
+    const path = this.file(name)
+    return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+  }
+
+  async expectFile(name: string, content: string, timeout = 10_000): Promise<void> {
+    await expect.poll(() => this.read(name), { timeout }).toBe(content)
+  }
+
+  async state(): Promise<{ sessions: Session[] }> {
+    const result = await this.page.evaluate(() => window.termo.state())
+    if (!result.ok) throw new Error(result.message)
+    return result.value
+  }
+
+  async addProject(): Promise<void> {
+    await this.page.getByRole('main').getByRole('button', { name: 'Adicionar projeto' }).click()
+    await expect(this.page.getByRole('heading', { level: 1, name: 'projeto' })).toBeVisible()
+  }
+
+  /**
+   * Opens a session through the dialog, and waits until it can be typed into.
+   * The engine gives every shell the same title: `name` tells them apart.
+   */
+  async newSession(kind: 'Shell' | 'Claude Code' | 'Codex' = 'Shell', name?: string): Promise<Locator> {
+    const before = (await this.state()).sessions.map(({ id }) => id)
+    await this.page.getByRole('navigation').getByRole('button', { name: 'Nova sessão' }).click()
+    const dialog = this.page.getByRole('dialog')
+    await dialog.getByRole('radio', { name: kind }).check()
+    await dialog.getByRole('button', { name: 'Abrir sessão' }).click()
+    await expect.poll(async () => (await this.state()).sessions.length).toBe(before.length + 1)
+    const { id, title } = (await this.state()).sessions.find((session) => !before.includes(session.id))!
+    if (name !== undefined) {
+      await this.page.evaluate(([id, name]) => window.termo.renameSession(id, name), [id, name] as const)
+    }
+    const pane = this.pane(name ?? title)
+    const ready = kind === 'Shell' ? PROMPT.trim() : `fake ${kind === 'Codex' ? 'codex' : 'claude'} ready`
+    await expect.poll(() => this.screen(pane)).toContain(ready)
+    await expect(pane.locator('textarea')).toBeFocused()
+    return pane
+  }
+
+  pane(title: string): Locator {
+    return this.page.locator('section.pane').filter({ has: this.page.locator('.pane-title', { hasText: exact(title) }) })
+  }
+
+  /** What is on screen in a terminal, without the WebGL renderer. */
+  async screen(pane: Locator = this.page.locator('section.pane').first()): Promise<string> {
+    const rows = await pane.locator('.xterm-rows > div').allTextContents()
+    return rows.map((row) => row.replaceAll('\u00a0', ' ').trimEnd()).join('\n')
+  }
+
+  /** Types a command in the focused terminal and runs it. */
+  async run(command: string): Promise<void> {
+    await this.page.keyboard.type(command)
+    await this.page.keyboard.press('Enter')
+  }
+}
+
+const exact = (text: string) => new RegExp(`^${text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export const test = base.extend<{ termo: Termo }>({
+  // The second argument is called `provide`, not to look like a React hook.
+  termo: async ({}, provide) => {
+    const termo = new Termo()
+    try {
+      await termo.launch()
+      await provide(termo)
+    } finally {
+      await termo.dispose()
+    }
+  }
+})
+
+export { expect }

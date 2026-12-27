@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "lib": ["es2024"],
+    "types": ["node"]
+  },
+  "include": ["e2e", "playwright.config.ts"]
+}
