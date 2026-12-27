@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="#131315" stroke="#2a2a2d" stroke-width="4"/>
+  <!-- The logo of the interface (14 x 14), 22 times larger. -->
+  <g transform="translate(102 102) scale(22)" fill="#f4f4f5">
+    <rect x="0.5" y="0.5" width="7.4" height="13" rx="2"/>
+    <rect x="9.3" y="0.5" width="4.2" height="5.7" rx="1.5" fill="#77777d"/>
+    <rect x="9.3" y="7.8" width="4.2" height="5.7" rx="1.5"/>
+  </g>
+</svg>

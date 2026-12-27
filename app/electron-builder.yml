@@ -1,0 +1,37 @@
+# Unpacked directories only: `scripts/install-local.sh` installs the Linux one.
+appId: local.termo.Termo
+productName: Termo
+directories:
+  output: dist
+  buildResources: build
+# Vite bundles every dependency into `out`, so no node_modules goes in.
+files:
+  - out/**
+  - package.json
+  - '!node_modules/**'
+# The binary of the installed package, not another download.
+electronDist: node_modules/electron/dist
+electronLanguages:
+  - en-US
+  - pt-BR
+npmRebuild: false
+afterPack: build/after-pack.cjs
+linux:
+  target: dir
+  executableName: termo
+  icon: build/icon.png
+  extraResources:
+    - from: ../target/release/termod
+      to: bin/termod
+mac:
+  target: dir
+  icon: build/icon.png
+  extraResources:
+    - from: ../target/release/termod
+      to: bin/termod
+win:
+  target: dir
+  icon: build/icon.png
+  extraResources:
+    - from: ../target/release/termod.exe
+      to: bin/termod.exe
