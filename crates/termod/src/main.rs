@@ -8,8 +8,15 @@ fn main() -> ExitCode {
         println!("{}", termod::VERSION_LINE);
         return ExitCode::SUCCESS;
     }
+    if args.first().is_some_and(|arg| arg == "hook") {
+        // Agents take a failure, or anything printed, as an answer.
+        termod::hook::run(args.get(1).and_then(|agent| agent.to_str()));
+        return ExitCode::SUCCESS;
+    }
     if args.len() != 1 || args[0] != "serve" {
-        eprintln!("usage: termod serve\n       termod --version");
+        eprintln!(
+            "usage: termod serve\n       termod hook <claude|codex>\n       termod --version"
+        );
         return ExitCode::from(2);
     }
     #[cfg(unix)]

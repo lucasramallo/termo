@@ -1,9 +1,13 @@
+mod agent;
 pub mod client;
 pub mod history;
+pub mod hook;
 mod listener;
 mod log;
 mod modes;
 pub mod paths;
+#[cfg(unix)]
+mod process;
 pub mod protocol;
 pub mod registry;
 pub mod server;

@@ -169,6 +169,49 @@ pub enum SessionStatus {
     Exited,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentName {
+    Claude,
+    Codex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentStatus {
+    /// Waits for the person.
+    Needs,
+    Working,
+    Done,
+    Failed,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub name: AgentName,
+    pub status: AgentStatus,
+    /// When it got this status, in milliseconds since the Unix epoch.
+    pub since: u64,
+    /// One short line.
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    /// Run Codex without the server that all the terminals share.
+    pub codex_own_process: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            codex_own_process: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -183,6 +226,12 @@ pub struct Session {
     pub rows: u16,
     /// Milliseconds since the Unix epoch.
     pub created_at: u64,
+    /// `None` without an agent, or if nothing is known about it.
+    #[serde(default)]
+    pub agent: Option<Agent>,
+    /// The agent called for attention and nobody looked since.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 #[cfg(test)]
@@ -325,12 +374,21 @@ mod tests {
             cols: 80,
             rows: 24,
             created_at: 5,
+            agent: Some(Agent {
+                name: AgentName::Codex,
+                status: AgentStatus::Needs,
+                since: 7,
+                detail: None,
+            }),
+            unread: true,
         };
         assert_eq!(
             serde_json::to_value(session).unwrap(),
             json!({
                 "id": 1, "projectId": "p", "kind": "claude", "title": "t", "cwd": "/",
-                "status": "running", "exitCode": null, "cols": 80, "rows": 24, "createdAt": 5
+                "status": "running", "exitCode": null, "cols": 80, "rows": 24, "createdAt": 5,
+                "agent": {"name": "codex", "status": "needs", "since": 7, "detail": null},
+                "unread": true
             })
         );
     }

@@ -19,7 +19,7 @@ use crate::client::{Client, ClientId};
 use crate::listener::{Listener, Stream};
 use crate::protocol::{Frame, FrameCodec};
 use crate::registry::{Counter, Registry};
-use crate::store::Store;
+use crate::store::{SettingsStore, Store};
 use crate::{log, paths};
 
 const IDLE: Duration = Duration::from_secs(60);
@@ -45,8 +45,9 @@ pub fn run() -> anyhow::Result<()> {
         .with_context(|| format!("cannot create the directory {}", data_dir.display()))?;
     log::open(&data_dir.join("termod.log")).context("cannot open the log")?;
     log_panics();
-    let registry = Registry::new(Store::new(data_dir.join("projects.json")))
-        .context("cannot read the projects")?;
+    let projects = Store::new(data_dir.join("projects.json"));
+    let settings = SettingsStore::new(data_dir.join("settings.json"));
+    let registry = Registry::new(projects, settings).context("cannot read the projects")?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)

@@ -81,9 +81,44 @@ pub struct SessionTick {
     pub exit_code: Option<i32>,
 }
 
+/// A function that bash takes from this variable, even as a login shell.
+#[cfg(unix)]
+const CODEX_FUNCTION_VAR: &str = "BASH_FUNC_codex%%";
+
+/// Runs Codex without the server that all the terminals share, whose hooks do
+/// not know the session. Only for what opens its interface, and only if this
+/// version of Codex has the option. A prompt of one word looks like a command.
+#[cfg(unix)]
+const CODEX_FUNCTION: &str = r#"() {
+  local arg
+  case "${1-}" in
+    '' | -* | resume | fork | *[[:space:]]*) ;;
+    *) command codex "$@"; return ;;
+  esac
+  for arg in "$@"; do
+    case "$arg" in
+      --) break ;;
+      --no-daemon | --remote | --remote=*) command codex "$@"; return ;;
+    esac
+  done
+  if type -P codex >/dev/null; then
+    case "$(command codex --help 2>/dev/null </dev/null)" in
+      *--no-daemon*) command codex --no-daemon "$@"; return ;;
+    esac
+  fi
+  command codex "$@"
+}"#;
+
+/// The same for a session of Codex, in whatever shell the person uses. Fish
+/// gives a meaning to backslashes, so there are none.
+#[cfg(unix)]
+const EXEC_CODEX: &str = "exec sh -c 'case \"$(command codex --help 2>/dev/null </dev/null)\" in \
+     *--no-daemon*) exec codex --no-daemon ;; *) exec codex ;; esac'";
+
 /// Builds the command for `kind` from the environment of the engine.
-pub fn command_for(kind: SessionKind, env: &Env) -> CommandSpec {
-    let (program, args) = program_for(kind, env);
+/// `codex_own_process` is the setting, which does nothing on Windows.
+pub fn command_for(kind: SessionKind, env: &Env, codex_own_process: bool) -> CommandSpec {
+    let (program, args) = program_for(kind, env, codex_own_process);
     let mut env: Env = env
         .iter()
         .filter(|(name, _)| !is_private_var(name))
@@ -95,6 +130,10 @@ pub fn command_for(kind: SessionKind, env: &Env) -> CommandSpec {
         ("TERM_PROGRAM", "termo"),
     ] {
         env.insert(name.into(), value.into());
+    }
+    #[cfg(unix)]
+    if codex_own_process {
+        env.insert(CODEX_FUNCTION_VAR.into(), CODEX_FUNCTION.into());
     }
     CommandSpec {
         program,
@@ -121,12 +160,19 @@ fn is_private_var(name: &OsStr) -> bool {
             "VTE_VERSION",
             "KITTY_WINDOW_ID",
             "TERM_PROGRAM_VERSION",
+            // Of the session that the engine was started from, if any.
+            #[cfg(unix)]
+            CODEX_FUNCTION_VAR,
         ]
         .contains(&&*name)
 }
 
 #[cfg(unix)]
-fn program_for(kind: SessionKind, env: &Env) -> (OsString, &'static [&'static str]) {
+fn program_for(
+    kind: SessionKind,
+    env: &Env,
+    codex_own_process: bool,
+) -> (OsString, &'static [&'static str]) {
     let shell = env
         .get(OsStr::new("SHELL"))
         .filter(|shell| !shell.is_empty())
@@ -137,13 +183,18 @@ fn program_for(kind: SessionKind, env: &Env) -> (OsString, &'static [&'static st
     let args: &[&str] = match kind {
         SessionKind::Shell => &["-l"],
         SessionKind::Claude => &["-l", "-i", "-c", "exec claude"],
+        SessionKind::Codex if codex_own_process => &["-l", "-i", "-c", EXEC_CODEX],
         SessionKind::Codex => &["-l", "-i", "-c", "exec codex"],
     };
     (shell, args)
 }
 
 #[cfg(windows)]
-fn program_for(kind: SessionKind, env: &Env) -> (OsString, &'static [&'static str]) {
+fn program_for(
+    kind: SessionKind,
+    env: &Env,
+    _codex_own_process: bool,
+) -> (OsString, &'static [&'static str]) {
     match kind {
         SessionKind::Shell => {
             let has_pwsh = env
@@ -220,6 +271,12 @@ impl PtySession {
     /// [`gone`]: PtySession::gone
     pub fn kill(&self) {
         self.pty.kill();
+    }
+
+    /// Whether the process `pid` runs in this terminal.
+    #[cfg(unix)]
+    pub fn has_process(&self, pid: u32) -> bool {
+        self.pty.has_process(pid)
     }
 
     /// While paused the output is left in the terminal, which ends up blocking
@@ -406,30 +463,54 @@ mod tests {
             (SessionKind::Claude, vec!["-l", "-i", "-c", "exec claude"]),
             (SessionKind::Codex, vec!["-l", "-i", "-c", "exec codex"]),
         ] {
-            let command = command_for(kind, &env);
+            let command = command_for(kind, &env, false);
             assert_eq!(command.program, "/bin/zsh");
             assert_eq!(command.args, args);
+            assert!(!command.env.contains_key(OsStr::new(CODEX_FUNCTION_VAR)));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_gets_a_process_of_its_own_if_set() {
+        let mut env = env(&[("SHELL", "/bin/zsh")]);
+        env.insert(CODEX_FUNCTION_VAR.into(), "() { old; }".into());
+        for kind in [SessionKind::Shell, SessionKind::Claude, SessionKind::Codex] {
+            let own = command_for(kind, &env, true);
+            assert_eq!(own.env[OsStr::new(CODEX_FUNCTION_VAR)], CODEX_FUNCTION);
+            // The rest is the same, but for Codex itself.
+            let mut shared = command_for(kind, &env, false);
+            assert!(!shared.env.contains_key(OsStr::new(CODEX_FUNCTION_VAR)));
+            assert_eq!(own.args == shared.args, kind != SessionKind::Codex);
+            shared
+                .env
+                .insert(CODEX_FUNCTION_VAR.into(), CODEX_FUNCTION.into());
+            assert_eq!(own.env, shared.env);
+        }
+        assert!(!EXEC_CODEX.contains('\\'), "{EXEC_CODEX}");
     }
 
     #[cfg(unix)]
     #[test]
     fn falls_back_to_bash_without_a_shell_variable() {
         for env in [env(&[]), env(&[("SHELL", "")])] {
-            assert_eq!(command_for(SessionKind::Shell, &env).program, "/bin/bash");
+            assert_eq!(
+                command_for(SessionKind::Shell, &env, true).program,
+                "/bin/bash"
+            );
         }
     }
 
     #[cfg(windows)]
     #[test]
     fn windows_commands() {
-        let shell = command_for(SessionKind::Shell, &env(&[]));
+        let shell = command_for(SessionKind::Shell, &env(&[]), true);
         assert_eq!(shell.program, "powershell.exe");
         assert_eq!(shell.args, ["-NoLogo"]);
-        let claude = command_for(SessionKind::Claude, &env(&[]));
+        let claude = command_for(SessionKind::Claude, &env(&[]), true);
         assert_eq!(claude.program, "cmd.exe");
         assert_eq!(claude.args, ["/c", "claude"]);
-        let codex = command_for(SessionKind::Codex, &env(&[]));
+        let codex = command_for(SessionKind::Codex, &env(&[]), true);
         assert_eq!(codex.args, ["/c", "codex"]);
     }
 
@@ -452,7 +533,9 @@ mod tests {
                 ("TERM_PROGRAM_VERSION", "3.5"),
                 ("TERMO_RUNTIME_DIR", "/r"),
                 ("TERMO_DATA_DIR", "/d"),
+                ("TERMO_SESSION_KEY", "k"),
             ]),
+            false,
         );
         assert_eq!(
             command.env,

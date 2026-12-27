@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getsid, kill_process_group, waitid};
 
 use super::{IO_CHUNK, InputQueue, Output, Result, SessionError, lock, spawn_thread};
 
@@ -145,6 +145,15 @@ impl Pty {
 
     pub fn kill(&self) {
         self.shared.kill();
+    }
+
+    /// Whether `pid` runs in this terminal. portable-pty makes the process the
+    /// leader of a session of its own, so its pid is the id of that session and
+    /// all that it starts has it, except for what leaves the terminal.
+    pub fn has_process(&self, pid: u32) -> bool {
+        // Without a pid the system would answer about this very process.
+        let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+        pid.is_some_and(|pid| getsid(Some(pid)) == Ok(self.shared.pid))
     }
 }
 

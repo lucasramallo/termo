@@ -1,0 +1,779 @@
+//! What the agent of a session is doing, worked out from what its hooks tell.
+//! Rules only: nothing here reads or writes.
+
+// Nobody reports there yet.
+#![cfg_attr(windows, allow(dead_code))]
+
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{AgentName, AgentStatus};
+
+/// Characters of a detail, all in one line.
+pub const MAX_DETAIL: usize = 200;
+
+/// Bytes of any other text in an event. Real ones are much shorter.
+const MAX_ID: usize = 512;
+
+/// More than an agent ever asks at once. Only bounds the memory.
+const MAX_REQUESTS: usize = 64;
+
+const EXIT_PLAN: &str = "ExitPlanMode";
+
+/// One run of a hook, already reduced by `termod hook`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEvent {
+    /// Of the hook.
+    pub name: String,
+    /// The `session_id` of the agent.
+    pub conversation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+    /// For an elicitation, the server that asks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_use: Option<String>,
+    /// Hash of the input of the tool, to match a request with its outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notification: Option<String>,
+    /// Still running when the answer ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<u32>,
+    /// Other tasks still running when the answer ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<u32>,
+}
+
+impl AgentEvent {
+    /// Whether the texts, other than the detail, have a sensible size.
+    pub fn is_valid(&self) -> bool {
+        let optional = [
+            &self.subagent,
+            &self.tool,
+            &self.tool_use,
+            &self.input,
+            &self.notification,
+        ];
+        [&self.name, &self.conversation]
+            .into_iter()
+            .chain(optional.into_iter().flatten())
+            .all(|text| text.len() <= MAX_ID)
+    }
+
+    /// Whether an agent that was not known yet may be introduced by this. The
+    /// others are about something that is over, or mean nothing here.
+    fn introduces(&self) -> bool {
+        match self.name.as_str() {
+            "SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse"
+            | "PostToolUseFailure" | "PermissionRequest" | "PermissionDenied" | "Elicitation"
+            | "ElicitationResult" | "Stop" | "StopFailure" | "Interrupt" => true,
+            "Notification" => self.is_permission_prompt(),
+            _ => false,
+        }
+    }
+
+    fn is_permission_prompt(&self) -> bool {
+        self.notification.as_deref() == Some("permission_prompt")
+    }
+
+    /// Whether the tool is a question to the person. It has notices of its own
+    /// for the answer, unlike a permission.
+    pub fn is_question(&self) -> bool {
+        matches!(
+            self.tool.as_deref(),
+            Some("AskUserQuestion" | EXIT_PLAN | "request_user_input")
+        )
+    }
+}
+
+/// Text from an agent as it can be shown: one line, limited, and without
+/// characters that would hide or reorder a part of it.
+pub fn one_line(text: &str) -> Option<String> {
+    let mut line = String::new();
+    let mut len = 0;
+    for word in text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .map(|word| word.chars().filter(|c| !is_invisible(*c)))
+    {
+        let mut word = word.peekable();
+        if word.peek().is_none() {
+            continue;
+        }
+        let space = (len > 0).then_some(' ');
+        for c in space.into_iter().chain(word) {
+            if len == MAX_DETAIL {
+                line.pop();
+                line.push('…');
+                return Some(line);
+            }
+            line.push(c);
+            len += 1;
+        }
+    }
+    (len > 0).then_some(line)
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// Whether what was typed is a key that answers a permission.
+pub fn is_answer(input: &[u8]) -> bool {
+    matches!(input, [b'\r' | 0x1b | b'0'..=b'9'])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Permission,
+    Question,
+    Elicitation,
+}
+
+/// Something the agent asked and that was not resolved yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Request {
+    kind: Kind,
+    subagent: Option<String>,
+    tool: Option<String>,
+    tool_use: Option<String>,
+    input: Option<String>,
+    detail: Option<String>,
+    /// Only for permissions: the person pressed a key that answers it. Kept,
+    /// because the key may have done something else.
+    answered: bool,
+}
+
+impl Request {
+    fn new(kind: Kind, event: &AgentEvent) -> Self {
+        Self {
+            kind,
+            subagent: event.subagent.clone(),
+            tool: event.tool.clone(),
+            tool_use: event.tool_use.clone(),
+            input: event.input.clone(),
+            detail: event.detail.as_deref().and_then(one_line),
+            answered: false,
+        }
+    }
+
+    /// Whether `event` is about this request.
+    fn matches(&self, event: &AgentEvent) -> bool {
+        let same_tool = self.subagent == event.subagent && self.tool == event.tool;
+        match self.kind {
+            // The request does not say which use of the tool it is about.
+            Kind::Permission => same_tool && self.input == event.input,
+            Kind::Question => self.tool_use == event.tool_use,
+            // Only some have an id.
+            Kind::Elicitation => {
+                same_tool
+                    && (self.tool_use == event.tool_use
+                        || self.tool_use.is_none()
+                        || event.tool_use.is_none())
+            }
+        }
+    }
+}
+
+/// The agent that owns a session.
+#[derive(Debug)]
+pub struct Activity {
+    name: AgentName,
+    conversation: String,
+    /// The conversation is over, and the process may start another.
+    ended: bool,
+    /// What it would be doing without the requests.
+    status: AgentStatus,
+    detail: Option<String>,
+    /// The use of a tool that `detail` is about.
+    detail_of: Option<String>,
+    /// From the oldest to the newest.
+    requests: Vec<Request>,
+}
+
+impl Activity {
+    /// `None` if an agent cannot begin with this event. It still has to be
+    /// [applied](Self::apply).
+    pub fn new(name: AgentName, event: &AgentEvent) -> Option<Self> {
+        event.introduces().then(|| Self {
+            name,
+            conversation: event.conversation.clone(),
+            ended: false,
+            status: AgentStatus::Idle,
+            detail: None,
+            detail_of: None,
+            requests: Vec::new(),
+        })
+    }
+
+    /// What to show, if anything.
+    pub fn current(&self) -> Option<(AgentName, AgentStatus, Option<String>)> {
+        if self.ended {
+            return None;
+        }
+        // The oldest one is what the agent has on screen.
+        Some(match self.open_requests().next() {
+            Some(request) => (self.name, AgentStatus::Needs, request.detail.clone()),
+            None => (self.name, self.status, self.detail.clone()),
+        })
+    }
+
+    /// Returns whether the agent asked for something new.
+    pub fn apply(&mut self, event: &AgentEvent) -> bool {
+        if !self.follows(event) {
+            return false;
+        }
+        match event.name.as_str() {
+            "SessionStart" => {
+                self.requests.clear();
+                self.set(AgentStatus::Idle, None);
+            }
+            "UserPromptSubmit" => {
+                self.finish_requests(event);
+                self.set(AgentStatus::Working, None);
+            }
+            "PreToolUse" => return self.tool_started(event),
+            "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" | "ElicitationResult" => {
+                self.requests.retain(|request| !request.matches(event));
+                // Other tools may still be running.
+                let detail = self.detail.take();
+                let detail =
+                    detail.filter(|_| self.detail_of.is_some() && self.detail_of != event.tool_use);
+                let detail_of = self.detail_of.take().filter(|_| detail.is_some());
+                self.set(AgentStatus::Working, detail.as_deref());
+                self.detail_of = detail_of;
+            }
+            // The question itself was already noticed.
+            "PermissionRequest" if event.is_question() => {}
+            "PermissionRequest" => {
+                self.status = AgentStatus::Working;
+                return self.ask(Request::new(Kind::Permission, event));
+            }
+            "Elicitation" => {
+                self.status = AgentStatus::Working;
+                return self.ask(Request::new(Kind::Elicitation, event));
+            }
+            "Notification" if event.is_permission_prompt() => return self.still_waiting(event),
+            "SubagentStop" => self.finish_requests_of(event.subagent.as_ref()),
+            "Stop" => self.stopped(event),
+            "StopFailure" => {
+                self.finish_requests(event);
+                if event.subagent.is_none() {
+                    self.set(AgentStatus::Failed, event.detail.as_deref());
+                }
+            }
+            "Interrupt" => {
+                self.finish_requests(event);
+                self.set(AgentStatus::Idle, None);
+            }
+            "SessionEnd" => {
+                self.requests.clear();
+                self.ended = true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// The person pressed a key that may answer the oldest permission. Agents
+    /// do not tell when that happens, only when the tool is done.
+    pub fn answer(&mut self) {
+        let permission =
+            |request: &&mut Request| request.kind == Kind::Permission && !request.answered;
+        if let Some(request) = self.requests.iter_mut().find(permission) {
+            request.answered = true;
+            self.set(AgentStatus::Working, Some("Respondido"));
+        }
+    }
+
+    /// Whether the event is of the current conversation, which may have changed
+    /// without the process doing so.
+    fn follows(&mut self, event: &AgentEvent) -> bool {
+        if self.conversation == event.conversation {
+            // Something of a conversation that is over may come late.
+            let resumes = matches!(event.name.as_str(), "SessionStart" | "UserPromptSubmit");
+            if self.ended && !resumes {
+                return false;
+            }
+        } else {
+            // The end of the old one may come after the start of the new one.
+            if !event.introduces() {
+                return false;
+            }
+            self.conversation.clone_from(&event.conversation);
+            self.requests.clear();
+        }
+        self.ended = false;
+        true
+    }
+
+    fn set(&mut self, status: AgentStatus, detail: Option<&str>) {
+        self.status = status;
+        self.detail = detail.and_then(one_line);
+        self.detail_of = None;
+    }
+
+    fn open_requests(&self) -> impl Iterator<Item = &Request> {
+        self.requests.iter().filter(|request| !request.answered)
+    }
+
+    fn ask(&mut self, request: Request) -> bool {
+        let same = |other: &Request| {
+            other.kind == request.kind
+                && other.subagent == request.subagent
+                && other.tool == request.tool
+                && other.tool_use == request.tool_use
+                && other.input == request.input
+        };
+        if let Some(at) = self.requests.iter().position(same) {
+            if !self.requests[at].answered {
+                return false;
+            }
+            // Asked again, so now it is the newest.
+            self.requests.remove(at);
+        }
+        if self.requests.len() == MAX_REQUESTS {
+            self.requests.remove(0);
+        }
+        self.requests.push(request);
+        true
+    }
+
+    fn tool_started(&mut self, event: &AgentEvent) -> bool {
+        // No hook tells that a plan was refused. While the agent waits for the
+        // answer it does nothing else, so this is what tells.
+        self.requests.retain(|request| {
+            request.tool.as_deref() != Some(EXIT_PLAN)
+                || request.subagent != event.subagent
+                || request.tool_use == event.tool_use
+        });
+        if event.is_question() {
+            self.set(AgentStatus::Working, None);
+            return self.ask(Request::new(Kind::Question, event));
+        }
+        self.set(AgentStatus::Working, event.detail.as_deref());
+        self.detail_of.clone_from(&event.tool_use);
+        false
+    }
+
+    /// The agent says that a permission has been waiting for a while.
+    fn still_waiting(&mut self, event: &AgentEvent) -> bool {
+        if self.open_requests().next().is_some() {
+            return false;
+        }
+        self.status = AgentStatus::Working;
+        let permission = |request: &Request| request.kind == Kind::Permission;
+        if let Some(at) = self.requests.iter().rposition(permission) {
+            // The key did not answer it.
+            self.requests[at].answered = false;
+            return true;
+        }
+        // Some permissions have no other notice, like those to use the network.
+        let mut request = Request::new(Kind::Permission, event);
+        request.detail = Some("Pedido de permissão".into());
+        self.ask(request)
+    }
+
+    fn stopped(&mut self, event: &AgentEvent) {
+        let subagents = event.subagents.unwrap_or(0);
+        if event.subagent.is_some() {
+            return self.finish_requests(event);
+        }
+        if subagents > 0 {
+            // They go on by themselves, and so do their requests.
+            self.requests.retain(|request| request.subagent.is_some());
+            let detail: String = match subagents {
+                1 => "1 subagent em andamento".into(),
+                count => format!("{count} subagents em andamento"),
+            };
+            return self.set(AgentStatus::Working, Some(&detail));
+        }
+        self.requests.clear();
+        let detail: Option<String> = match event.background.unwrap_or(0) {
+            0 => None,
+            1 => Some("1 tarefa em segundo plano".into()),
+            count => Some(format!("{count} tarefas em segundo plano")),
+        };
+        self.set(AgentStatus::Done, detail.as_deref());
+    }
+
+    /// Those of everybody, unless the event is about a subagent.
+    fn finish_requests(&mut self, event: &AgentEvent) {
+        match &event.subagent {
+            Some(_) => self.finish_requests_of(event.subagent.as_ref()),
+            None => self.requests.clear(),
+        }
+    }
+
+    fn finish_requests_of(&mut self, subagent: Option<&String>) {
+        if subagent.is_some() {
+            self.requests
+                .retain(|request| request.subagent.as_ref() != subagent);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use AgentStatus::{Done, Failed, Idle, Needs, Working};
+
+    /// An event of the conversation `c`, with fields given as `name=value`.
+    fn event(name: &str, fields: &[&str]) -> AgentEvent {
+        let mut event = AgentEvent {
+            name: name.into(),
+            conversation: "c".into(),
+            ..AgentEvent::default()
+        };
+        for field in fields {
+            let (name, value) = field.split_once('=').unwrap();
+            let text = Some(value.to_owned());
+            match name {
+                "conversation" => event.conversation = value.into(),
+                "subagent" => event.subagent = text,
+                "tool" => event.tool = text,
+                "use" => event.tool_use = text,
+                "input" => event.input = text,
+                "detail" => event.detail = text,
+                "notification" => event.notification = text,
+                "subagents" => event.subagents = value.parse().ok(),
+                "background" => event.background = value.parse().ok(),
+                _ => panic!("{name}"),
+            }
+        }
+        event
+    }
+
+    fn working() -> Activity {
+        let event = event("UserPromptSubmit", &[]);
+        let mut activity = Activity::new(AgentName::Claude, &event).unwrap();
+        assert!(!activity.apply(&event));
+        activity
+    }
+
+    #[track_caller]
+    fn shows(activity: &Activity, status: AgentStatus, detail: impl Into<Option<&'static str>>) {
+        let detail = detail.into().map(str::to_owned);
+        assert_eq!(
+            activity.current(),
+            Some((AgentName::Claude, status, detail))
+        );
+    }
+
+    fn permission(activity: &mut Activity, subagent: &str, input: &str) -> bool {
+        let mut request = event(
+            "PermissionRequest",
+            &[
+                "tool=Bash",
+                &format!("input={input}"),
+                &format!("detail={input}"),
+            ],
+        );
+        request.subagent = (!subagent.is_empty()).then(|| subagent.into());
+        activity.apply(&request)
+    }
+
+    #[test]
+    fn events_set_the_documented_status() {
+        for (name, status) in [
+            ("SessionStart", Idle),
+            ("UserPromptSubmit", Working),
+            ("PreToolUse", Working),
+            ("PostToolUse", Working),
+            ("PostToolUseFailure", Working),
+            ("PermissionDenied", Working),
+            ("ElicitationResult", Working),
+            ("PermissionRequest", Needs),
+            ("Elicitation", Needs),
+            ("Stop", Done),
+            ("StopFailure", Failed),
+            ("Interrupt", Idle),
+        ] {
+            let event = event(name, &[]);
+            // Both as the first event of an agent and as a later one.
+            let mut first = Activity::new(AgentName::Claude, &event).unwrap();
+            let mut later = working();
+            for activity in [&mut first, &mut later] {
+                assert_eq!(activity.apply(&event), status == Needs, "{name}");
+                assert_eq!(activity.current().unwrap().1, status, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn some_events_do_not_introduce_an_agent() {
+        for event in [
+            event("SessionEnd", &[]),
+            event("SubagentStop", &["subagent=a"]),
+            event("Notification", &["notification=idle_prompt"]),
+            event("Whatever", &[]),
+        ] {
+            assert!(Activity::new(AgentName::Codex, &event).is_none());
+            // Nor do they change what a known one is doing.
+            if event.name != "SessionEnd" {
+                let mut activity = working();
+                assert!(!activity.apply(&event));
+                shows(&activity, Working, None);
+            }
+        }
+    }
+
+    #[test]
+    fn the_detail_is_the_tool_in_progress() {
+        let mut activity = working();
+        activity.apply(&event(
+            "PreToolUse",
+            &["tool=Bash", "use=1", "detail=ls\n -l"],
+        ));
+        shows(&activity, Working, "ls -l");
+        activity.apply(&event(
+            "PreToolUse",
+            &["tool=Read", "use=2", "detail=Ler x"],
+        ));
+        activity.apply(&event("PostToolUse", &["tool=Bash", "use=1"]));
+        shows(&activity, Working, "Ler x");
+        activity.apply(&event("PostToolUse", &["tool=Read", "use=2"]));
+        shows(&activity, Working, None);
+    }
+
+    #[test]
+    fn requests_of_two_subagents_are_independent() {
+        let mut activity = working();
+        assert!(permission(&mut activity, "a", "one"));
+        assert!(permission(&mut activity, "b", "one"));
+        assert!(permission(&mut activity, "b", "two"));
+        assert!(!permission(&mut activity, "b", "two"), "it is the same one");
+        shows(&activity, Needs, "one");
+
+        // Neither of these is about what was asked.
+        activity.apply(&event("PreToolUse", &["subagent=a", "tool=Read"]));
+        activity.apply(&event(
+            "PostToolUse",
+            &["subagent=a", "tool=Bash", "input=x"],
+        ));
+        activity.apply(&event("PostToolUse", &["tool=Bash", "input=one"]));
+        assert_eq!(activity.requests.len(), 3);
+
+        activity.apply(&event(
+            "PostToolUse",
+            &["subagent=b", "tool=Bash", "input=one"],
+        ));
+        shows(&activity, Needs, "one");
+        activity.apply(&event("SubagentStop", &["subagent=a"]));
+        shows(&activity, Needs, "two");
+        activity.apply(&event(
+            "PostToolUseFailure",
+            &["subagent=b", "tool=Bash", "input=two"],
+        ));
+        shows(&activity, Working, None);
+    }
+
+    #[test]
+    fn the_end_of_the_turn_resolves_every_request() {
+        for (name, status) in [
+            ("UserPromptSubmit", Working),
+            ("Stop", Done),
+            ("StopFailure", Failed),
+            ("Interrupt", Idle),
+        ] {
+            let mut activity = working();
+            permission(&mut activity, "", "one");
+            permission(&mut activity, "a", "two");
+            activity.apply(&event("Elicitation", &["tool=server"]));
+            activity.apply(&event(name, &[]));
+            shows(&activity, status, None);
+        }
+    }
+
+    #[test]
+    fn a_denied_permission_is_resolved() {
+        let mut activity = working();
+        permission(&mut activity, "", "one");
+        activity.apply(&event("PermissionDenied", &["tool=Bash", "input=one"]));
+        shows(&activity, Working, None);
+    }
+
+    #[test]
+    fn questions_are_noticed_once_and_resolved_by_their_use() {
+        for tool in ["AskUserQuestion", "ExitPlanMode", "request_user_input"] {
+            let tool = &*format!("tool={tool}");
+            let mut activity = working();
+            let ask = event("PreToolUse", &[tool, "use=1", "detail=Qual?"]);
+            assert!(activity.apply(&ask));
+            assert!(!activity.apply(&event("PermissionRequest", &[tool, "input=x"])));
+            shows(&activity, Needs, "Qual?");
+
+            // Keys do not answer it, nor do other tools.
+            activity.answer();
+            activity.apply(&event("PostToolUse", &["tool=Bash", "use=2"]));
+            shows(&activity, Needs, "Qual?");
+            activity.apply(&event("PostToolUse", &[tool, "use=1"]));
+            shows(&activity, Working, None);
+        }
+    }
+
+    #[test]
+    fn a_refused_plan_is_noticed_by_the_next_tool() {
+        let mut activity = working();
+        activity.apply(&event("PreToolUse", &["tool=ExitPlanMode", "use=1"]));
+        activity.apply(&event("PreToolUse", &["subagent=a", "tool=Read", "use=2"]));
+        shows(&activity, Needs, None);
+        activity.apply(&event(
+            "PreToolUse",
+            &["tool=Read", "use=3", "detail=Ler x"],
+        ));
+        shows(&activity, Working, "Ler x");
+    }
+
+    #[test]
+    fn elicitations_are_resolved_by_server() {
+        let mut activity = working();
+        activity.apply(&event("Elicitation", &["tool=a", "detail=Nome?"]));
+        activity.apply(&event("Elicitation", &["tool=b", "use=1", "detail=Entre"]));
+        activity.answer();
+        activity.apply(&event("ElicitationResult", &["tool=b", "use=2"]));
+        assert_eq!(activity.requests.len(), 2);
+        activity.apply(&event("ElicitationResult", &["tool=a", "use=9"]));
+        shows(&activity, Needs, "Entre");
+        activity.apply(&event("ElicitationResult", &["tool=b", "use=1"]));
+        shows(&activity, Working, None);
+    }
+
+    #[test]
+    fn keys_answer_the_oldest_permission() {
+        let mut activity = working();
+        activity.answer();
+        shows(&activity, Working, None);
+        permission(&mut activity, "a", "one");
+        permission(&mut activity, "b", "two");
+        activity.answer();
+        shows(&activity, Needs, "two");
+        activity.answer();
+        shows(&activity, Working, "Respondido");
+        activity.apply(&event("PreToolUse", &["tool=Read", "detail=Ler x"]));
+        shows(&activity, Working, "Ler x");
+    }
+
+    #[test]
+    fn a_permission_still_waiting_is_open_again() {
+        let waiting = event("Notification", &["notification=permission_prompt"]);
+        let mut activity = working();
+        permission(&mut activity, "", "one");
+        assert!(!activity.apply(&waiting), "already open");
+        permission(&mut activity, "", "two");
+        activity.answer();
+        activity.answer();
+        assert!(activity.apply(&waiting));
+        shows(&activity, Needs, "two");
+
+        // Asked again after an answer.
+        activity.answer();
+        assert!(permission(&mut activity, "", "two"));
+
+        // One that had no other notice.
+        let mut activity = working();
+        assert!(activity.apply(&waiting));
+        shows(&activity, Needs, "Pedido de permissão");
+        activity.answer();
+        shows(&activity, Working, "Respondido");
+    }
+
+    #[test]
+    fn stopping_with_something_running() {
+        for (fields, status, detail) in [
+            (&["subagents=0", "background=0"], Done, None),
+            (
+                &["subagents=0", "background=1"],
+                Done,
+                Some("1 tarefa em segundo plano"),
+            ),
+            (
+                &["subagents=0", "background=2"],
+                Done,
+                Some("2 tarefas em segundo plano"),
+            ),
+            (
+                &["subagents=1", "background=1"],
+                Working,
+                Some("1 subagent em andamento"),
+            ),
+            (
+                &["subagents=3", "background=0"],
+                Working,
+                Some("3 subagents em andamento"),
+            ),
+        ] {
+            let mut activity = working();
+            activity.apply(&event("Stop", fields));
+            shows(&activity, status, detail);
+        }
+        // The main agent does not answer for a subagent that goes on.
+        let mut activity = working();
+        permission(&mut activity, "", "one");
+        permission(&mut activity, "a", "two");
+        activity.apply(&event("Stop", &["subagents=1"]));
+        shows(&activity, Needs, "two");
+    }
+
+    #[test]
+    fn a_new_conversation_starts_over() {
+        let mut activity = working();
+        permission(&mut activity, "", "one");
+        activity.apply(&event("SessionEnd", &[]));
+        assert_eq!(activity.current(), None);
+        // Late, and of the conversation that ended.
+        activity.apply(&event("PostToolUse", &["tool=Bash", "input=one"]));
+        assert_eq!(activity.current(), None);
+        activity.apply(&event("SessionStart", &["conversation=d"]));
+        shows(&activity, Idle, None);
+        activity.apply(&event("SessionEnd", &[]));
+        shows(&activity, Idle, None);
+
+        activity.apply(&event("SessionEnd", &["conversation=d"]));
+        assert_eq!(activity.current(), None);
+        activity.apply(&event("SessionStart", &["conversation=d"]));
+        shows(&activity, Idle, None);
+    }
+
+    #[test]
+    fn the_number_of_requests_is_limited() {
+        let mut activity = working();
+        for i in 0..MAX_REQUESTS + 5 {
+            assert!(permission(&mut activity, "", &i.to_string()));
+        }
+        assert_eq!(activity.requests.len(), MAX_REQUESTS);
+        shows(&activity, Needs, "5");
+    }
+
+    #[test]
+    fn details_are_one_short_line() {
+        for (text, expected) in [
+            ("", None),
+            (" \n\t\u{7} \u{200b}", None),
+            ("  a\r\n\tb\u{1b}[31m  c ", Some("a b [31m c")),
+            ("ls \u{202e}fdp.exe", Some("ls fdp.exe")),
+            ("ação", Some("ação")),
+        ] {
+            assert_eq!(one_line(text).as_deref(), expected, "{text:?}");
+        }
+        assert_eq!(one_line(&"é".repeat(200)), Some("é".repeat(200)));
+        let cut = one_line(&"é ".repeat(200)).unwrap();
+        assert_eq!(cut.chars().count(), MAX_DETAIL);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn only_single_keys_are_answers() {
+        for input in ["\r", "\x1b", "1", "9"] {
+            assert!(is_answer(input.as_bytes()), "{input:?}");
+        }
+        for input in ["", "\n", "y", "12", "\x1b[A", "\x1b[<0;1;1M", "1\r"] {
+            assert!(!is_answer(input.as_bytes()), "{input:?}");
+        }
+    }
+}

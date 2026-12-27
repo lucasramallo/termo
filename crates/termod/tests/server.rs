@@ -17,6 +17,9 @@ use tempfile::TempDir;
 use termod::protocol::{Frame, FrameCodec, MAX_FRAME_LEN};
 use tokio_util::codec::{Decoder, Encoder};
 
+#[path = "server/agents.rs"]
+mod agents;
+
 const DEADLINE: Duration = Duration::from_secs(20);
 /// How long nothing may arrive before a stream counts as stopped.
 const QUIET: Duration = Duration::from_millis(400);
@@ -448,7 +451,7 @@ fn hello_is_required_first() {
     );
     assert_eq!(
         client.ok("state", json!({})),
-        json!({"projects": [], "sessions": []})
+        json!({"projects": [], "sessions": [], "settings": {"codexOwnProcess": true}})
     );
     assert_eq!(client.err("nope", json!({})), "unknown_method");
 }
@@ -549,8 +552,11 @@ fn projects_are_removed_only_without_running_sessions() {
     assert_eq!(client.event("project.removed"), id);
     assert_eq!(client.err("project.remove", id), "not_found");
     assert_eq!(client.err("project.remove", json!({})), "invalid_params");
-    let empty = json!({"projects": [], "sessions": []});
-    assert_eq!(client.ok("state", json!({})), empty);
+    let state = client.ok("state", json!({}));
+    assert_eq!(
+        (&state["projects"], &state["sessions"]),
+        (&json!([]), &json!([]))
+    );
 
     let stored = fs::read_to_string(sandbox.path("data/projects.json")).unwrap();
     assert!(!stored.contains("work"), "{stored}");
@@ -590,7 +596,7 @@ fn sessions_are_created_with_the_documented_fields() {
             json!({
                 "id": id, "projectId": project, "kind": kind, "title": title,
                 "cwd": sandbox.path("work"), "status": "running", "exitCode": null,
-                "cols": 90, "rows": 25, "createdAt": null
+                "cols": 90, "rows": 25, "createdAt": null, "agent": null, "unread": false
             })
         );
     }

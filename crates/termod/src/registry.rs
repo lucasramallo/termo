@@ -8,17 +8,26 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::agent::is_answer;
+#[cfg(unix)]
+use crate::agent::{Activity, AgentEvent};
 use crate::client::{Client, ClientId, Terminal, encode};
-use crate::protocol::{Project, Session, SessionKind, SessionStatus};
+#[cfg(unix)]
+use crate::process::{Identity, Processes};
+use crate::protocol::{
+    Agent, AgentName, AgentStatus, Project, Session, SessionKind, SessionStatus, Settings,
+};
 use crate::session::{PtySession, SessionError, SpawnSpec, WriteError, command_for};
-use crate::store::Store;
-use crate::{lock, log, now_ms};
+use crate::store::{SettingsStore, Store};
+use crate::{lock, log, now_ms, paths};
 
 const PROTOCOL: u32 = 1;
 
@@ -26,6 +35,13 @@ const MAX_TITLE: usize = 80;
 
 /// The Windows console measures its size in signed 16-bit numbers.
 const MAX_SIDE: u16 = i16::MAX as u16;
+
+/// Between two looks at whether the agent of a session is still running.
+#[cfg(unix)]
+const OWNER_CHECK: Duration = Duration::from_secs(2);
+
+/// Ways of ending that are not a failure: success, SIGHUP, Ctrl+C and SIGTERM.
+const CLEAN_EXITS: [i32; 4] = [0, 129, 130, 143];
 
 const COLORS: [&str; 7] = [
     "#4f9dff", "#9a78ff", "#35cfae", "#ff78b4", "#cbd65c", "#dfe3ea", "#7f96bd",
@@ -90,7 +106,13 @@ impl Drop for CounterGuard {
 pub struct Registry {
     state: Mutex<State>,
     store: Store,
-    /// Held while the list of projects is being saved and replaced.
+    settings_store: SettingsStore,
+    /// This program, for the hooks of the agents to run. Found at the start,
+    /// because an update may move it later.
+    hook: Option<PathBuf>,
+    #[cfg(unix)]
+    running: Processes,
+    /// Held while the projects or the settings are being saved and replaced.
     saving: tokio::sync::Mutex<()>,
     /// Session processes that are running, starting or being killed.
     pub processes: Counter,
@@ -98,6 +120,7 @@ pub struct Registry {
 
 struct State {
     projects: Vec<Project>,
+    settings: Settings,
     sessions: BTreeMap<u32, Entry>,
     /// Only those that said `hello`.
     clients: BTreeMap<ClientId, Arc<Client>>,
@@ -112,6 +135,56 @@ struct State {
 struct Entry {
     info: Session,
     terminal: Arc<Terminal>,
+    /// Known only to the processes of the session.
+    #[cfg(unix)]
+    key: String,
+    /// The first agent that reported, until its process ends. Another one that
+    /// it runs has the same key and is ignored.
+    #[cfg(unix)]
+    owner: Option<Owner>,
+}
+
+#[cfg(unix)]
+struct Owner {
+    process: Identity,
+    activity: Activity,
+}
+
+/// What an agent shows, without the time.
+type Shown = Option<(AgentName, AgentStatus, Option<String>)>;
+
+impl Entry {
+    /// `asked` tells that there is something new to answer, even if the status
+    /// is the same. Returns whether anything changed and the status that calls
+    /// for attention, if it does.
+    fn show_agent(&mut self, shown: Shown, asked: bool) -> (bool, Option<AgentStatus>) {
+        let before = self.info.agent.take();
+        let was_unread = self.info.unread;
+        let same = shown.as_ref().is_some_and(|(name, status, _)| {
+            let before = before.as_ref();
+            before.is_some_and(|before| (before.name, before.status) == (*name, *status))
+        });
+        self.info.agent = shown.map(|(name, status, detail)| Agent {
+            name,
+            status,
+            since: match &before {
+                Some(before) if same => before.since,
+                _ => now_ms(),
+            },
+            detail,
+        });
+        let status = self.info.agent.as_ref().map(|agent| agent.status);
+        let attention = status.filter(|status| {
+            (asked || !same)
+                && matches!(
+                    status,
+                    AgentStatus::Needs | AgentStatus::Done | AgentStatus::Failed
+                )
+        });
+        self.info.unread |= attention.is_some();
+        let changed = self.info.agent != before || self.info.unread != was_unread;
+        (changed, attention)
+    }
 }
 
 impl State {
@@ -128,6 +201,41 @@ impl State {
 
     fn entry(&mut self, id: u32) -> Result<&mut Entry> {
         self.sessions.get_mut(&id).ok_or_else(no_session)
+    }
+
+    /// Works out what the agent of a session shows and announces any change.
+    #[cfg(unix)]
+    fn refresh_agent(&mut self, id: u32, asked: bool) {
+        let Some(entry) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let shown = entry.owner.as_ref();
+        let shown = shown.and_then(|owner| owner.activity.current());
+        let (changed, attention) = entry.show_agent(shown, asked);
+        if changed {
+            let info = entry.info.clone();
+            self.broadcast("session.updated", info);
+        }
+        self.call_attention(id, attention);
+    }
+
+    /// A key that may answer the agent was sent to it.
+    fn answer_agent(&mut self, id: u32) {
+        #[cfg(unix)]
+        if let Some(entry) = self.sessions.get_mut(&id)
+            && let Some(owner) = &mut entry.owner
+        {
+            owner.activity.answer();
+            self.refresh_agent(id, false);
+        }
+        #[cfg(windows)]
+        let _ = id;
+    }
+
+    fn call_attention(&self, id: u32, status: Option<AgentStatus>) {
+        if let Some(status) = status {
+            self.broadcast("session.attention", json!({"id": id, "status": status}));
+        }
     }
 
     /// Removes the session and ends its process.
@@ -190,6 +298,16 @@ struct AckSession {
     offset: u64,
 }
 
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct Report {
+    session: u32,
+    key: String,
+    agent: AgentName,
+    pid: u32,
+    event: AgentEvent,
+}
+
 /// Where the result of a request goes.
 struct Reply<'a> {
     client: &'a Arc<Client>,
@@ -204,10 +322,15 @@ impl Reply<'_> {
 }
 
 impl Registry {
-    pub fn new(store: Store) -> std::io::Result<Self> {
+    pub fn new(store: Store, settings_store: SettingsStore) -> std::io::Result<Self> {
+        let hook = std::env::current_exe();
+        if let Err(error) = &hook {
+            log::write(format_args!("agents will have no status: {error}"));
+        }
         Ok(Self {
             state: Mutex::new(State {
                 projects: store.load()?,
+                settings: settings_store.load(),
                 sessions: BTreeMap::new(),
                 clients: BTreeMap::new(),
                 next_session: 1,
@@ -216,6 +339,10 @@ impl Registry {
                 shutting_down: false,
             }),
             store,
+            settings_store,
+            hook: hook.ok(),
+            #[cfg(unix)]
+            running: Processes::new(),
             saving: tokio::sync::Mutex::default(),
             processes: Counter::default(),
         })
@@ -232,6 +359,8 @@ impl Registry {
         let reply = Reply { client, id };
         let result = match method {
             "hello" => self.hello(&reply, params),
+            // From `termod hook`, which has the key of the session instead.
+            "agent.report" => self.report(&reply, params),
             _ if !lock(&self.state).clients.contains_key(&client.id) => {
                 Err(error("hello_required", "Envie hello antes."))
             }
@@ -247,6 +376,8 @@ impl Registry {
             "session.resize" => self.resize_session(&reply, params),
             "session.attach" => self.attach_session(&reply, params),
             "session.detach" => self.detach_session(&reply, params),
+            "session.seen" => self.see_session(&reply, params),
+            "settings.set" => self.set_settings(&reply, params).await,
             "session.ack" => self.ack_session(&reply, params),
             _ => Err(error("unknown_method", "Método desconhecido.")),
         };
@@ -262,13 +393,21 @@ impl Registry {
         session: u32,
         data: bytes::Bytes,
     ) -> Result<(), InputError> {
+        let answer = is_answer(&data);
         let pty = {
-            let state = lock(&self.state);
+            let mut state = lock(&self.state);
             if !state.clients.contains_key(&client.id) {
                 return Err(InputError::HelloRequired);
             }
             let entry = state.sessions.get(&session);
-            entry.ok_or(InputError::NotFound)?.terminal.pty.clone()
+            let pty = entry.ok_or(InputError::NotFound)?.terminal.pty.clone();
+            if answer {
+                // Before the agent can react to it, and report that.
+                pty.write(data)?;
+                state.answer_agent(session);
+                return Ok(());
+            }
+            pty
         };
         Ok(pty.write(data)?)
     }
@@ -311,7 +450,11 @@ impl Registry {
     fn snapshot(&self, reply: &Reply) {
         let state = lock(&self.state);
         let sessions: Vec<&Session> = state.sessions.values().map(|entry| &entry.info).collect();
-        reply.ok(json!({"projects": state.projects, "sessions": sessions}));
+        reply.ok(json!({
+            "projects": state.projects,
+            "sessions": sessions,
+            "settings": state.settings,
+        }));
     }
 
     async fn add_project(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
@@ -409,7 +552,9 @@ impl Registry {
         } = parse(params)?;
         check_size(cols, rows)?;
 
-        let (cwd, process) = {
+        let key = random_key()?;
+
+        let (id, cwd, own_process, process) = {
             let mut state = lock(&self.state);
             if state.shutting_down {
                 return Err(error("spawn_failed", "O motor está encerrando."));
@@ -422,10 +567,26 @@ impl Registry {
                 .ok_or_else(no_project)?;
             let cwd = project.path.clone();
             state.starting.push(project_id.clone());
-            (cwd, self.processes.enter())
+            // Now, because the process has to know it.
+            let id = state.next_session;
+            state.next_session += 1;
+            let own_process = state.settings.codex_own_process;
+            (id, cwd, own_process, self.processes.enter())
         };
+        let mut command = command_for(kind, &std::env::vars_os().collect(), own_process);
+        if let Some(hook) = &self.hook {
+            let socket = paths::endpoint();
+            // The session runs in another directory.
+            let socket = std::path::absolute(&socket).unwrap_or(socket);
+            command.env.extend([
+                ("TERMO_HOOK".into(), hook.into()),
+                ("TERMO_SOCKET".into(), socket.into()),
+                ("TERMO_SESSION".into(), id.to_string().into()),
+                ("TERMO_SESSION_KEY".into(), key.clone().into()),
+            ]);
+        }
         let spec = SpawnSpec {
-            command: command_for(kind, &std::env::vars_os().collect()),
+            command,
             cwd: PathBuf::from(&cwd),
             cols,
             rows,
@@ -452,8 +613,6 @@ impl Registry {
             // Too late for `shut_down` to have seen it.
             pty.kill();
         }
-        let id = state.next_session;
-        state.next_session += 1;
         let info = Session {
             id,
             project_id,
@@ -465,6 +624,8 @@ impl Registry {
             cols,
             rows,
             created_at: now_ms(),
+            agent: None,
+            unread: false,
         };
         let terminal = Arc::new(Terminal::new(id, pty));
         state.broadcast("session.created", &info);
@@ -474,6 +635,10 @@ impl Registry {
             Entry {
                 info,
                 terminal: terminal.clone(),
+                #[cfg(unix)]
+                key,
+                #[cfg(unix)]
+                owner: None,
             },
         );
         tokio::spawn(self.clone().follow(terminal, process));
@@ -493,15 +658,142 @@ impl Registry {
         };
         {
             let mut state = lock(&self.state);
+            let ending = state.shutting_down;
             if let Ok(entry) = state.entry(terminal.id) {
                 entry.info.status = SessionStatus::Exited;
                 entry.info.exit_code = tick.exit_code;
+                #[cfg(unix)]
+                {
+                    entry.owner = None;
+                }
+                let failure = tick
+                    .exit_code
+                    .filter(|code| !ending && !CLEAN_EXITS.contains(code));
+                let failed = agent_of(entry.info.kind).zip(failure).map(|(name, code)| {
+                    let detail = format!("Encerrado com código {code}");
+                    (name, AgentStatus::Failed, Some(detail))
+                });
+                let (_, attention) = entry.show_agent(failed, false);
                 let info = entry.info.clone();
                 state.broadcast("session.updated", info);
+                state.call_attention(terminal.id, attention);
             }
         }
         terminal.pty.gone().await;
         drop(process);
+    }
+
+    /// Takes a notice from a hook. Those that say nothing about the session are
+    /// dropped without an error: whoever sends them can do nothing about it.
+    #[cfg(unix)]
+    fn report(self: &Arc<Self>, reply: &Reply, params: Value) -> Result<()> {
+        let Report {
+            session,
+            key,
+            agent,
+            pid,
+            event,
+        } = parse(params)?;
+        if !event.is_valid() {
+            return Err(invalid("O aviso do agent é inválido."));
+        }
+        let process = self.running.identify(pid);
+
+        let mut state = lock(&self.state);
+        let entry = state.entry(session)?;
+        if entry.key != key {
+            return Err(no_session());
+        }
+        reply.ok(json!({}));
+        // The environment is inherited, so the key may reach a process that has
+        // nothing to do with this terminal, like the server that Codex shares
+        // between all of them.
+        let Some(process) = process.filter(|process| {
+            entry.info.status == SessionStatus::Running
+                && entry.terminal.pty.has_process(process.pid)
+        }) else {
+            return Ok(());
+        };
+        let asked = match &mut entry.owner {
+            Some(owner) if owner.process == process => owner.activity.apply(&event),
+            Some(owner) if self.running.is_running(owner.process) => return Ok(()),
+            owner => {
+                *owner = Activity::new(agent, &event).map(|activity| Owner { process, activity });
+                match owner {
+                    Some(owner) => {
+                        tokio::spawn(self.clone().watch_owner(session, process));
+                        owner.activity.apply(&event)
+                    }
+                    None => false,
+                }
+            }
+        };
+        state.refresh_agent(session, asked);
+        Ok(())
+    }
+
+    /// The agent has no terminal to compare with, nor a plugin, on Windows.
+    #[cfg(windows)]
+    fn report(&self, _: &Reply, _: Value) -> Result<()> {
+        Err(error(
+            "unsupported",
+            "O status dos agents ainda não funciona no Windows.",
+        ))
+    }
+
+    /// Forgets the agent when its process ends, which it may not report.
+    #[cfg(unix)]
+    async fn watch_owner(self: Arc<Self>, session: u32, process: Identity) {
+        loop {
+            tokio::time::sleep(OWNER_CHECK).await;
+            let running = self.running.is_running(process);
+            let mut state = lock(&self.state);
+            let Ok(entry) = state.entry(session) else {
+                return;
+            };
+            if entry.owner.as_ref().map(|owner| owner.process) != Some(process) {
+                return;
+            }
+            if !running {
+                entry.owner = None;
+                state.refresh_agent(session, false);
+                return;
+            }
+        }
+    }
+
+    fn see_session(&self, reply: &Reply, params: Value) -> Result<()> {
+        let SessionId { id } = parse(params)?;
+        let mut state = lock(&self.state);
+        let entry = state.entry(id)?;
+        if std::mem::take(&mut entry.info.unread) {
+            let info = entry.info.clone();
+            state.broadcast("session.updated", info);
+        }
+        reply.ok(json!({}));
+        Ok(())
+    }
+
+    async fn set_settings(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let settings: Settings = parse(params)?;
+        let _saving = self.saving.lock().await;
+        let store = self.settings_store.clone();
+        blocking(move || store.save(settings))
+            .await?
+            .map_err(|failure| {
+                log::write(format_args!("settings not saved: {failure}"));
+                error(
+                    "internal",
+                    format!("Não foi possível salvar as configurações: {failure}"),
+                )
+            })?;
+        let mut state = lock(&self.state);
+        if state.settings != settings {
+            state.settings = settings;
+            state.broadcast("settings.updated", settings);
+        }
+        reply.ok(settings);
+        Ok(())
     }
 
     fn rename_session(&self, reply: &Reply, params: Value) -> Result<()> {
@@ -637,6 +929,22 @@ fn initial_title(kind: SessionKind) -> &'static str {
         SessionKind::Claude => "Claude Code",
         SessionKind::Codex => "Codex",
     }
+}
+
+fn agent_of(kind: SessionKind) -> Option<AgentName> {
+    match kind {
+        SessionKind::Shell => None,
+        SessionKind::Claude => Some(AgentName::Claude),
+        SessionKind::Codex => Some(AgentName::Codex),
+    }
+}
+
+/// 128 bits in hexadecimal.
+fn random_key() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|failure| error("internal", format!("Erro interno do motor: {failure}")))?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
 }
 
 fn check_size(cols: u16, rows: u16) -> Result<()> {
