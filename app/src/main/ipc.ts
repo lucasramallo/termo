@@ -1,0 +1,119 @@
+// The handlers behind `window.termo`. Everything that arrives is checked: the
+// sender and the type of each argument.
+
+import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron'
+import { channels, type Result } from '../shared/api'
+import type { Project, SessionKind } from '../shared/protocol'
+import { connectionLost } from './daemon-client'
+import type { DaemonLink } from './daemon-link'
+import { isLayout, loadLayout, saveLayout } from './layout-store'
+
+export interface IpcDependencies {
+  ipcMain: Pick<IpcMain, 'handle' | 'on'>
+  window(): BrowserWindow | undefined
+  link: DaemonLink
+  /** Where the layout is kept. */
+  dataDir: string
+  dialog: Pick<Dialog, 'showOpenDialog'>
+  shell: Pick<Shell, 'openExternal'>
+  clipboard: Pick<Clipboard, 'readText' | 'writeText'>
+}
+
+const invalid: Result<never> = { ok: false, code: 'invalid_params', message: 'Parâmetros inválidos.' }
+
+const isInteger = (value: unknown, min: number, max: number): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max
+const isId = (value: unknown) => isInteger(value, 0, 0xffff_ffff)
+const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
+const isString = (value: unknown): value is string => typeof value === 'string'
+const isKind = (value: unknown): value is SessionKind => value === 'shell' || value === 'claude' || value === 'codex'
+
+const voided = async (result: Promise<Result<unknown>>): Promise<Result<void>> => {
+  const answer = await result
+  return answer.ok ? { ok: true, value: undefined } : answer
+}
+
+export function registerIpc(deps: IpcDependencies): void {
+  const { ipcMain, link, dataDir } = deps
+
+  const fromOurPage = (event: IpcMainEvent | IpcMainInvokeEvent) => {
+    const contents = deps.window()?.webContents
+    return contents !== undefined && event.sender === contents && event.senderFrame === contents.mainFrame
+  }
+  const handle = (channel: string, refused: unknown, run: (...args: unknown[]) => unknown) =>
+    ipcMain.handle(channel, (event, ...args) => (fromOurPage(event) ? run(...args) : refused))
+  const on = (channel: string, run: (...args: unknown[]) => void) =>
+    ipcMain.on(channel, (event, ...args) => {
+      if (fromOurPage(event)) run(...args)
+    })
+
+  handle(channels.state, invalid, () => link.state())
+  handle(channels.connectionStatus, null, () => link.status)
+  handle(channels.restartDaemon, invalid, () => link.connect())
+
+  handle(channels.addProject, invalid, async (): Promise<Result<Project | null>> => {
+    const engine = link.pid
+    // Not worth asking for a folder that cannot be added.
+    const lost = () => {
+      const { code, message } = connectionLost()
+      return { ok: false as const, code, message }
+    }
+    if (engine === undefined) return lost()
+    const chosen = await deps.dialog.showOpenDialog(deps.window()!, {
+      title: 'Adicionar projeto',
+      properties: ['openDirectory']
+    })
+    const path = chosen.filePaths[0]
+    if (chosen.canceled || path === undefined) return { ok: true, value: null }
+    if (link.pid !== engine) return lost()
+    return link.request<Project>('project.add', { path })
+  })
+  handle(channels.removeProject, invalid, (id) =>
+    isString(id) ? voided(link.request('project.remove', { id })) : invalid
+  )
+  handle(channels.createSession, invalid, (params) => {
+    const { projectId, kind, cols, rows } = (params ?? {}) as Record<string, unknown>
+    if (!isString(projectId) || !isKind(kind) || !isSize(cols) || !isSize(rows)) return invalid
+    return link.request('session.create', { projectId, kind, cols, rows })
+  })
+  handle(channels.renameSession, invalid, (id, title) =>
+    isId(id) && isString(title) ? link.request('session.rename', { id, title }) : invalid
+  )
+  handle(channels.closeSession, invalid, (id) => (isId(id) ? voided(link.request('session.close', { id })) : invalid))
+  handle(channels.attach, invalid, (id) => (isId(id) ? link.attach(id) : invalid))
+
+  on(channels.detach, (id) => {
+    if (isId(id)) link.detach(id)
+  })
+  on(channels.resize, (id, cols, rows) => {
+    if (isId(id) && isSize(cols) && isSize(rows)) link.resize(id, cols, rows)
+  })
+  on(channels.ack, (id, offset) => {
+    if (isId(id) && isInteger(offset, 0, Number.MAX_SAFE_INTEGER)) link.ack(id, offset)
+  })
+  on(channels.input, (id, data) => {
+    if (isId(id) && (isString(data) || data instanceof Uint8Array)) link.input(id, Buffer.from(data))
+  })
+
+  handle(channels.loadLayout, null, () => loadLayout(dataDir))
+  on(channels.saveLayout, (layout) => {
+    if (!isLayout(layout)) return
+    try {
+      saveLayout(dataDir, layout)
+    } catch (error) {
+      console.error('Não foi possível salvar o layout:', error)
+    }
+  })
+
+  handle(channels.paste, '', () => deps.clipboard.readText())
+  on(channels.copy, (text) => {
+    if (isString(text)) void deps.clipboard.writeText(text)
+  })
+  on(channels.openLink, (url) => {
+    if (!isString(url) || !URL.canParse(url)) return
+    const { protocol, href } = new URL(url)
+    if (protocol === 'http:' || protocol === 'https:') {
+      deps.shell.openExternal(href).catch((error) => console.error('Não foi possível abrir o link:', error))
+    }
+  })
+}

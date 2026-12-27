@@ -1,0 +1,159 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { channels } from '../shared/api'
+import type { DaemonLink } from './daemon-link'
+import { type IpcDependencies, registerIpc } from './ipc'
+
+type Listener = (event: unknown, ...args: unknown[]) => unknown
+
+describe('ipc', () => {
+  let dir: string
+  let handlers: Map<string, Listener>
+  let calls: unknown[][]
+  let chosen: string[]
+  let currentLink: { pid: number | undefined }
+
+  const mainFrame = {}
+  const webContents = { mainFrame }
+  const window = { webContents }
+  const fromPage = { sender: webContents, senderFrame: mainFrame }
+  const fromSubframe = { sender: webContents, senderFrame: {} }
+  const fromElsewhere = { sender: { mainFrame }, senderFrame: mainFrame }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'termo-ipc-'))
+    handlers = new Map()
+    calls = []
+    chosen = ['/work']
+    const record =
+      (name: string, result: unknown = undefined) =>
+      (...args: unknown[]) => {
+        calls.push([name, ...args])
+        return result
+      }
+    const ok = Promise.resolve({ ok: true, value: {} })
+    currentLink = {
+      pid: 1,
+      status: 'connected',
+      state: record('state', ok),
+      request: record('request', ok),
+      attach: record('attach', ok),
+      detach: record('detach'),
+      resize: record('resize'),
+      ack: record('ack'),
+      input: record('input'),
+      connect: record('connect', ok)
+    } as unknown as DaemonLink
+    const register = (channel: string, listener: Listener) => void handlers.set(channel, listener)
+    registerIpc({
+      ipcMain: { handle: register, on: register },
+      window: () => window,
+      link: currentLink as DaemonLink,
+      dataDir: dir,
+      dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
+      shell: { openExternal: async (url: string) => void calls.push(['open', url]) },
+      clipboard: { readText: async () => 'clip', writeText: async (text: string) => void calls.push(['copy', text]) }
+    } as unknown as IpcDependencies)
+  })
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(fromPage, ...args)
+
+  it('opens only http and https links', () => {
+    for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', 'not a url', 3, undefined]) {
+      invoke(channels.openLink, url)
+    }
+    expect(calls).toEqual([])
+    invoke(channels.openLink, 'https://example.com/a b')
+    invoke(channels.openLink, 'HTTP://example.com')
+    expect(calls).toEqual([
+      ['open', 'https://example.com/a%20b'],
+      ['open', 'http://example.com/']
+    ])
+  })
+
+  it.each([fromSubframe, fromElsewhere, { sender: webContents, senderFrame: null }])(
+    'refuses a sender that is not the main frame of the window',
+    async (event) => {
+      for (const [channel, handler] of handlers) {
+        const answer = await handler(event, 1, 'https://example.com', 1)
+        if (channel === channels.loadLayout) expect(answer).toBeNull()
+        else if (channel === channels.paste) expect(answer).toBe('')
+        else if (answer !== undefined && channel !== channels.connectionStatus) {
+          expect(answer).toMatchObject({ ok: false, code: 'invalid_params' })
+        }
+      }
+      expect(calls).toEqual([])
+    }
+  )
+
+  it.each([
+    [channels.removeProject, [1]],
+    [channels.createSession, [null]],
+    [channels.createSession, [{ projectId: 'p', kind: 'vim', cols: 80, rows: 24 }]],
+    [channels.createSession, [{ projectId: 'p', kind: 'shell', cols: 0, rows: 24 }]],
+    [channels.renameSession, [1, 2]],
+    [channels.closeSession, ['1']],
+    [channels.attach, [-1]]
+  ])('answers invalid_params to %s with %j', async (channel, args) => {
+    await expect(Promise.resolve(invoke(channel, ...args))).resolves.toMatchObject({ ok: false, code: 'invalid_params' })
+    expect(calls).toEqual([])
+  })
+
+  it('ignores bad fire-and-forget calls', () => {
+    invoke(channels.resize, 1, 80.5, 24)
+    invoke(channels.resize, 1, 80, 70000)
+    invoke(channels.detach, '1')
+    invoke(channels.ack, 1, -1)
+    invoke(channels.input, 1, 5)
+    invoke(channels.copy, 5)
+    invoke(channels.saveLayout, { version: 2 })
+    expect(calls).toEqual([])
+    expect(invoke(channels.loadLayout)).toBeNull()
+  })
+
+  it('forwards good calls, with input as bytes', async () => {
+    invoke(channels.resize, 1, 80, 24)
+    invoke(channels.ack, 1, 2 ** 40)
+    invoke(channels.input, 1, 'é')
+    invoke(channels.input, 1, new Uint8Array([3]))
+    await invoke(channels.createSession, { projectId: 'p', kind: 'codex', cols: 80, rows: 24, extra: 1 })
+    await invoke(channels.removeProject, 'p')
+    expect(calls).toEqual([
+      ['resize', 1, 80, 24],
+      ['ack', 1, 2 ** 40],
+      ['input', 1, Buffer.from('é')],
+      ['input', 1, Buffer.from([3])],
+      ['request', 'session.create', { projectId: 'p', kind: 'codex', cols: 80, rows: 24 }],
+      ['request', 'project.remove', { id: 'p' }]
+    ])
+  })
+
+  it('copies, pastes and keeps the layout', async () => {
+    invoke(channels.copy, 'x')
+    await expect(invoke(channels.paste)).resolves.toBe('clip')
+    const layout = { version: 1, projectId: null, open: [], panes: {}, split: 0.5 }
+    invoke(channels.saveLayout, layout)
+    expect(invoke(channels.loadLayout)).toEqual(layout)
+    expect(calls).toEqual([['copy', 'x']])
+  })
+
+  it('adds the folder chosen, or nothing if the picker is cancelled', async () => {
+    await invoke(channels.addProject)
+    chosen = []
+    await expect(invoke(channels.addProject)).resolves.toEqual({ ok: true, value: null })
+    expect(calls).toEqual([['request', 'project.add', { path: '/work' }]])
+  })
+
+  it('does not add to another engine than the one the picker was opened for', async () => {
+    const answer = invoke(channels.addProject)
+    currentLink.pid = 2
+    await expect(answer).resolves.toMatchObject({ ok: false, code: 'connection_lost' })
+    currentLink.pid = undefined
+    await expect(invoke(channels.addProject)).resolves.toMatchObject({ ok: false, code: 'connection_lost' })
+    expect(calls).toEqual([])
+  })
+})

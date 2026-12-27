@@ -1,13 +1,49 @@
-import { app, BrowserWindow, Menu } from 'electron'
-import { join } from 'node:path'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from 'electron'
+import { mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { channels } from '../shared/api'
+import { DaemonLink } from './daemon-link'
+import { daemonPath, ensureDaemon } from './daemon-process'
+import { registerIpc } from './ipc'
 import { isAllowedNavigation, windowOptions } from './window'
+
+let mainWindow: BrowserWindow | undefined
+
+function send(channel: string, ...args: unknown[]): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args)
+}
+
+const link = new DaemonLink({
+  connect: (handlers) =>
+    ensureDaemon({
+      binary: daemonPath(process.env, {
+        packaged: app.isPackaged,
+        devBinary: join(import.meta.dirname, '../../../target/debug/termod'),
+        resourcesPath: process.resourcesPath
+      }),
+      env: process.env,
+      handlers
+    }),
+  onStatus: (status) => send(channels.connection, status),
+  onEvent: (event) => send(channels.event, event),
+  // A copy: the data is a view of a larger buffer, which would be sent whole.
+  onOutput: (id, offset, data) => send(channels.output, id, offset, new Uint8Array(data))
+})
 
 function createWindow(): void {
   const window = new BrowserWindow(windowOptions())
+  mainWindow = window
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => {
     if (!isAllowedNavigation(event.url, window.webContents.getURL())) event.preventDefault()
+  })
+  // A page that was reloaded or is gone will never acknowledge its output.
+  window.webContents.on('did-navigate', () => link.detachAll())
+  window.webContents.on('render-process-gone', () => link.detachAll())
+  window.on('closed', () => {
+    mainWindow = undefined
+    link.detachAll()
   })
 
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']
@@ -18,18 +54,46 @@ function createWindow(): void {
   }
 }
 
-void app.whenReady().then(() => {
-  // The default menu is in English and would steal terminal shortcuts such as Ctrl+W.
-  // macOS keeps it, since copy, paste and quit depend on it there.
-  if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
-
-  createWindow()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+function start(): void {
+  app.on('second-instance', () => {
+    if (!mainWindow) return createWindow()
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
   })
-})
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+  void app.whenReady().then(() => {
+    // The default menu is in English and would steal terminal shortcuts such as Ctrl+W.
+    // macOS keeps it, since copy, paste and quit depend on it there.
+    if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
+
+    registerIpc({
+      ipcMain,
+      window: () => mainWindow,
+      link,
+      dataDir: app.getPath('userData'),
+      dialog,
+      shell,
+      clipboard
+    })
+    void link.connect()
+    createWindow()
+
+    app.on('activate', () => {
+      if (!mainWindow) createWindow()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}
+
+// One instance per data directory: the lock lives in `userData`.
+const dataDir = process.env['TERMO_DATA_DIR']
+if (dataDir) {
+  mkdirSync(resolve(dataDir), { recursive: true, mode: 0o700 })
+  app.setPath('userData', resolve(dataDir))
+}
+if (app.requestSingleInstanceLock()) start()
+else app.quit()

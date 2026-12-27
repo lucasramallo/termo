@@ -1,0 +1,168 @@
+import { spawn } from 'node:child_process'
+import { chmodSync, existsSync, openSync, closeSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { DaemonClient } from './daemon-client'
+import { daemonPath, endpointPath, ensureDaemon } from './daemon-process'
+import { binary, isAlive, type Sandbox, sandbox, startEngine, unix, until } from './test-support/engine'
+
+describe('endpointPath', () => {
+  const unix = (env: NodeJS.ProcessEnv) => endpointPath(env, 'linux', 1000)
+
+  it('follows the engine on Unix, taking empty variables as unset', () => {
+    expect(unix({ TERMO_RUNTIME_DIR: '/a', XDG_RUNTIME_DIR: '/b' })).toBe('/a/termod.sock')
+    expect(unix({ TERMO_RUNTIME_DIR: '', XDG_RUNTIME_DIR: '/run/user/1000' })).toBe('/run/user/1000/termo/termod.sock')
+    expect(unix({ XDG_RUNTIME_DIR: '', TMPDIR: '/var/t/' })).toBe('/var/t/termo-1000/termod.sock')
+    // Not TMP or TEMP: the engine does not look at them.
+    expect(unix({ TMPDIR: '', TMP: '/x', TEMP: '/y' })).toBe('/tmp/termo-1000/termod.sock')
+    expect(unix({ TERMO_RUNTIME_DIR: 'a/../b' })).toBe('a/../b/termod.sock')
+  })
+
+  it('names the Windows pipe like the engine', () => {
+    const pipe = (env: NodeJS.ProcessEnv) => endpointPath(env, 'win32', 0)
+    expect(pipe({ USERNAME: 'ana' })).toBe('\\\\.\\pipe\\termo-ana')
+    expect(pipe({ USERNAME: 'ana', TERMO_RUNTIME_DIR: 'foobar' })).toBe('\\\\.\\pipe\\termo-ana-85944171f73967e8')
+    expect(pipe({ USERNAME: '', TERMO_RUNTIME_DIR: '' })).toBe('\\\\.\\pipe\\termo-default')
+  })
+})
+
+describe('daemonPath', () => {
+  const places = { devBinary: '/repo/target/debug/termod', resourcesPath: '/opt/termo/resources' }
+
+  it('prefers the variable, then the build of the repository or the packaged one', () => {
+    expect(daemonPath({ TERMO_DAEMON_BIN: '/x' }, { ...places, packaged: true }, 'linux')).toBe('/x')
+    expect(daemonPath({ TERMO_DAEMON_BIN: '' }, { ...places, packaged: false }, 'linux')).toBe(places.devBinary)
+    expect(daemonPath({}, { ...places, packaged: true }, 'linux')).toBe(join(places.resourcesPath, 'bin', 'termod'))
+    expect(daemonPath({}, { ...places, packaged: true }, 'win32')).toBe(join(places.resourcesPath, 'bin', 'termod.exe'))
+  })
+})
+
+const support = (file: string) => join(import.meta.dirname, 'test-support', file)
+/** A Node process that starts the engine as the app does. */
+const starterArgs = ['--import', support('ts-resolve.mjs'), support('starter.ts'), binary]
+
+describe.runIf(unix)('ensureDaemon', () => {
+  let box: Sandbox
+  let clients: DaemonClient[]
+
+  beforeEach(() => {
+    box = sandbox()
+    clients = []
+  })
+
+  afterEach(async () => {
+    for (const client of clients) client.close()
+    await box.dispose()
+  })
+
+  async function ensure(options: Partial<Parameters<typeof ensureDaemon>[0]> = {}): Promise<DaemonClient> {
+    const client = await ensureDaemon({ binary, env: box.env, ...options })
+    clients.push(client)
+    box.track(client.pid)
+    return client
+  }
+
+  function script(body: string): string {
+    const path = join(box.root, 'fake-termod')
+    writeFileSync(path, `#!/bin/sh\n${body}\n`)
+    chmodSync(path, 0o755)
+    return path
+  }
+
+  it('starts an engine and reuses it afterwards', async () => {
+    const first = await ensure()
+    const second = await ensure()
+    expect(second.pid).toBe(first.pid)
+    expect(isAlive(first.pid)).toBe(true)
+  })
+
+  it('reuses an engine it did not start', async () => {
+    const pid = await startEngine(box)
+    expect((await ensure({ binary: '/bin/false' })).pid).toBe(pid)
+  })
+
+  it('does not pass ELECTRON_RUN_AS_NODE to the engine', async () => {
+    const dump = join(box.root, 'env')
+    const path = script(`env > ${dump}\nexec ${binary} "$@"`)
+    await ensure({ binary: path, env: { ...box.env, ELECTRON_RUN_AS_NODE: '1', MARK: 'kept' } })
+    const seen = readFileSync(dump, 'utf8')
+    expect(seen).toContain('MARK=kept')
+    expect(seen).not.toContain('ELECTRON_RUN_AS_NODE')
+  })
+
+  it.runIf(process.platform === 'linux')('keeps the descriptors of the app from the engine', async () => {
+    // Like Chromium, whose descriptors are not closed on exec. Node sets that on
+    // those it inherits, but stops at a gap above 15.
+    const path = join(box.root, 'held-by-the-app')
+    const held = openSync(path, 'w')
+    const starter = spawn(process.execPath, starterArgs, {
+      env: box.env,
+      stdio: ['ignore', 'pipe', 'inherit', ...Array<'ignore'>(27).fill('ignore'), held]
+    })
+    closeSync(held)
+    let printed = ''
+    starter.stdout!.on('data', (chunk) => (printed += chunk))
+    try {
+      await until(() => printed.includes('\n'), 'the pid of the engine')
+      const pid = Number(printed)
+      box.track(pid)
+      const targets = readdirSync(`/proc/${pid}/fd`).map((fd) => readlinkSync(`/proc/${pid}/fd/${fd}`))
+      expect(targets).not.toContain(path)
+    } finally {
+      starter.kill('SIGKILL')
+    }
+  })
+
+  it('starts the engine again when the first one found the lock still held', async () => {
+    const marker = join(box.root, 'ran')
+    const path = script(`if [ -e ${marker} ]; then exec ${binary} "$@"; fi\n: > ${marker}\nexit 0`)
+    await ensure({ binary: path })
+    expect(existsSync(marker)).toBe(true)
+  })
+
+  it('waits longer when the started engine keeps finding the lock held', async () => {
+    const path = script('exit 0')
+    const start = Date.now()
+    await expect(ensure({ binary: path, timeoutMs: 200, lockedTimeoutMs: 600 })).rejects.toMatchObject({
+      code: 'connection_failed'
+    })
+    expect(Date.now() - start).toBeGreaterThanOrEqual(600)
+  })
+
+  it('gives up after the limit on an engine that never listens', async () => {
+    const path = script('exec sleep 1')
+    await expect(ensure({ binary: path, timeoutMs: 200 })).rejects.toMatchObject({ code: 'connection_failed' })
+  })
+
+  it.each([
+    ['fails', '/bin/false'],
+    ['does not exist', '/nonexistent/termod']
+  ])('fails at once when the binary %s', async (_, path) => {
+    await expect(ensure({ binary: path })).rejects.toMatchObject({
+      code: 'connection_failed',
+      message: expect.stringContaining('Não foi possível iniciar o motor')
+    })
+  })
+
+  it('leaves an engine that survives the process that started it', async () => {
+    const starter = spawn(process.execPath, starterArgs, {
+      env: box.env,
+      stdio: ['ignore', 'pipe', 'inherit'],
+      detached: true
+    })
+    let printed = ''
+    starter.stdout!.on('data', (chunk) => (printed += chunk))
+    try {
+      await until(() => printed.includes('\n'), 'the pid of the engine')
+      const pid = Number(printed)
+      box.track(pid)
+      // The whole group, as when a terminal or a session manager ends the app.
+      const exited = new Promise((resolve) => starter.once('exit', resolve))
+      process.kill(-starter.pid!, 'SIGKILL')
+      await exited
+      expect((await ensure({ binary: '/bin/false' })).pid).toBe(pid)
+    } finally {
+      starter.kill('SIGKILL')
+    }
+  })
+})
