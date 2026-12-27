@@ -13,7 +13,7 @@ Levar o Termo do protótipo ao uso diário em 4 entregas. Cada uma terá design 
 
 | Entrega | Resultado | Situação |
 |---|---|---|
-| 1. Terminal do dia a dia | Trabalhar em todos os projetos dentro do Termo | Próxima: escrever o design |
+| 1. Terminal do dia a dia | Trabalhar em todos os projetos dentro do Termo | Em andamento: [design](design-da-entrega-1.md) e [plano](../plans/plano-da-entrega-1.md) |
 | 2. Atenção | Saber qual agent precisa de você | Não iniciada |
 | 3. Trabalho em paralelo | Tocar várias tarefas sem misturar mudanças | Não iniciada |
 | 4. Operação | Acompanhar serviços e máquinas | Não iniciada |

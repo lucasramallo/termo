@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Pátio v2: terminais</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0;background:#050506}
+.pt button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:left}
+.pt input,.pt textarea,.pt select{font:inherit;color:inherit}
+.pt ::placeholder{color:#8a8a90;opacity:1}
+.pt .gr{background:url(/_blob/ecc53a551bee2c5317e6e6761f7be318) 0 0/180px;pointer-events:none}
+.pt .h:hover{background:#1b1b1e!important}.pt .hl:hover{background:#fff!important}.pt .ht:hover{color:#fff!important}
+.pt .t:hover{background:#1b1b1e!important;color:#f4f4f5!important}
+.pt .lz:hover{box-shadow:inset 0 0 0 1px #3d3d42!important}.pt .tk:hover{border-color:#333338!important}
+.pt .fld:focus-within,.pt .fld:focus{border-color:#8a8a90!important;outline:0}
+.pt .x{opacity:0}.pt .r:hover .x,.pt .x:focus-visible,.pt .r:focus-within .x{opacity:1}
+.pt :focus-visible{outline:2px solid #c9c9cd;outline-offset:1px}.pt .q:focus-visible{outline:0}
+.pt *{scrollbar-width:thin;scrollbar-color:#2a2a2d transparent}
+.pt .spin{transform-origin:8px 8px;animation:ptspin 1.6s linear infinite}
+@keyframes ptspin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.pt .spin{animation:none}}
+.pt .tb{border-collapse:separate;border-spacing:0}
+.pt .tb tbody tr:last-child td,.pt .tb tbody tr:last-child th,.pt .lst article:last-child{border-bottom:0!important}
+@media (max-width:820px){.pt{flex-direction:column!important;height:auto!important;min-height:100vh}.pt .side{width:auto!important}.pt header{padding:14px 16px!important}.pt .panes,.pt .page{padding:0 12px 16px!important}.pt .panes{display:flex!important;flex-direction:column}.pt .pane{height:440px;flex:none!important}.pt .split,.pt .foot{display:none!important}.pt .two{grid-template-columns:minmax(0,1fr)!important}.pt .cols{grid-template-columns:repeat(4,240px)!important}}
+</style>
+</helmet>
+<div class="pt" tabindex="-1" onKeyDown="{{ keys }}" style="position: relative; display: flex; height: 100vh; min-height: 480px; overflow: hidden; background: #050506; color: #f4f4f5; font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 20px; outline: 0">
+
+<nav class="side" aria-label="Projetos e sessões" style="width: 286px; flex: none; display: flex; flex-direction: column; min-height: 0">
+  <div style="position: relative; display: flex; align-items: center; gap: 6px; padding: 14px 12px 14px 14px">
+    <button class="h" onClick="{{ toggleArea }}" aria-expanded="{{ areaOpen }}" style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; height: 36px; padding: 0 8px; border-radius: 10px">
+      <svg width="18" height="18" viewBox="0 0 14 14" fill="#f4f4f5" aria-hidden="true" style="flex: none"><rect x="0.500" y="0.500" width="7.400" height="13" rx="2"/><rect x="9.300" y="0.500" width="4.200" height="5.700" rx="1.500" fill="#77777d"/><rect x="9.300" y="7.800" width="4.200" height="5.700" rx="1.500"/></svg>
+      <span style="font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ areaName }}</span>
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#8a8a90" stroke-width="1.500" aria-hidden="true"><path d="M3 4.500L6 7.500l3-3"/></svg>
+    </button>
+    <button class="t" onClick="{{ openPal }}" aria-label="Buscar (Ctrl K)" title="Buscar (Ctrl K)" style="display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #101012; border: 1px solid #1f1f22; color: #a1a1a6"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="7" cy="7" r="4.500"/><path d="M10.500 10.500L14 14"/></svg></button>
+    <button class="t" onClick="{{ openNew }}" aria-label="Nova sessão" title="Nova sessão" style="display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; background: #101012; border: 1px solid #1f1f22; color: #a1a1a6"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M8 3v10M3 8h10"/></svg></button>
+    <sc-if value="{{ areaOpen }}" hint-placeholder-val="{{ false }}">
+      <div style="position: absolute; z-index: 5; left: 14px; right: 12px; top: 56px; padding: 5px; border-radius: 14px; background: #101012; border: 1px solid #2a2a2d; box-shadow: 0 20px 48px rgba(0,0,0,.7)">
+        <sc-for list="{{ areas }}" as="a" hint-placeholder-count="3"><button class="h" onClick="{{ a.pick }}" style="display: flex; width: 100%; box-sizing: border-box; padding: 7px 10px; border-radius: 9px"><span style="flex: 1">{{ a.name }}</span><span style="color: #8a8a90">{{ a.n }}</span></button></sc-for>
+      </div>
+    </sc-if>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 2px; padding: 0 12px 0 14px">
+    <button class="h" onClick="{{ goAgora }}" style="display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 10px; border-radius: 10px; background: {{ bgAgora }}; color: {{ inkAgora }}"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M2 9.500V12a1.500 1.500 0 0 0 1.500 1.500h9A1.500 1.500 0 0 0 14 12V9.500M2 9.500l1.800-6h8.400l1.800 6M2 9.500h3.600l.9 1.500h3l.9-1.500H14"/></svg><span style="flex: 1">Agora</span>
+      <sc-if value="{{ nNeeds }}" hint-placeholder-val="{{ true }}"><span style="min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; border-radius: 7px; background: #2b2010; color: #f5b85a; font-size: 12px; font-weight: 600; text-align: center">{{ nNeeds }}</span></sc-if></button>
+    <button class="h" onClick="{{ goMonitor }}" style="display: flex; align-items: center; gap: 11px; height: 36px; padding: 0 10px; border-radius: 10px; background: {{ bgMonitor }}; color: {{ inkMonitor }}"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M1.500 8.500h3l2-5 3 9 2-4h3"/></svg><span style="flex: 1">Monitor</span></button>
+  </div>
+
+  <h2 style="margin: 0; padding: 24px 24px 8px; font-size: 12px; line-height: 16px; font-weight: 400; color: #8a8a90">Projetos</h2>
+
+  <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px 14px">
+    <sc-for list="{{ projs }}" as="p" hint-placeholder-count="7">
+      <div class="h r" style="display: flex; align-items: center; height: 36px; border-radius: 10px; background: {{ p.bg }}">
+        <button onClick="{{ p.go }}" style="display: flex; align-items: center; gap: 11px; flex: 1; min-width: 0; height: 36px; padding-left: 10px">
+          <span aria-hidden="true" style="flex: none; width: 16px; height: 16px; border-radius: 5px; color: {{ p.color }}; background: radial-gradient(90% 90% at 50% 100%, currentColor 18%, transparent 100%), #1a1a1d; box-shadow: inset 0 0 0 1px rgba(255,255,255,.090)"></span>
+          <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: {{ p.ink }}">{{ p.name }}</span>
+          <sc-if value="{{ p.closed }}" hint-placeholder-val="{{ true }}">
+            <span style="display: flex; gap: 4px" role="img" aria-label="{{ p.sum }}" title="{{ p.sum }}"><sc-for list="{{ p.pips }}" as="g" hint-placeholder-count="2"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle class="{{ g.cls }}" cx="8" cy="8" r="{{ g.r }}" fill="{{ g.fill }}" stroke="{{ g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ g.dash }}"/><path d="{{ g.d }}" stroke="{{ g.dc }}" stroke-width="1.700"/></svg></sc-for></span>
+          </sc-if>
+        </button>
+        <button onClick="{{ p.toggle }}" aria-label="{{ p.toggleLabel }}" aria-expanded="{{ p.open }}" style="display: grid; place-items: center; width: 28px; height: 36px; color: #77777d"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.500" aria-hidden="true"><path d="{{ p.chev }}"/></svg></button>
+      </div>
+      <sc-if value="{{ p.open }}" hint-placeholder-val="{{ false }}">
+        <div style="display: flex; flex-direction: column; gap: 1px; margin: 2px 0 10px 17px; padding-left: 9px; border-left: 1px solid #1f1f22">
+          <sc-for list="{{ p.sess }}" as="s" hint-placeholder-count="3">
+            <button class="h" onClick="{{ s.go }}" draggable="true" onDragStart="{{ s.drag }}" title="{{ s.tip }}" style="display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 10px 0 9px; box-sizing: border-box; border-radius: 9px; background: {{ s.bg }}">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle class="{{ s.g.cls }}" cx="8" cy="8" r="{{ s.g.r }}" fill="{{ s.g.fill }}" stroke="{{ s.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ s.g.dash }}"/><path d="{{ s.g.d }}" stroke="{{ s.g.dc }}" stroke-width="1.700"/></svg>
+              <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: {{ s.ink }}">{{ s.title }}</span>
+              <span style="color: #8a8a90; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums">{{ s.side }}</span>
+            </button>
+          </sc-for>
+        </div>
+      </sc-if>
+    </sc-for>
+    <sc-if value="{{ showIdle }}" hint-placeholder-val="{{ true }}">
+      <button class="h" onClick="{{ toggleIdle }}" aria-expanded="{{ idleOpen }}" style="display: flex; align-items: center; gap: 11px; width: 100%; box-sizing: border-box; height: 36px; margin-top: 8px; padding: 0 8px 0 10px; border-radius: 10px; color: #8a8a90"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><path d="M2 3h12v3H2zM3 6v6.500h10V6M6.500 8.800h3"/></svg><span style="flex: 1">Guardados</span><span style="font-size: 12px; padding-right: 6px">3</span></button>
+      <sc-if value="{{ idleOpen }}" hint-placeholder-val="{{ false }}"><div style="padding: 2px 12px 0 37px; color: #8a8a90; line-height: 30px"><div>openobserve</div><div>multi-canal-atendimento</div><div>disparos-intake</div></div></sc-if>
+    </sc-if>
+  </div>
+
+  <button class="foot h" onClick="{{ goMonitor }}" style="display: flex; align-items: center; gap: 12px; margin: 0 12px 12px 14px; padding: 9px 10px; border-radius: 10px; color: #8a8a90; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums"><span style="flex: 1">DESKTOP</span><span>CPU {{ cpu }}%</span><span>11,2 GB</span></button>
+</nav>
+
+<main class="main" style="flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden">
+  <header style="flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 14px 18px 12px 4px">
+    <button class="h" onClick="{{ back }}" aria-label="Voltar" style="display: grid; place-items: center; width: 28px; height: 36px; border-radius: 9px; color: {{ backInk }}"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.500" aria-hidden="true"><path d="M8.500 3L4.500 7l4 4"/></svg></button>
+    <h1 style="margin: 0 10px 0 0; font-size: 18px; line-height: 24px; font-weight: 500; letter-spacing: -0.015em; white-space: nowrap">{{ title }}</h1>
+    <sc-if value="{{ isProj }}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: #0e0e10; border: 1px solid #1f1f22"><sc-for list="{{ tabs }}" as="t" hint-placeholder-count="3"><button class="ht" onClick="{{ t.pick }}" aria-pressed="{{ t.on }}" style="height: 28px; padding: 0 13px; border-radius: 9px; background: {{ t.bg }}; color: {{ t.ink }}">{{ t.name }}</button></sc-for></div>
+    </sc-if>
+    <span style="flex: 1"></span>
+    <sc-if value="{{ isTerm }}" hint-placeholder-val="{{ true }}">
+      <span style="color: #8a8a90; font-size: 12px">{{ paneCount }}</span>
+      <button class="h" onClick="{{ toggleMax }}" aria-pressed="{{ maxed }}" style="height: 34px; padding: 0 12px; border-radius: 10px; color: #c9c9cd">{{ maxLabel }}</button>
+    </sc-if>
+    <span aria-hidden="true" style="display: flex; gap: 18px; padding: 0 2px 0 14px; color: #77777d"><svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" fill="none"><path d="M1.500 6h9"/></svg><svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" fill="none"><rect x="1.500" y="1.500" width="9" height="9" rx="2"/></svg><svg width="11" height="11" viewBox="0 0 12 12" stroke="currentColor" fill="none"><path d="M2 2l8 8M10 2l-8 8"/></svg></span>
+  </header>
+
+  <sc-if value="{{ isTerm }}" hint-placeholder-val="{{ true }}">
+    <div class="panes" ref="{{ gridRef }}" style="position: relative; flex: 1; min-height: 0; display: grid; gap: 10px; padding: 0 12px 12px 0; grid-template-columns: {{ cols }}; grid-template-rows: {{ rows }}">
+      <sc-for list="{{ panes }}" as="p" hint-placeholder-count="3">
+        <section class="pane r" aria-label="{{ p.title }}" onMouseDown="{{ p.focus }}" onDragOver="{{ p.over }}" onDrop="{{ p.drop }}" style="grid-area: {{ p.area }}; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: {{ p.ground }}; border: 1px solid {{ p.line }}; border-radius: 16px">
+          <div draggable="true" onDragStart="{{ p.drag }}" onDoubleClick="{{ p.max }}" style="flex: none; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 8px 0 18px; cursor: grab">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{ p.stLabel }}" style="flex: none"><circle class="{{ p.g.cls }}" cx="8" cy="8" r="{{ p.g.r }}" fill="{{ p.g.fill }}" stroke="{{ p.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ p.g.dash }}"/><path d="{{ p.g.d }}" stroke="{{ p.g.dc }}" stroke-width="1.700"/></svg>
+            <span style="flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500">{{ p.title }}</span>
+            <span style="flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8a8a90; font-size: 12px">{{ p.meta }}</span>
+            <button class="h x" onClick="{{ p.max }}" aria-label="{{ maxLabel }}" title="{{ maxLabel }}" style="display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; color: #a1a1a6"><svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.500 2H12v3.500M12 2L8.300 5.700M5.500 12H2V8.500M2 12l3.700-3.700"/></svg></button>
+            <button class="h x" onClick="{{ p.close }}" aria-label="Tirar do painel" title="Tirar do painel (a sessão continua)" style="display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; color: #a1a1a6"><svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8"/></svg></button>
+          </div>
+          <div style="flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column-reverse">
+            <div style="margin-bottom: auto; padding: 4px 18px 16px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: {{ fs }}; line-height: 1.700; font-variant-ligatures: none">
+              <sc-for list="{{ p.lines }}" as="l" hint-placeholder-count="10"><div style="min-height: 1.700em; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: {{ l.mt }}; font-weight: {{ l.w }}; padding-left: {{ l.pl }}; text-indent: {{ l.ti }}"><span style="color: {{ l.ac }}">{{ l.a }}</span><span style="color: {{ l.bc }}">{{ l.b }}</span></div></sc-for>
+            </div>
+          </div>
+          <sc-if value="{{ p.ask }}" hint-placeholder-val="{{ false }}"><div style="flex: none; padding: 0 10px 10px"><div style="position: relative; overflow: hidden; border-radius: 13px; background: radial-gradient(120% 130% at 0% 0%, rgba(245,170,60,.170), rgba(245,170,60,0) 58%), #131315; border: 1px solid #30281b">
+  <span class="gr" aria-hidden="true" style="position: absolute; inset: 0; opacity: .100"></span>
+  <div style="position: relative; padding: 13px 14px 14px 16px">
+  <p style="margin: 0; font-weight: 500">{{ p.ask.head }}</p>
+  <sc-if value="{{ p.ask.cmd }}" hint-placeholder-val="{{ true }}"><code style="display: block; margin-top: 10px; padding: 9px 12px; border-radius: 9px; background: #08080a; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 18px; overflow-wrap: anywhere">{{ p.ask.cmd }}</code></sc-if>
+  <p style="margin: 9px 0 0; color: #b9b4ab">{{ p.ask.why }}</p>
+  <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px"><sc-for list="{{ p.ask.opts }}" as="o" hint-placeholder-count="2"><button class="{{ o.cls }}" onClick="{{ o.go }}" style="height: 34px; padding: 0 15px; border-radius: 10px; font-weight: 500; background: {{ o.bg }}; color: {{ o.ink }}">{{ o.name }}</button></sc-for></div>
+  </div></div></div></sc-if>
+          <sc-if value="{{ p.review }}" hint-placeholder-val="{{ false }}">
+            <div style="flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 10px 8px; padding: 9px 9px 9px 14px; border-radius: 12px; background: #151517"><span style="flex: 1; white-space: nowrap; color: #c9c9cd">{{ p.files }} <span style="color: #6fcf97">{{ p.add }}</span> <span style="color: #ff8f87">{{ p.del }}</span></span><button class="hl" onClick="{{ p.approve }}" style="height: 34px; padding: 0 14px; border-radius: 10px; font-weight: 500; background: #f4f4f5; color: #0b0b0c">Aprovar mudanças</button></div>
+          </sc-if>
+          <sc-if value="{{ p.isServ }}" hint-placeholder-val="{{ false }}">
+            <div style="flex: none; display: flex; align-items: center; gap: 4px; margin: 0 10px 10px; padding: 5px 5px 5px 14px; border-radius: 12px; background: #151517; color: #a1a1a6"><span style="flex: 1; font-size: 12px">{{ p.servInfo }}</span><button class="h" onClick="{{ p.restart }}" style="height: 32px; padding: 0 12px; border-radius: 9px">Reiniciar</button><button class="h" onClick="{{ p.stop }}" style="height: 32px; padding: 0 12px; border-radius: 9px; color: #f4f4f5">{{ p.stopLabel }}</button></div>
+          </sc-if>
+          <sc-if value="{{ p.canType }}" hint-placeholder-val="{{ true }}">
+            <label class="fld" style="flex: none; display: flex; align-items: center; gap: 10px; margin: 0 10px 10px; padding: 0 14px; border-radius: 12px; background: #151517; border: 1px solid #1f1f22; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: {{ fs }}"><span aria-hidden="true" style="color: #8a8a90">{{ p.prompt }}</span><input class="q" aria-label="{{ p.ph }}" placeholder="{{ p.ph }}" onKeyDown="{{ p.type }}" spellcheck="false" autocomplete="off" style="flex: 1; min-width: 0; height: 40px; border: 0; padding: 0; background: transparent; outline: 0"></label>
+          </sc-if>
+        </section>
+      </sc-for>
+      <sc-if value="{{ splittable }}" hint-placeholder-val="{{ true }}"><div class="split" role="separator" aria-orientation="vertical" aria-label="Largura das colunas" tabindex="0" onPointerDown="{{ splitDown }}" onKeyDown="{{ splitKey }}" style="position: absolute; top: 0; bottom: 12px; left: {{ splitX }}; width: 10px; margin-left: -5px; cursor: col-resize; touch-action: none"></div></sc-if>
+      <sc-if value="{{ noPanes }}" hint-placeholder-val="{{ false }}"><div style="display: grid; place-content: center; justify-items: center; gap: 16px; color: #a1a1a6"><p style="margin: 0">Nenhuma sessão no painel. Clique em uma na lateral ou abra outra.</p><button class="hl" onClick="{{ newHere }}" style="height: 36px; padding: 0 16px; border-radius: 10px; background: #f4f4f5; color: #0b0b0c; font-weight: 500">Nova sessão</button></div></sc-if>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ isAgora }}" hint-placeholder-val="{{ false }}">
+    <div class="page" style="flex: 1; min-height: 0; overflow-y: auto; padding: 14px 36px 56px 24px">
+      <div style="max-width: 1100px; margin: 0 auto">
+        <p style="margin: 0 0 22px; font-size: 30px; line-height: 38px; font-weight: 400; letter-spacing: -0.025em">{{ hello }}</p>
+        <div style="display: grid; grid-auto-flow: column; grid-auto-columns: minmax(126px, 1fr); gap: 10px; overflow-x: auto">
+          <sc-for list="{{ lights }}" as="p" hint-placeholder-count="7">
+            <button class="lz" onClick="{{ p.go }}" aria-label="{{ p.aria }}" style="position: relative; overflow: hidden; height: 196px; border-radius: 16px; background: #0b0b0d; box-shadow: inset 0 0 0 1px #1f1f22; color: {{ p.color }}">
+              <span aria-hidden="true" style="position: absolute; left: -20%; right: -20%; bottom: -35%; height: {{ p.gh }}; background: radial-gradient(50% 50% at 50% 50%, currentColor, transparent); opacity: {{ p.go2 }}"></span>
+<span class="ribs" aria-hidden="true" style="position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 1px"><sc-for list="{{ p.ribs }}" as="b" hint-placeholder-count="26"><span style="flex: 1; height: {{ b.h }}; opacity: {{ b.o }}; background: linear-gradient(90deg, rgba(5,5,6,.600), rgba(5,5,6,0) 38%, rgba(5,5,6,0) 58%, rgba(5,5,6,.700)), linear-gradient(0deg, rgba(255,255,255,.620), rgba(255,255,255,0) 46%), currentColor; -webkit-mask-image: linear-gradient(0deg, #000 12%, rgba(0,0,0,.500) 55%, transparent); mask-image: linear-gradient(0deg, #000 12%, rgba(0,0,0,.500) 55%, transparent)"></span></sc-for></span>
+<span class="gr" aria-hidden="true" style="position: absolute; inset: 0; opacity: .300; mix-blend-mode: overlay"></span>
+              <span style="position: absolute; left: 14px; right: 12px; top: 12px; display: block; color: #f4f4f5; font-weight: 500; line-height: 18px; overflow-wrap: anywhere">{{ p.name }}<span style="display: block; color: #a1a1a6; font-weight: 400; font-size: 12px">{{ p.note }}</span></span>
+              <sc-if value="{{ p.need }}" hint-placeholder-val="{{ false }}"><span style="position: absolute; right: 12px; bottom: 12px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: rgba(5,5,6,.720)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle class="{{ p.need.cls }}" cx="8" cy="8" r="{{ p.need.r }}" fill="{{ p.need.fill }}" stroke="{{ p.need.stroke }}" stroke-width="1.700" stroke-dasharray="{{ p.need.dash }}"/><path d="{{ p.need.d }}" stroke="{{ p.need.dc }}" stroke-width="1.700"/></svg></span></sc-if>
+            </button>
+          </sc-for>
+        </div>
+        <p style="margin: 10px 2px 0; color: #8a8a90; font-size: 12px">A luz mostra a atividade de cada projeto na última hora.</p>
+        <div style="display: flex; justify-content: flex-end; margin: 14px 0 -18px"><div style="display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: #0e0e10; border: 1px solid #1f1f22"><sc-for list="{{ groupTabs }}" as="t" hint-placeholder-count="2"><button class="ht" onClick="{{ t.pick }}" aria-pressed="{{ t.on }}" style="height: 28px; padding: 0 13px; border-radius: 9px; background: {{ t.bg }}; color: {{ t.ink }}">{{ t.name }}</button></sc-for></div></div>
+        <sc-for list="{{ groups }}" as="g" hint-placeholder-count="3">
+          <section style="margin-bottom: 30px">
+            <h2 style="margin: 0; padding: 0 2px 10px; font-size: 14px; font-weight: 500">{{ g.name }} <span style="font-weight: 400; color: #8a8a90">{{ g.n }}</span></h2>
+            <div class="lst" style="border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; padding: 0 8px 0 18px">
+            <sc-for list="{{ g.items }}" as="s" hint-placeholder-count="2">
+              <article style="border-bottom: 1px solid #1f1f22; padding: 10px 0">
+                <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 32px">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{ s.stLabel }}" style="flex: none"><circle class="{{ s.g.cls }}" cx="8" cy="8" r="{{ s.g.r }}" fill="{{ s.g.fill }}" stroke="{{ s.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ s.g.dash }}"/><path d="{{ s.g.d }}" stroke="{{ s.g.dc }}" stroke-width="1.700"/></svg>
+                  <button class="ht" onClick="{{ s.go }}" style="font-weight: 500">{{ s.title }}</button>
+                  <span style="display: flex; align-items: center; gap: 7px; color: #a1a1a6"><span aria-hidden="true" style="flex: none; width: 13px; height: 13px; border-radius: 5px; color: {{ s.color }}; background: radial-gradient(90% 90% at 50% 100%, currentColor 18%, transparent 100%), #1a1a1d; box-shadow: inset 0 0 0 1px rgba(255,255,255,.090)"></span>{{ s.proj }}</span>
+                  <span style="flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8a8a90; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px">{{ s.doing }}</span>
+                  <span style="color: #8a8a90; white-space: nowrap; font-variant-numeric: tabular-nums">{{ s.ago }}</span>
+                  <button class="h" onClick="{{ s.go }}" style="height: 32px; padding: 0 12px; border-radius: 9px; color: #c9c9cd">{{ s.cta }}</button>
+                </div>
+                <sc-if value="{{ s.ask }}" hint-placeholder-val="{{ false }}"><div style="padding: 8px 10px 6px 27px"><div style="position: relative; overflow: hidden; border-radius: 13px; background: radial-gradient(120% 130% at 0% 0%, rgba(245,170,60,.170), rgba(245,170,60,0) 58%), #131315; border: 1px solid #30281b">
+  <span class="gr" aria-hidden="true" style="position: absolute; inset: 0; opacity: .100"></span>
+  <div style="position: relative; padding: 13px 14px 14px 16px">
+  <p style="margin: 0; font-weight: 500">{{ s.ask.head }}</p>
+  <sc-if value="{{ s.ask.cmd }}" hint-placeholder-val="{{ true }}"><code style="display: block; margin-top: 10px; padding: 9px 12px; border-radius: 9px; background: #08080a; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 18px; overflow-wrap: anywhere">{{ s.ask.cmd }}</code></sc-if>
+  <p style="margin: 9px 0 0; color: #b9b4ab">{{ s.ask.why }}</p>
+  <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px"><sc-for list="{{ s.ask.opts }}" as="o" hint-placeholder-count="2"><button class="{{ o.cls }}" onClick="{{ o.go }}" style="height: 34px; padding: 0 15px; border-radius: 10px; font-weight: 500; background: {{ o.bg }}; color: {{ o.ink }}">{{ o.name }}</button></sc-for></div>
+  </div></div></div></sc-if>
+              </article>
+            </sc-for>
+            </div>
+          </section>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ isPainel }}" hint-placeholder-val="{{ false }}">
+    <div class="page two" style="flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1.150fr) minmax(0, 1fr); gap: 10px; padding: 0 12px 12px 0">
+      <div style="min-width: 0; display: flex; flex-direction: column; gap: 10px">
+        <section class="lst" style="border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; padding: 14px 10px 6px 18px">
+          <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 500">Serviços</h2>
+          <sc-if value="{{ noServ }}" hint-placeholder-val="{{ false }}"><p style="margin: 8px 8px 12px 0; color: #a1a1a6">Nenhum serviço neste projeto. Abra uma sessão do tipo Serviço para acompanhar porta, CPU e logs aqui.</p></sc-if>
+          <sc-for list="{{ servs }}" as="s" hint-placeholder-count="2">
+            <article style="display: flex; align-items: center; gap: 12px; min-height: 58px; border-bottom: 1px solid #1f1f22">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{ s.stLabel }}" style="flex: none"><circle class="{{ s.g.cls }}" cx="8" cy="8" r="{{ s.g.r }}" fill="{{ s.g.fill }}" stroke="{{ s.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ s.g.dash }}"/><path d="{{ s.g.d }}" stroke="{{ s.g.dc }}" stroke-width="1.700"/></svg>
+              <button class="ht" onClick="{{ s.pickLog }}" style="flex: 1; min-width: 0"><span style="display: block; font-weight: 500">{{ s.title }}</span><span style="display: block; color: #8a8a90; font-size: 12px; line-height: 16px">{{ s.cmdline }}</span></button>
+              <span aria-hidden="true" style="flex: none; display: flex; align-items: flex-end; gap: 2px; width: 82px; height: 22px"><sc-for list="{{ s.ribs }}" as="b" hint-placeholder-count="21"><span style="width: 2px; height: {{ b.h }}; border-radius: 1px; background: #a1a1a6; opacity: {{ b.o }}"></span></sc-for></span>
+              <span style="width: 42px; text-align: right; font-variant-numeric: tabular-nums">{{ s.cpu }}</span>
+              <span style="width: 62px; text-align: right; color: #a1a1a6; font-variant-numeric: tabular-nums">{{ s.mem }}</span>
+              <button class="h" onClick="{{ s.restart }}" aria-label="Reiniciar" title="Reiniciar" style="display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: #a1a1a6"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.500 7a4.500 4.500 0 11-1.400-3.300M11.500 1.800v2.400H9.100"/></svg></button>
+              <button class="h" onClick="{{ s.stop }}" style="width: 58px; height: 32px; border-radius: 9px; text-align: center; color: #c9c9cd">{{ s.stopLabel }}</button>
+            </article>
+          </sc-for>
+        </section>
+        <section class="lst" style="border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; padding: 14px 18px 6px">
+          <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 500">Worktrees</h2>
+          <sc-for list="{{ trees }}" as="t" hint-placeholder-count="2">
+            <article style="display: flex; align-items: center; gap: 12px; min-height: 58px; border-bottom: 1px solid #1f1f22">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#8a8a90" stroke-width="1.300" aria-hidden="true"><circle cx="4.500" cy="3.500" r="1.700"/><circle cx="4.500" cy="12.500" r="1.700"/><circle cx="11.500" cy="5.500" r="1.700"/><path d="M4.500 5.200v5.600M11.500 7.200c0 2.300-3.500 2-6.400 3.700"/></svg>
+              <div style="flex: 1; min-width: 0"><div style="font-weight: 500; overflow-wrap: anywhere">{{ t.branch }}</div><div style="color: #8a8a90; font-size: 12px; line-height: 16px; overflow-wrap: anywhere">{{ t.path }}</div></div>
+              <span style="color: #a1a1a6; white-space: nowrap; font-variant-numeric: tabular-nums">{{ t.state }}</span>
+            </article>
+          </sc-for>
+        </section>
+        <section class="lst" style="border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; padding: 14px 18px 6px">
+          <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 500">Contexto dos agents</h2>
+          <sc-for list="{{ agentsHere }}" as="a" hint-placeholder-count="2">
+            <article style="display: flex; align-items: center; gap: 14px; min-height: 46px; border-bottom: 1px solid #1f1f22"><button class="ht" onClick="{{ a.go }}" style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ a.title }}</button><span aria-hidden="true" style="flex: none; width: 130px; height: 4px; border-radius: 4px; background: #232326; overflow: hidden"><span style="display: block; height: 4px; width: {{ a.ctxW }}; border-radius: 4px; background: {{ a.ctxC }}"></span></span><span style="width: 38px; text-align: right; font-variant-numeric: tabular-nums">{{ a.ctxW }}</span></article>
+          </sc-for>
+        </section>
+      </div>
+      <section style="min-width: 0; min-height: 420px; display: flex; flex-direction: column; border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; overflow: hidden">
+        <div style="display: flex; align-items: center; gap: 2px; padding: 9px 9px 6px 18px"><h2 style="margin: 0; flex: 1; font-size: 14px; font-weight: 500">{{ logTitle }}</h2><sc-for list="{{ logTabs }}" as="t" hint-placeholder-count="2"><button class="ht" onClick="{{ t.pick }}" aria-pressed="{{ t.on }}" style="height: 30px; padding: 0 12px; border-radius: 9px; background: {{ t.bg }}; color: {{ t.ink }}">{{ t.name }}</button></sc-for></div>
+        <div style="flex: 1; min-height: 0; overflow-y: auto; padding: 6px 18px 16px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; line-height: 22px"><sc-for list="{{ logs }}" as="l" hint-placeholder-count="10"><div style="white-space: pre-wrap; overflow-wrap: anywhere"><span style="color: {{ l.ac }}">{{ l.a }}</span><span style="color: {{ l.bc }}">{{ l.b }}</span></div></sc-for></div>
+      </section>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ isTarefas }}" hint-placeholder-val="{{ false }}">
+    <div class="page" style="flex: 1; min-height: 0; overflow: auto; padding: 0 12px 12px 0">
+      <div class="cols" style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; min-height: 100%">
+        <sc-for list="{{ columns }}" as="c" hint-placeholder-count="4">
+          <section onDragOver="{{ c.over }}" onDrop="{{ c.drop }}" style="min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 10px 10px; border-radius: 16px; background: #0a0a0c; border: 1px solid #161618">
+            <h2 style="margin: 0; padding: 0 6px 6px; font-size: 13px; font-weight: 500">{{ c.name }} <span style="font-weight: 400; color: #8a8a90">{{ c.n }}</span></h2>
+            <sc-for list="{{ c.items }}" as="t" hint-placeholder-count="2">
+              <article class="tk" draggable="true" onDragStart="{{ t.drag }}" style="padding: 13px 14px; border-radius: 12px; background: #131315; border: 1px solid #1f1f22; cursor: grab">
+                <p style="margin: 0; color: {{ t.ink }}">{{ t.t }}</p>
+                <sc-if value="{{ t.s }}" hint-placeholder-val="{{ false }}"><button class="ht" onClick="{{ t.s.go }}" style="display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 12px; color: #a1a1a6; font-size: 12px"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle class="{{ t.s.g.cls }}" cx="8" cy="8" r="{{ t.s.g.r }}" fill="{{ t.s.g.fill }}" stroke="{{ t.s.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ t.s.g.dash }}"/><path d="{{ t.s.g.d }}" stroke="{{ t.s.g.dc }}" stroke-width="1.700"/></svg><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ t.s.stLabel }}</span></button></sc-if>
+                <sc-if value="{{ t.act }}" hint-placeholder-val="{{ false }}"><button class="h" onClick="{{ t.act.go }}" style="height: 32px; margin: 10px 0 0; padding: 0 12px; border-radius: 9px; background: #1c1c1f; color: #dcdcdf">{{ t.act.name }}</button></sc-if>
+              </article>
+            </sc-for>
+            <sc-if value="{{ c.add }}" hint-placeholder-val="{{ false }}"><input class="fld" aria-label="Nova tarefa" placeholder="Nova tarefa" onKeyDown="{{ addTask }}" style="height: 42px; padding: 0 14px; border: 1px dashed #55555b; border-radius: 12px; background: transparent; box-sizing: border-box; width: 100%"></sc-if>
+          </section>
+        </sc-for>
+      </div>
+    </div>
+  </sc-if>
+
+  <sc-if value="{{ isMonitor }}" hint-placeholder-val="{{ false }}">
+    <div class="page" style="flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px 0">
+        <div class="two" style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px">
+          <sc-for list="{{ hosts }}" as="h" hint-placeholder-count="2">
+            <section style="position: relative; overflow: hidden; height: 190px; border-radius: 16px; background: #0b0b0d; box-shadow: inset 0 0 0 1px #1f1f22; color: {{ h.color }}">
+              <span aria-hidden="true" style="position: absolute; left: -20%; right: -20%; bottom: -35%; height: {{ h.gh }}; background: radial-gradient(50% 50% at 50% 50%, currentColor, transparent); opacity: {{ h.go2 }}"></span>
+<span class="ribs" aria-hidden="true" style="position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 1px"><sc-for list="{{ h.ribs }}" as="b" hint-placeholder-count="26"><span style="flex: 1; height: {{ b.h }}; opacity: {{ b.o }}; background: linear-gradient(90deg, rgba(5,5,6,.600), rgba(5,5,6,0) 38%, rgba(5,5,6,0) 58%, rgba(5,5,6,.700)), linear-gradient(0deg, rgba(255,255,255,.620), rgba(255,255,255,0) 46%), currentColor; -webkit-mask-image: linear-gradient(0deg, #000 12%, rgba(0,0,0,.500) 55%, transparent); mask-image: linear-gradient(0deg, #000 12%, rgba(0,0,0,.500) 55%, transparent)"></span></sc-for></span>
+<span class="gr" aria-hidden="true" style="position: absolute; inset: 0; opacity: .300; mix-blend-mode: overlay"></span>
+              <div style="position: absolute; left: 18px; right: 18px; top: 14px; color: #f4f4f5"><div style="font-weight: 500">{{ h.name }} <span style="font-weight: 400; color: #a1a1a6">{{ h.note }}</span></div>
+              <div style="display: flex; gap: 36px; margin-top: 12px; font-variant-numeric: tabular-nums"><sc-for list="{{ h.bars }}" as="b" hint-placeholder-count="2"><div><div style="color: #a1a1a6; font-size: 12px; line-height: 16px">{{ b.k }}</div><div style="font-size: 22px; line-height: 30px; letter-spacing: -0.020em">{{ b.v }}</div></div></sc-for></div></div>
+            </section>
+          </sc-for>
+        </div>
+        <section style="border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; padding: 14px 10px 6px 18px; margin-bottom: 10px; overflow-x: auto">
+        <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 500">Serviços</h2>
+        <table class="tb" style="width: 100%; min-width: 720px; text-align: left">
+          <thead><tr><th scope="col" style="width: 24%; padding: 8px 0; border-bottom: 1px solid #1b1b1e; font-weight: 400; font-size: 12px; color: #8a8a90">Nome</th><th scope="col" style="width: 23%; padding: 8px 0; border-bottom: 1px solid #1b1b1e; font-weight: 400; font-size: 12px; color: #8a8a90">Projeto</th><th scope="col" style="width: 11%; padding: 8px 0; border-bottom: 1px solid #1b1b1e; font-weight: 400; font-size: 12px; color: #8a8a90">Porta</th><th scope="col" style="width: 20%; padding: 8px 0; border-bottom: 1px solid #1b1b1e; font-weight: 400; font-size: 12px; color: #8a8a90">CPU</th><th scope="col" style="width: 13%; padding: 8px 0; border-bottom: 1px solid #1b1b1e; font-weight: 400; font-size: 12px; color: #8a8a90">Memória</th><th scope="col" style="width: 9%; padding: 8px 0; border-bottom: 1px solid #1b1b1e; font-weight: 400; font-size: 12px; color: #8a8a90"><br></th></tr></thead>
+          <tbody><sc-for list="{{ allServs }}" as="s" hint-placeholder-count="5"><tr>
+            <th scope="row" style="padding: 9px 0; border-bottom: 1px solid #1b1b1e; font-weight: 500"><span style="display: flex; align-items: center; gap: 11px"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{ s.stLabel }}" style="flex: none"><circle class="{{ s.g.cls }}" cx="8" cy="8" r="{{ s.g.r }}" fill="{{ s.g.fill }}" stroke="{{ s.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ s.g.dash }}"/><path d="{{ s.g.d }}" stroke="{{ s.g.dc }}" stroke-width="1.700"/></svg><button class="ht" onClick="{{ s.go }}">{{ s.title }}</button></span></th>
+            <td style="padding: 9px 0; border-bottom: 1px solid #1b1b1e; color: #a1a1a6"><span style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="flex: none; width: 13px; height: 13px; border-radius: 5px; color: {{ s.color }}; background: radial-gradient(90% 90% at 50% 100%, currentColor 18%, transparent 100%), #1a1a1d; box-shadow: inset 0 0 0 1px rgba(255,255,255,.090)"></span>{{ s.proj }}</span></td>
+            <td style="padding: 9px 0; border-bottom: 1px solid #1b1b1e; color: #a1a1a6; font-variant-numeric: tabular-nums">{{ s.port }}</td>
+            <td style="padding: 9px 0; border-bottom: 1px solid #1b1b1e"><span style="display: flex; align-items: center; gap: 12px"><span aria-hidden="true" style="flex: none; display: flex; align-items: flex-end; gap: 2px; width: 82px; height: 22px"><sc-for list="{{ s.ribs }}" as="b" hint-placeholder-count="21"><span style="width: 2px; height: {{ b.h }}; border-radius: 1px; background: #a1a1a6; opacity: {{ b.o }}"></span></sc-for></span><span style="font-variant-numeric: tabular-nums">{{ s.cpu }}</span></span></td>
+            <td style="padding: 9px 0; border-bottom: 1px solid #1b1b1e; color: #a1a1a6; font-variant-numeric: tabular-nums">{{ s.mem }}</td>
+            <td style="padding: 9px 0; border-bottom: 1px solid #1b1b1e; text-align: right"><button class="h" onClick="{{ s.stop }}" style="height: 32px; padding: 0 12px; border-radius: 9px; color: #c9c9cd">{{ s.stopLabel }}</button></td>
+          </tr></sc-for></tbody>
+        </table></section>
+        <section class="lst" style="border-radius: 16px; background: #0f0f11; border: 1px solid #1f1f22; padding: 14px 18px 6px">
+        <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 500">Contexto dos agents</h2>
+        <sc-for list="{{ allAgents }}" as="a" hint-placeholder-count="6">
+          <article style="display: flex; align-items: center; gap: 12px; min-height: 44px; border-bottom: 1px solid #1f1f22">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="{{ a.stLabel }}" style="flex: none"><circle class="{{ a.g.cls }}" cx="8" cy="8" r="{{ a.g.r }}" fill="{{ a.g.fill }}" stroke="{{ a.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ a.g.dash }}"/><path d="{{ a.g.d }}" stroke="{{ a.g.dc }}" stroke-width="1.700"/></svg>
+            <button class="ht" onClick="{{ a.go }}" style="flex: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500">{{ a.title }}</button><span style="flex: 1; min-width: 0; color: #a1a1a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ a.proj }}</span><span style="width: 90px; color: #a1a1a6">{{ a.tool }}</span><span aria-hidden="true" style="flex: none; width: 130px; height: 4px; border-radius: 4px; background: #232326; overflow: hidden"><span style="display: block; height: 4px; width: {{ a.ctxW }}; border-radius: 4px; background: {{ a.ctxC }}"></span></span><span style="width: 38px; text-align: right; font-variant-numeric: tabular-nums">{{ a.ctxW }}</span>
+          </article>
+        </sc-for>
+        </section>
+    </div>
+  </sc-if>
+</main>
+
+<sc-if value="{{ pal }}" hint-placeholder-val="{{ false }}">
+  <div onMouseDown="{{ closeOver }}" style="position: absolute; inset: 0; z-index: 20; display: flex; justify-content: center; align-items: flex-start; padding: 120px 16px 16px; background: rgba(3,3,4,.720)">
+    <div role="dialog" aria-label="Buscar" onMouseDown="{{ hold }}" style="width: 620px; max-width: 100%; max-height: 540px; display: flex; flex-direction: column; border-radius: 20px; background: #101012; border: 1px solid #2a2a2d; box-shadow: 0 32px 90px rgba(0,0,0,.800); overflow: hidden">
+      <label style="flex: none; display: flex; align-items: center; gap: 13px; padding: 0 22px; color: #8a8a90; border-bottom: 1px solid #1f1f22"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle cx="7" cy="7" r="4.500"/><path d="M10.500 10.500L14 14"/></svg><input class="q" ref="{{ palRef }}" value="{{ q }}" onChange="{{ palType }}" onKeyDown="{{ palKeys }}" aria-label="Buscar sessão, projeto ou ação" placeholder="Sessão, projeto, branch ou porta" autocomplete="off" style="flex: 1; min-width: 0; height: 60px; padding: 0; border: 0; background: transparent; color: #f4f4f5; font-size: 16px; outline: 0"></label>
+      <div style="overflow-y: auto; padding: 8px">
+        <sc-for list="{{ results }}" as="r" hint-placeholder-count="8"><button onClick="{{ r.go }}" onMouseEnter="{{ r.hover }}" style="display: flex; align-items: center; gap: 13px; width: 100%; box-sizing: border-box; height: 42px; padding: 0 14px; border-radius: 12px; background: {{ r.bg }}">
+          <sc-if value="{{ r.pj }}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="flex: none; width: 15px; height: 15px; border-radius: 5px; color: {{ r.pj }}; background: radial-gradient(90% 90% at 50% 100%, currentColor 18%, transparent 100%), #1a1a1d; box-shadow: inset 0 0 0 1px rgba(255,255,255,.090)"></span></sc-if><sc-if value="{{ r.g }}" hint-placeholder-val="{{ true }}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none"><circle class="{{ r.g.cls }}" cx="8" cy="8" r="{{ r.g.r }}" fill="{{ r.g.fill }}" stroke="{{ r.g.stroke }}" stroke-width="1.700" stroke-dasharray="{{ r.g.dash }}"/><path d="{{ r.g.d }}" stroke="{{ r.g.dc }}" stroke-width="1.700"/></svg></sc-if>
+          <span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ r.name }}</span><span style="color: #8a8a90; white-space: nowrap">{{ r.note }}</span></button></sc-for>
+        <sc-if value="{{ noRes }}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 14px; color: #a1a1a6">Nada com esse nome. Tente o projeto ou a branch.</p></sc-if>
+      </div>
+      <div style="flex: none; display: flex; gap: 20px; padding: 11px 22px; border-top: 1px solid #1f1f22; color: #8a8a90; font-size: 12px; line-height: 16px"><span>Setas para escolher</span><span>Enter para abrir</span><span style="flex: 1; text-align: right">Esc para fechar</span></div>
+    </div>
+  </div>
+</sc-if>
+
+<sc-if value="{{ modal }}" hint-placeholder-val="{{ false }}">
+  <div onMouseDown="{{ closeOver }}" style="position: absolute; inset: 0; z-index: 20; display: flex; justify-content: center; align-items: center; padding: 16px; background: rgba(3,3,4,.720)">
+    <div class="two" role="dialog" aria-label="Nova sessão" onMouseDown="{{ hold }}" style="width: 860px; max-width: 100%; max-height: 100%; overflow-y: auto; box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 0.800fr) minmax(0, 1fr); padding: 8px; border-radius: 24px; background: #0c0c0e; border: 1px solid #2a2a2d; box-shadow: 0 32px 90px rgba(0,0,0,.800)">
+      <div style="position: relative; overflow: hidden; min-height: 200px; border-radius: 17px; background: #08080a; color: {{ nl.color }}">
+        <span aria-hidden="true" style="position: absolute; left: -20%; right: -20%; bottom: -35%; height: {{ nl.gh }}; background: radial-gradient(50% 50% at 50% 50%, currentColor, transparent); opacity: {{ nl.go2 }}"></span>
+<span class="ribs" aria-hidden="true" style="position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 1px"><sc-for list="{{ nl.ribs }}" as="b" hint-placeholder-count="26"><span style="flex: 1; height: {{ b.h }}; opacity: {{ b.o }}; background: linear-gradient(90deg, rgba(5,5,6,.600), rgba(5,5,6,0) 38%, rgba(5,5,6,0) 58%, rgba(5,5,6,.700)), linear-gradient(0deg, rgba(255,255,255,.620), rgba(255,255,255,0) 46%), currentColor; -webkit-mask-image: linear-gradient(0deg, #000 12%, rgba(0,0,0,.500) 55%, transparent); mask-image: linear-gradient(0deg, #000 12%, rgba(0,0,0,.500) 55%, transparent)"></span></sc-for></span>
+<span class="gr" aria-hidden="true" style="position: absolute; inset: 0; opacity: .300; mix-blend-mode: overlay"></span>
+        <div style="position: absolute; left: 22px; right: 22px; top: 20px; color: #f4f4f5"><p style="margin: 0; font-size: 22px; line-height: 28px; letter-spacing: -0.020em; overflow-wrap: anywhere">{{ nproj }}</p><p style="margin: 6px 0 0; color: #a1a1a6; font-size: 12px; line-height: 18px">{{ nl.note }}</p></div>
+      </div>
+      <div style="padding: 22px 22px 14px 30px">
+        <h2 style="margin: 0 0 18px; font-size: 22px; line-height: 28px; font-weight: 400; letter-spacing: -0.020em">Nova sessão</h2>
+        <div style="display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 12px; background: #131315; border: 1px solid #1f1f22"><sc-for list="{{ kinds }}" as="k" hint-placeholder-count="4"><button class="ht" onClick="{{ k.pick }}" aria-pressed="{{ k.on }}" style="flex: 1 0 auto; height: 32px; padding: 0 10px; border-radius: 9px; text-align: center; background: {{ k.bg }}; color: {{ k.ink }}">{{ k.name }}</button></sc-for></div>
+        <label style="display: block; margin-top: 20px; color: #a1a1a6">{{ whatLabel }}<input class="fld" ref="{{ whatRef }}" value="{{ what }}" onChange="{{ setWhat }}" onKeyDown="{{ whatKey }}" placeholder="{{ whatPh }}" style="display: block; width: 100%; box-sizing: border-box; height: 44px; margin-top: 7px; padding: 0 14px; border-radius: 12px; border: 1px solid #6c6c73; background: #131315; color: #f4f4f5"></label>
+        <label style="display: block; margin-top: 16px; color: #a1a1a6">Projeto<select class="fld" value="{{ nproj }}" onChange="{{ setNproj }}" style="display: block; width: 100%; height: 44px; margin-top: 7px; padding: 0 12px; border-radius: 12px; border: 1px solid #6c6c73; background: #131315; color: #f4f4f5"><sc-for list="{{ projOpts }}" as="o" hint-placeholder-count="7"><option value="{{ o.id }}">{{ o.id }}</option></sc-for></select></label>
+        <div style="min-height: 62px; margin-top: 18px"><sc-if value="{{ isAgentKind }}" hint-placeholder-val="{{ true }}"><label style="display: flex; gap: 11px"><input type="checkbox" checked="{{ wt }}" onChange="{{ setWt }}" style="width: 16px; height: 16px; margin: 2px 0 0; accent-color: #f4f4f5"><span>Criar worktree separado<span style="display: block; color: #a1a1a6; font-size: 12px; overflow-wrap: anywhere">{{ wtNote }}</span></span></label></sc-if></div>
+        <div style="display: flex; gap: 8px; margin-top: 18px"><button class="hl" onClick="{{ create }}" style="flex: 1; height: 44px; border-radius: 12px; background: #f4f4f5; color: #0b0b0c; font-weight: 500; text-align: center">Abrir sessão</button><button class="h" onClick="{{ closeOver }}" style="height: 44px; padding: 0 18px; border-radius: 12px; color: #c9c9cd">Cancelar</button></div>
+      </div>
+    </div>
+  </div>
+</sc-if>
+
+<div aria-live="polite" style="position: absolute; z-index: 30; left: 0; right: 0; bottom: 26px; display: flex; justify-content: center; pointer-events: none"><sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}"><div style="padding: 11px 18px; border-radius: 12px; background: #1c1c1f; border: 1px solid #333338; color: #f4f4f5; box-shadow: 0 16px 40px rgba(0,0,0,.700)">{{ toast }}</div></sc-if></div>
+</div>
+
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"start":{"editor":"enum","options":["terminais","agora","painel","tarefas","monitor","busca","nova"],"default":"terminais","section":"Tela"},"fonte":{"editor":"range","min":11,"max":16,"step":0.5,"unit":"px","default":12.5,"section":"Terminal"},"$preview":{"width":1440,"height":900}}'>
+const D='#8a8a90',T='#d6d6da',W='#f4f4f5',G='#6fcf97',Y='#f5b85a',R='#ff8f87',B='#77777d',Q='#77777d',M='#c9b0ff',C='#8fc7d4',Z='#8ab4ff';
+const nz=(s,k)=>{const v=Math.sin(s*12.9898+k*78.233)*43758.5453;return v-Math.floor(v);};
+const sm=(s,x)=>{const i=Math.floor(x),f=x-i,u=f*f*(3-2*f);return nz(s,i)*(1-u)+nz(s,i+1)*u;};
+const L=(ac,a,bc,b)=>({ac,a,bc:bc||T,b:b||''});
+const CMD=(a)=>({...L(B,'$ ',W,a),cmd:1});
+const DONE=(x)=>L(D,x);
+const GL={
+ precisa:{r:6.5,fill:Y,stroke:Y,dash:'none',cls:'',d:'M8 4.600v4M8 11.300v.1',dc:'#0b0b0c'},
+ trab:{r:5.5,fill:'none',stroke:Z,dash:'23 12',cls:'spin',d:'M8 8h0',dc:'none'},
+ pronto:{r:6,fill:'none',stroke:G,dash:'none',cls:'',d:'M5.300 8.200l1.900 1.900 3.500-4',dc:G},
+ falhou:{r:6.5,fill:'#ff7a70',stroke:'#ff7a70',dash:'none',cls:'',d:'M5.800 5.800l4.400 4.400M10.200 5.800l-4.400 4.400',dc:'#0b0b0c'},
+ ocioso:{r:0,fill:'none',stroke:'none',dash:'none',cls:'',d:'M3.500 4.500L7 8l-3.500 3.500M8.500 12h4',dc:'#8a8a90'},
+ ativo:{r:3.2,fill:G,stroke:'none',dash:'none',cls:'',d:'M8 8h0',dc:'none'},
+ parado:{r:3.2,fill:'none',stroke:'#77777d',dash:'none',cls:'',d:'M8 8h0',dc:'none'}};
+const SL={precisa:'Precisa de você',trab:'Trabalhando',pronto:'Pronto para revisar',falhou:'Falhou',ocioso:'Livre',ativo:'Rodando',parado:'Parado'};
+const P=[
+ {id:'disparos-engine',area:'Essentia',color:'#4f9dff',path:'~/Projects/essentia/disparos-engine'},
+ {id:'webhook-gateway',area:'Essentia',color:'#9a78ff',path:'~/Projects/webhook-gateway'},
+ {id:'disparos-cadenciados',area:'Essentia',color:'#35cfae',path:'~/Projects/disparos-cadenciados'},
+ {id:'essentia-agents',area:'Essentia',color:'#ff78b4',path:'~/Projects/essentia/essentia-agents'},
+ {id:'database',area:'Essentia',color:'#cbd65c',path:'~/Projects/essentia/database'},
+ {id:'lokke',area:'Pessoal',color:'#dfe3ea',path:'~/Projects/lokke'},
+ {id:'veu',area:'Pessoal',color:'#7f96bd',path:'~/Projects/veu'}];
+const seedSessions=()=>[
+ {id:'a1',proj:'disparos-engine',kind:'agent',tool:'Claude Code',title:'Deploy do autenticador',branch:'feat/autenticador',st:'precisa',t:372,ctx:61,diff:[7,142,38],
+  ask:{head:'Quer rodar em produção',cmd:'docker compose -f compose.prod.yml up -d --no-deps auth',why:'Sobe a nova imagem do auth. Os outros serviços não reiniciam, mas logins em andamento caem por alguns segundos.',opts:['Permitir','Negar']},
+  lines:[L(B,'› ',T,'Faça o deploy do autenticador e confira o health check depois'),DONE(''),L(Q,'● ',T,'Vou conferir a imagem, rodar os testes do módulo e só então subir o serviço.'),DONE(''),L(Q,'● ',T,'Read(compose.prod.yml)'),DONE('  └ 84 linhas'),L(Q,'● ',T,'Bash(npm run test -- auth)'),L(D,'  └ ',G,'✓ 38 testes passaram em 6,2s'),L(Q,'● ',T,'Edit(src/auth/session.ts)'),L(D,'  └ ',T,'+12 linhas, −4 linhas'),L(R,'     41 −  const ttl = 3600'),L(G,'     41 +  const ttl = config.auth.sessionTtl'),L(G,'     42 +  if (!ttl) throw new MissingConfig("sessionTtl")'),L(Q,'● ',T,'Bash(docker build -t essentia/auth:1.8.0 .)'),DONE('  └ imagem pronta, 184 MB'),DONE(''),L(Q,'● ',T,'Testes e imagem ok. Falta subir em produção.')],
+  next:[L(Q,'● ',T,'Bash(docker compose -f compose.prod.yml up -d --no-deps auth)'),DONE('  └ Container essentia-auth-1  Started'),L(Q,'● ',T,'Bash(curl -s localhost:3400/health)'),L(D,'  └ ',G,'{"status":"ok","version":"1.8.0"}'),L(Q,'● ',T,'Deploy feito e health check ok. Pode revisar o diff.')],end:'pronto'},
+ {id:'a2',proj:'disparos-engine',kind:'agent',tool:'Claude Code',title:'Ordem de implementação do database',branch:'chore/ordem-database',st:'trab',t:734,ctx:38,diff:[3,64,9],doing:'Lendo migrations/0041_filas.sql',
+  lines:[L(B,'› ',T,'Defina a ordem de implementação das tabelas de fila'),DONE(''),L(Q,'● ',T,'Read(migrations/) 12 arquivos'),L(Q,'● ',T,'Grep("REFERENCES disparos")'),DONE('  └ 9 ocorrências em 5 arquivos'),L(Q,'● ',T,'A ordem segura começa por filas, depois lotes e envios.'),L(Q,'● ',T,'Read(migrations/0041_filas.sql)')],
+  feed:[DONE('  └ 57 linhas'),L(Q,'● ',T,'Write(docs/ordem-database.md)'),L(D,'  └ ',G,'+64 linhas'),L(Q,'● ',T,'Bash(npm run lint)'),L(D,'  └ ',G,'✓ sem erros'),L(Q,'● ',T,'Conferindo as chaves estrangeiras de envios')]},
+ {id:'t1',proj:'disparos-engine',kind:'shell',title:'git e testes',branch:'main',st:'ocioso',t:60,lines:[CMD('git status -sb'),DONE('## main...origin/main'),L(R,' M ',T,'src/fila/consumidor.ts'),L(R,'?? ',T,'scripts/replay.ts'),CMD('npm test -- fila'),L(G,' PASS ',T,' test/fila/consumidor.spec.ts'),L(G,' PASS ',T,' test/fila/retry.spec.ts'),DONE('Testes: 21 passaram, 2,8s')]},
+ {id:'s1',proj:'disparos-engine',kind:'serv',title:'api',port:3333,branch:'npm run dev',st:'ativo',t:7440,cpu:12,mem:312,lines:[]},
+ {id:'s2',proj:'disparos-engine',kind:'serv',title:'worker de disparos',port:'',branch:'npm run worker',st:'ativo',t:7431,cpu:27,mem:488,lines:[]},
+ {id:'b1',proj:'webhook-gateway',kind:'agent',tool:'Codex',title:'Correção no main',branch:'main-fix',st:'pronto',t:1260,ctx:72,diff:[6,84,21],lines:[L(B,'› ',T,'Corrija a duplicação de webhooks no main'),DONE(''),L(Q,'• ',T,'Causa: o ack saía antes do commit na fila.'),L(Q,'• ',T,'Movi o ack para depois do commit e adicionei chave de idempotência.'),L(G,'✓ ',T,'46 testes passaram'),DONE(''),L(Q,'• ',T,'Pronto para revisão: 6 arquivos.')]},
+ {id:'b2',proj:'webhook-gateway',kind:'agent',tool:'Claude Code',title:'Retry com backoff',branch:'feat/retry-backoff',st:'trab',t:186,ctx:19,diff:[2,31,4],doing:'Rodando npm test -- retry',lines:[L(B,'› ',T,'Adicione retry exponencial com jitter'),DONE(''),L(Q,'● ',T,'Edit(src/retry/policy.ts)'),L(D,'  └ ',G,'+27 linhas'),L(Q,'● ',T,'Bash(npm test -- retry)')],feed:[L(D,'  └ ',R,'1 falha: jitter fora do intervalo'),L(Q,'● ',T,'O jitter passava do teto. Vou limitar ao intervalo.'),L(Q,'● ',T,'Edit(src/retry/policy.ts)'),L(Q,'● ',T,'Bash(npm test -- retry)')]},
+ {id:'b3',proj:'webhook-gateway',kind:'serv',title:'gateway',port:8080,branch:'npm run dev',st:'ativo',t:15840,cpu:6,mem:204,lines:[]},
+ {id:'c1',proj:'disparos-cadenciados',kind:'agent',tool:'Claude Code',title:'Janela de envio por fuso',branch:'feat/janela-fuso',host:'fedora',st:'precisa',t:128,ctx:44,diff:[4,96,12],ask:{head:'Quando o contato não tem fuso, o que fazer?',cmd:'',why:'2.314 contatos da base estão sem fuso. A escolha muda o agendamento deles.',opts:['Usar o fuso do tenant','Pular o contato']},lines:[L(B,'› ',T,'Respeite a janela de envio no fuso do contato'),DONE(''),L(Q,'● ',T,'Edit(src/janela/calculo.ts)'),L(D,'  └ ',G,'+58 linhas'),L(Q,'● ',T,'Preciso de uma decisão antes de seguir.')],next:[L(Q,'● ',T,'Entendido. Aplicando a regra e cobrindo com testes.'),L(Q,'● ',T,'Bash(npm test -- janela)'),L(D,'  └ ',G,'✓ 19 testes passaram'),L(Q,'● ',T,'Pronto para revisão.')],end:'pronto'},
+ {id:'d1',proj:'essentia-agents',kind:'agent',tool:'Claude Code',title:'CR-010: roteamento entre agents',branch:'cr010',st:'pronto',t:3120,ctx:83,diff:[11,310,77],lines:[L(Q,'● ',T,'Roteamento por intenção implementado. 11 arquivos alterados.'),L(G,'✓ ',T,'64 testes passaram')]},
+ {id:'d2',proj:'essentia-agents',kind:'shell',title:'shell',branch:'main',st:'ocioso',t:60,lines:[CMD('git pull'),DONE('Already up to date.')]},
+ {id:'e1',proj:'database',kind:'shell',title:'Migração 0042',branch:'main',st:'falhou',t:540,doing:'exit 1: relation "lotes" does not exist',lines:[CMD('npm run migrate'),DONE('Aplicando 0042_envios.sql'),L(R,'ERROR: relation "lotes" does not exist'),L(D,'  LINE 7: ',T,'lote_id bigint REFERENCES lotes(id)'),L(R,'exit 1')]},
+ {id:'e2',proj:'database',kind:'serv',title:'postgres',port:5432,branch:'docker compose up db',st:'ativo',t:90000,cpu:3,mem:640,lines:[]},
+ {id:'f1',proj:'lokke',kind:'shell',title:'build',branch:'main',st:'ocioso',t:60,lines:[CMD('npm run build'),DONE('> lokke@0.1.0 build:ui'),L(M,'vite v8.4.6 ',G,'building client environment for production...'),L(G,'✓ ',T,'411 modules transformed.'),L(D,'dist/ui/assets/',C,'index-CGOFay9W.js   621.39 kB'),L(Y,'(!) Some chunks are larger than 500 kB after minification.'),L(G,'✓ built in 302ms'),DONE('> lokke@0.1.0 build:node'),L(G,'ESM ',T,'dist/cli/index.js 76.06 KB'),L(G,'ESM ',T,'Build success in 37ms')]},
+ {id:'f2',proj:'lokke',kind:'serv',title:'lokke ui',port:4747,branch:'lokke ui',st:'ativo',t:337,cpu:1,mem:96,lines:[]},
+ {id:'g1',proj:'veu',kind:'shell',title:'shell',branch:'main',st:'ocioso',t:60,lines:[CMD('ls'),L(C,'docs  src  test  ',T,'README.md  package.json')]}];
+const seedTasks=()=>[
+ {id:1,proj:'disparos-engine',t:'Deploy do autenticador',sid:'a1'},{id:2,proj:'disparos-engine',t:'Definir a ordem das tabelas de fila',sid:'a2'},
+ {id:3,proj:'disparos-engine',t:'Limitar disparos por tenant'},{id:4,proj:'disparos-engine',t:'Trocar o logger por OpenTelemetry'},{id:5,proj:'disparos-engine',t:'Script de replay da fila morta'},
+ {id:6,proj:'disparos-engine',t:'Consumidor lê em lotes de 50',done:1},{id:7,proj:'webhook-gateway',t:'Corrigir duplicação de webhooks',sid:'b1'},{id:8,proj:'webhook-gateway',t:'Retry com backoff',sid:'b2'},{id:9,proj:'webhook-gateway',t:'Assinar payloads com HMAC'},
+ {id:10,proj:'disparos-cadenciados',t:'Janela de envio por fuso',sid:'c1'},{id:11,proj:'essentia-agents',t:'CR-010: roteamento',sid:'d1'},{id:12,proj:'database',t:'Corrigir a migração 0042'}];
+const HL=['14:02:11','14:02:13','14:02:14','14:02:18','14:02:19','14:02:23','14:02:27','14:02:31'];
+const logsOf=(s)=>s.st==='parado'?[DONE('Serviço parado.')]:HL.map((h,i)=>{const k=(i+s.id.charCodeAt(1))%6;const m={api:['GET /disparos 200 12ms','POST /disparos 201 48ms','GET /health 200 1ms','timeout no provedor, tentativa 2 de 5','GET /tenants/18 200 9ms','POST /disparos 422 lote sem template'],postgres:['checkpoint complete','connection received: 172.18.0.4','autovacuum: table "envios"','duration: 1204 ms  SELECT * FROM envios','connection authorized','relation "lotes" does not exist']}[s.title]||['mensagem recebida da fila','lote 8841 enviado, 50 contatos','ack em 14ms','provedor lento, 2.100ms','lote 8842 enviado, 50 contatos','contato 5521 sem telefone, pulado'];return L(D,h+'  ',k===3?Y:k===5?R:T,m[k])});
+const ago=(t)=>t<60?t+' s':t<3600?Math.floor(t/60)+' min':t<86400?Math.floor(t/3600)+' h '+String(Math.floor(t%3600/60)).padStart(2,'0'):Math.floor(t/86400)+' d';
+const slug=(x)=>(x||'nova-sessao').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,32);
+class Component extends DCLogic {
+  S(){
+    if(!this.s){const o=(this.props&&this.props.start)||'terminais';
+      this.s={view:{agora:'agora',monitor:'monitor'}[o]||'proj',tab:{painel:'painel',tarefas:'tarefas'}[o]||'term',proj:'disparos-engine',focus:'a1',max:false,open:{'disparos-engine':true},idle:false,area:'Todas as áreas',areaOpen:false,pal:o==='busca',q:'',sel:0,modal:o==='nova',kind:'Claude Code',what:'',nproj:'disparos-engine',wt:true,toast:'',group:'estado',split:.56,log:null,logF:'Tudo',hist:[],n:0,
+        sess:seedSessions(),tasks:seedTasks(),panes:{'disparos-engine':['a1','a2','t1'],'webhook-gateway':['b1','b2'],'disparos-cadenciados':['c1'],'essentia-agents':['d1','d2'],'database':['e1','e2'],'lokke':['f1','f2'],'veu':['g1']}};}
+    return this.s;
+  }
+  set(p){Object.assign(this.S(),p);this.forceUpdate();}
+  componentDidMount(){this.mq=window.matchMedia('(prefers-reduced-motion: reduce)');this.sync=()=>{clearInterval(this.iv);if(!this.mq.matches)this.iv=setInterval(()=>this.tick(),1000);};this.sync();this.mq.addEventListener('change',this.sync);}
+  componentWillUnmount(){clearInterval(this.iv);clearTimeout(this.tt);if(this.mq)this.mq.removeEventListener('change',this.sync);if(this.up)this.up();}
+  tick(){const s=this.S();s.n++;s.sess.forEach((x,i)=>{if(x.kind!=='shell')x.t++;if(x.st==='trab'&&x.feed&&x.feed.length&&(s.n+i)%(x.end?1:4)===0){x.lines=[...x.lines,x.feed.shift()];if(!x.feed.length&&x.end){x.st=x.end;x.t=0;x.end=null;}}});this.forceUpdate();}
+  say(t){clearTimeout(this.tt);this.set({toast:t});this.tt=setTimeout(()=>this.set({toast:''}),2800);}
+  get(id){return this.S().sess.find(x=>x.id===id);}
+  run(x,lines,end){x.feed=lines.slice();x.end=end;x.st='trab';x.doing='';x.t=0;if(this.mq&&this.mq.matches){x.lines=[...x.lines,...lines];x.feed=[];x.st=end;x.end=null;}}
+  nav(p){const s=this.S();s.hist=[...s.hist.slice(-20),{view:s.view,proj:s.proj,tab:s.tab,focus:s.focus,max:s.max}];this.set({areaOpen:false,...p});}
+  show(id){const s=this.S(),x=this.get(id);let l=(s.panes[x.proj]||[]).slice();if(!l.includes(id)){if(l.length<4)l.push(id);else{const k=l.indexOf(s.focus);l[k<0?l.length-1:k]=id;}}s.panes={...s.panes,[x.proj]:l};s.open={...s.open,[x.proj]:true};this.nav({view:'proj',proj:x.proj,tab:'term',focus:id,pal:false,modal:false});}
+  answer(x,o,i){const a=x.ask;x.ask=null;if(o==='Negar'){x.lines=[...x.lines,L(R,'✕ ',T,'Você negou: '+a.cmd)];x.st='ocioso';x.doing='Aguardando nova instrução';this.say('Negado. O agent parou e espera instrução.');return;}
+    x.lines=[...x.lines,L(G,'✓ ',T,a.cmd?'Você permitiu':'Você respondeu: '+o)];this.run(x,x.next,x.end||'pronto');this.say(a.cmd?'Permitido. O agent continuou.':'Resposta enviada. O agent continuou.');}
+  approve(x){x.lines=[...x.lines,L(G,'✓ ',T,'Você aprovou as mudanças')];x.st='ocioso';x.ok=1;this.S().tasks.forEach(t=>{if(t.sid===x.id)t.done=1;});this.say('Mudanças aprovadas em '+x.branch+'.');}
+  toggleServ(x){x.st=x.st==='ativo'?'parado':'ativo';x.t=0;this.say(x.title+(x.st==='ativo'?' iniciado.':' parado.'));}
+  shell(x,c){const out={ls:[L(C,'docs  src  test  ',T,'README.md  package.json')],'git status':[DONE('On branch '+x.branch),DONE('nothing to commit, working tree clean')],pwd:[L(T,P.find(p=>p.id===x.proj).path)],'npm test':[L(G,'✓ ',T,'todos os testes passaram')],ajuda:[DONE('Neste protótipo: ls, pwd, git status, npm test, clear')]}[c]||[DONE('Protótipo: este comando não roda de verdade. Digite ajuda.')];x.lines=c==='clear'?[]:[...x.lines,CMD(c),...out];this.forceUpdate();}
+  glyph(s){return {...GL[s],df:'none'};}
+  vs(x){const s=this.S(),p=P.find(q=>q.id===x.proj),serv=x.kind==='serv',on=x.st==='ativo';
+    const sd=x.id.charCodeAt(0)*7+x.id.charCodeAt(1),tk=Math.floor(s.n/2),ribs=[];if(serv)for(let i=0;i<21;i++){const v=on?Math.min(1,((x.cpu||1)/34)*(.55+.9*nz(sd,tk+i))):0;ribs.push({h:Math.max(9,Math.round(v*100))+'%',o:on?(.35+.65*i/20).toFixed(2):.25});}
+    const ask=x.ask?{...x.ask,opts:x.ask.opts.map((o,i)=>({name:o,cls:i?'h':'hl',bg:i?'#26241f':'#f4f4f5',ink:i?'#f4f4f5':'#0b0b0c',go:()=>this.answer(x,o,i)}))}:null;
+    return {id:x.id,title:x.title,proj:x.proj,color:p.color,g:this.glyph(x.st),stLabel:SL[x.st],tool:x.tool||'',ask,lines:(serv?logsOf(x):x.lines).map(l=>({...l,mt:l.cmd?'12px':'0',w:l.cmd||l.a==='› '?500:400,bc:l.a==='› '?W:l.bc,pl:/^(● |› |• |\$ |✓ |✕ )$/.test(l.a)?'2ch':'0',ti:/^(● |› |• |\$ |✓ |✕ )$/.test(l.a)?'-2ch':'0'})),
+      meta:(x.host?'ssh '+x.host+', ':'')+(x.tool?x.tool+' em ':'')+x.branch+(x.port?', porta '+x.port:''),
+      tip:SL[x.st]+': '+x.title+' ('+x.branch+')',side:x.port?':'+x.port:(x.st==='trab'||x.st==='precisa')?ago(x.t):'',
+      doing:x.ask?'':x.doing||(x.st==='trab'&&x.lines.length?x.lines[x.lines.length-1].b:x.st==='pronto'&&x.diff?'+'+x.diff[1]+' −'+x.diff[2]+' em '+x.diff[0]+' arquivos':''),
+      ago:ago(x.t),cta:{pronto:'Revisar',falhou:'Ver erro'}[x.st]||'Abrir',go:()=>this.show(x.id),
+      review:x.st==='pronto',files:x.diff?x.diff[0]+' arquivos':'',add:x.diff?'+'+x.diff[1]:'',del:x.diff?'−'+x.diff[2]:'',approve:()=>this.approve(x),
+      isServ:serv,canType:!serv&&!x.ask,prompt:x.kind==='agent'?'›':'$',ph:x.kind==='agent'?'Responder ao agent':'Comando',servInfo:on?'Rodando há '+ago(x.t):'Parado',cmdline:x.branch+(x.port?', porta '+x.port:''),port:x.port||'sem porta',
+      cpu:on?(x.cpu||1)+'%':'0%',mem:on?(x.mem||80)+' MB':'0 MB',ribs,stopLabel:x.st==='ativo'?'Parar':'Iniciar',stop:()=>this.toggleServ(x),restart:()=>{x.st='ativo';x.t=0;this.say(x.title+' reiniciado.');},
+      ctxW:(x.ctx||4)+'%',ctxC:(x.ctx||0)>80?'#ff7a70':'#c9c9cd',
+      type:(e)=>{if(e.key!=='Enter')return;const v=e.target.value.trim();if(!v)return;e.target.value='';if(x.kind==='shell')return this.shell(x,v);x.lines=[...x.lines,DONE(''),L(B,'› ',T,v)];this.run(x,[L(Q,'● ',T,'Entendido. Vou olhar o código relacionado.'),L(Q,'● ',T,'Grep("'+v.split(' ').pop()+'")'),DONE('  └ 4 ocorrências em 3 arquivos'),L(Q,'● ',T,'Feito. Pode revisar.')],'pronto');this.forceUpdate();}};}
+  pill(on){return {on,bg:on?'#222225':'transparent',ink:on?'#f4f4f5':'#a1a1a6'};}
+  luz(seed,level,n){const out=[];for(let i=0;i<n;i++){const x=i/(n-1),env=.35+.65*Math.sin(Math.PI*Math.min(1,Math.max(0,x*.9+.05))),v=level*env*(.5+.75*sm(seed,x*5));out.push({h:Math.max(3,Math.min(96,Math.round(v*100)))+'%',o:(.35+.6*Math.min(1,v+.1)).toFixed(2)});}return out;}
+  level(id){const a={'disparos-engine':.86,'webhook-gateway':.7,'disparos-cadenciados':.56,'essentia-agents':.44,database:.34,lokke:.2,veu:.07}[id]||.1;const w=this.S().sess.filter(x=>x.proj===id&&x.st==='trab').length;return Math.min(1,a+w*.04);}
+  openPal(){this.want=1;this.set({toast:"",pal:true,modal:false,q:'',sel:0,areaOpen:false});}
+  openNew(p){this.want=1;const s=this.S();this.set({toast:"",modal:true,pal:false,what:'',nproj:p||s.proj,areaOpen:false});}
+  create(){const s=this.S(),k=s.kind,id='n'+(s.sess.length+1),ag=k==='Claude Code'||k==='Codex',w=s.what.trim();
+    const x={id,proj:s.nproj,kind:ag?'agent':k==='Shell'?'shell':'serv',tool:ag?k:'',title:w||(ag?'Nova conversa':k==='Shell'?'shell':'serviço'),branch:ag?(s.wt?slug(w):'main'):k==='Serviço'?(w||'npm run dev'):'main',st:ag?'ocioso':k==='Shell'?'ocioso':'ativo',t:0,ctx:2,cpu:2,mem:88,diff:[2,24,3],lines:[]};
+    if(ag&&w){x.lines=[L(B,'› ',T,w)];this.run(x,[L(Q,'● ',T,'Lendo o projeto antes de começar.'),L(Q,'● ',T,'Read(README.md)'),L(Q,'● ',T,'Plano pronto em 3 passos. Começando pelo primeiro.'),L(Q,'● ',T,'Feito. Pode revisar.')],'pronto');}
+    s.sess=[...s.sess,x];this.show(id);return x;}
+  renderVals(){
+    const s=this.S(),cur=P.find(p=>p.id===s.proj),all=s.sess.map(x=>x),inArea=(p)=>s.area==='Todas as áreas'||p.area===s.area,vis=all.filter(x=>inArea(P.find(p=>p.id===x.proj)));
+    const need=(x)=>x.st==='precisa'||x.st==='falhou',isTerm=s.view==='proj'&&s.tab==='term';
+    const DN='M3 4.500L6 7.500l3-3',RT='M4.500 3l3 3-3 3',ord={precisa:0,falhou:1,trab:2,pronto:3,ativo:4,ocioso:5,parado:6};
+    let ids=(s.panes[s.proj]||[]).filter(i=>this.get(i));const fid=ids.includes(s.focus)?s.focus:ids[0];if(s.max&&fid)ids=[fid];const n=ids.length;
+    const area=n===3?['1 / 1 / 3 / 2','1 / 2 / 2 / 3','2 / 2 / 3 / 3']:n===4?['1 / 1 / 2 / 2','1 / 2 / 2 / 3','2 / 1 / 3 / 2','2 / 2 / 3 / 3']:['1 / 1 / 2 / 2','1 / 2 / 2 / 3'];
+    const put=(l)=>{s.panes={...s.panes,[s.proj]:l};this.forceUpdate();};
+    const panes=ids.map((id,i)=>{const x=this.get(id),v=this.vs(x),f=id===fid;return {...v,area:area[i],line:f&&n>1?'#434348':'#1f1f22',ground:f?'#121214':'#0e0e10',
+      focus:()=>{if(s.focus!==id)this.set({focus:id});},max:()=>this.set({focus:id,max:!s.max}),close:()=>{s.max=false;put((s.panes[s.proj]||[]).filter(k=>k!==id));},drag:()=>{this.dg=id;},over:(e)=>e.preventDefault(),
+      drop:(e)=>{e.preventDefault();const d=this.dg;if(!d||d===id||this.get(d).proj!==s.proj)return;const l=(s.panes[s.proj]||[]).slice(),a=l.indexOf(d),b=l.indexOf(id);if(a>=0)l[a]=id;l[b]=d;s.focus=d;put(l);}};});
+    const projs=P.filter(inArea).map(p=>{const ss=all.filter(x=>x.proj===p.id).sort((a,b)=>ord[a.st]-ord[b.st]),open=!!s.open[p.id];return {...p,name:p.id,open,closed:!open,chev:open?DN:RT,toggleLabel:(open?'Fechar ':'Abrir ')+p.id,toggle:()=>this.set({open:{...s.open,[p.id]:!open}}),go:()=>{s.open={...s.open,[p.id]:true};this.nav({view:'proj',proj:p.id,focus:(s.panes[p.id]||[])[0],max:false});},
+      bg:s.view==='proj'&&s.proj===p.id&&s.tab!=='term'?'#18181a':'transparent',ink:s.view==='proj'&&s.proj===p.id?'#f4f4f5':'#b9b9be',pips:ss.filter(x=>x.st!=='ocioso').slice(0,4).map(x=>this.glyph(x.st)),sum:ss.map(x=>x.title+': '+SL[x.st]).join('. '),
+      sess:ss.map(x=>({...this.vs(x),bg:isTerm&&x.id===fid&&x.proj===s.proj?'#18181a':'transparent',ink:x.st==='ocioso'||x.st==='ativo'||x.st==='parado'?'#a1a1a6':'#e4e4e7',drag:()=>{this.dg=x.id;}}))};});
+    const work=vis.filter(x=>x.kind==='agent'||x.st==='falhou');
+    const gs=s.group==='estado'?[['Precisa de você',need],['Trabalhando',x=>x.st==='trab'],['Pronto para revisar',x=>x.st==='pronto'],['Livres',x=>x.st==='ocioso']]:P.filter(inArea).map(p=>[p.id,x=>x.proj===p.id]);
+    const groups=gs.map(([name,f])=>{const it=work.filter(f).sort((a,b)=>ord[a.st]-ord[b.st]);return {name,n:it.length,items:it.map(x=>this.vs(x))};}).filter(g=>g.n);
+    const here=all.filter(x=>x.proj===s.proj),sv=here.filter(x=>x.kind==='serv'),ls=sv.find(x=>x.id===s.log)||sv[0],lg=ls?logsOf(ls):[];
+    const tk=s.tasks.filter(t=>t.proj===s.proj).map(t=>{const x=t.sid&&this.get(t.sid);const col=t.done?3:!x?0:x.st==='pronto'?2:1;return {...t,col,drag:()=>{this.tk=t.id;},ink:t.done?'#8a8a90':'#f4f4f5',s:x&&!t.done?this.vs(x):null,act:col===0?{name:'Passar para um agent',go:()=>{s.kind='Claude Code';s.wt=true;s.what=t.t;s.nproj=t.proj;const keep={view:s.view,proj:s.proj,tab:s.tab,focus:s.focus};const nx=this.create();t.sid=nx.id;s.hist.pop();this.set(keep);this.say('Agent aberto em um worktree próprio.');}}:col===2?{name:'Aprovar',go:()=>this.approve(x)}:null};});
+    const q=s.q.toLowerCase().trim();
+    const act=(name,note,go)=>({name,note,go,g:{r:0,fill:'none',stroke:'none',dash:'none',d:'M8 3.500v9M3.500 8h9',dc:'#8a8a90',df:'none'},k:name});
+    const items=[...all.slice().sort((a,b)=>ord[a.st]-ord[b.st]).map(x=>({name:x.title,note:x.proj,g:this.glyph(x.st),k:[x.title,x.proj,x.branch,x.port,x.tool,x.host,SL[x.st]].join(' '),go:()=>this.show(x.id)})),...P.map(p=>({name:p.id,note:'Projeto',k:p.id+' projeto',pj:p.color,g:null,go:()=>{s.open={...s.open,[p.id]:true};this.nav({view:'proj',proj:p.id,tab:'term',pal:false,focus:(s.panes[p.id]||[])[0]});}})),act('Nova sessão','Ação',()=>this.openNew()),act('Abrir Agora','Ação',()=>this.nav({view:'agora',pal:false})),act('Abrir Monitor','Ação',()=>this.nav({view:'monitor',pal:false}))];
+    const res=items.filter(i=>!q||q.split(/\s+/).every(w=>i.k.toLowerCase().includes(w))).slice(0,q?20:10),sel=Math.min(s.sel,Math.max(0,res.length-1));
+    const ag=s.kind==='Claude Code'||s.kind==='Codex',cpu=31+(s.n%7);
+    return {
+      fs:(this.props.fonte??12.5)+'px',cpu,areaName:s.area,areaOpen:s.areaOpen,toggleArea:()=>this.set({areaOpen:!s.areaOpen}),areas:['Todas as áreas','Essentia','Pessoal'].map(a=>({name:a,n:P.filter(p=>a==='Todas as áreas'||p.area===a).length,pick:()=>this.set({area:a,areaOpen:false})})),
+      openPal:()=>this.openPal(),openNew:()=>this.openNew(),newHere:()=>this.openNew(s.view==='proj'?s.proj:null),goAgora:()=>this.nav({view:'agora'}),goMonitor:()=>this.nav({view:'monitor'}),
+      bgAgora:s.view==='agora'?'#18181a':'transparent',bgMonitor:s.view==='monitor'?'#18181a':'transparent',nNeeds:all.filter(need).length,projs,showIdle:s.area!=='Pessoal',idleOpen:s.idle,idleChev:s.idle?DN:RT,toggleIdle:()=>this.set({idle:!s.idle}),
+      back:()=>{const h=s.hist[s.hist.length-1];if(h){s.hist=s.hist.slice(0,-1);this.set(h);}},backInk:s.hist.length?'#f4f4f5':'#55555b',
+      title:s.view==='agora'?'Agora':s.view==='monitor'?'Monitor':cur.id,isProj:s.view==='proj',isTerm,isAgora:s.view==='agora',isMonitor:s.view==='monitor',isPainel:s.view==='proj'&&s.tab==='painel',isTarefas:s.view==='proj'&&s.tab==='tarefas',
+      tabs:[['term','Terminais'],['painel','Painel'],['tarefas','Tarefas']].map(([k,name])=>({name,...this.pill(s.tab===k),pick:()=>this.nav({tab:k})})),
+      paneCount:n+' de '+here.length+' sessões abertas',maxed:s.max,maxLabel:s.max?'Voltar à grade':'Focar em uma',toggleMax:()=>this.set({max:!s.max}),
+      panes,noPanes:!n,splittable:n>1,cols:n>1?'minmax(0,'+s.split+'fr) minmax(0,'+(1-s.split).toFixed(3)+'fr)':'minmax(0,1fr)',rows:n>2?'minmax(0,1fr) minmax(0,1fr)':'minmax(0,1fr)',splitX:'calc(5px + (100% - 22px) * '+s.split+')',
+      gridRef:(e)=>{this.grid=e;},splitDown:(e)=>{e.preventDefault();const r=this.grid.getBoundingClientRect(),mv=(v)=>this.set({split:Math.round(Math.min(.78,Math.max(.22,(v.clientX-r.left)/r.width))*1000)/1000});this.up=()=>{window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',this.up);};window.addEventListener('pointermove',mv);window.addEventListener('pointerup',this.up);},
+      splitKey:(e)=>{const d={ArrowLeft:-.03,ArrowRight:.03}[e.key];if(d){e.preventDefault();this.set({split:Math.min(.78,Math.max(.22,s.split+d))});}},
+      groupTabs:[['estado','Por estado'],['projeto','Por projeto']].map(([k,name])=>({name,...this.pill(s.group===k),pick:()=>this.set({group:k})})),groups,
+      servs:sv.map(x=>({...this.vs(x),pickLog:()=>this.set({log:x.id})})),noServ:!sv.length,agentsHere:here.filter(x=>x.kind==='agent').map(x=>this.vs(x)),
+      trees:[{branch:'main',path:cur.path,state:here.some(x=>x.st==='falhou')?'Migração falhou':'Limpo'},...here.filter(x=>x.kind==='agent').map(x=>({branch:x.branch,path:cur.path+'.worktrees/'+x.branch.split('/').pop(),state:x.diff?'+'+x.diff[1]+' −'+x.diff[2]:'Limpo'}))],
+      logTitle:ls?'Logs de '+ls.title:'Logs',logTabs:['Tudo','Só problemas'].map(k=>({name:k,...this.pill(s.logF===k),pick:()=>this.set({logF:k})})),logs:lg.filter(l=>s.logF==='Tudo'||l.bc!==T),
+      columns:['A fazer','Com agent','Para revisar','Feito'].map((name,i)=>{const it=tk.filter(t=>t.col===i);return {name,n:it.length,items:it,add:i===0,over:(e)=>e.preventDefault(),drop:(e)=>{e.preventDefault();const d=tk.find(t=>t.id===this.tk);this.tk=null;if(!d||d.col===i)return;if(d.act&&i===d.col+1)d.act.go();else this.say(d.col===3?'Essa tarefa já foi concluída.':i<d.col?'O agent já começou. Abra a sessão para parar.':d.col===0?'Passe para um agent antes.':'Espere o agent terminar para aprovar.');}};}),
+      addTask:(e)=>{const v=e.target.value.trim();if(e.key==='Enter'&&v){e.target.value='';this.set({tasks:[...s.tasks,{id:Date.now(),proj:s.proj,t:v}]});}},
+      hosts:[{name:'DESKTOP-B5I65QI',note:'local',color:'#c9ced8',ribs:this.luz(3+Math.floor(s.n/4)*.01,.5,64),gh:'70%',go2:.16,bars:[{k:'CPU',v:cpu+'%'},{k:'Memória',v:'11,2 de 32 GB'}]},{name:'fedora',note:'por ssh',color:'#c9ced8',ribs:this.luz(8,.28,64),gh:'55%',go2:.1,bars:[{k:'CPU',v:'18%'},{k:'Memória',v:'6,6 de 16 GB'}]}],
+      hello:(()=>{const c=all.filter(need).length;return c===0?'Nada espera você. Os agents seguem trabalhando.':c===1?'Uma sessão espera você':['','','Duas','Três','Quatro','Cinco','Seis'][c]?['','','Duas','Três','Quatro','Cinco','Seis'][c]+' sessões esperam você':c+' sessões esperam você';})(),
+      lights:P.filter(inArea).map((p,i)=>{const ss=all.filter(x=>x.proj===p.id),w=ss.filter(x=>x.st==='trab').length,nd=ss.find(need),rd=ss.filter(x=>x.st==='pronto').length,lv=this.level(p.id);return {name:p.id,color:p.color,ribs:this.luz(i*3.7+2,lv,24),gh:Math.round(45+lv*65)+'%',go2:(.12+lv*.5).toFixed(2),need:nd?this.glyph(nd.st):null,note:w?w+(w>1?' agents ativos':' agent ativo'):rd?rd+' para revisar':nd?(nd.st==='falhou'?'Falhou':'Esperando você'):ss.some(x=>x.st==='ativo')?'Só serviços':'Sem atividade',aria:p.id+': '+ss.map(x=>x.title+', '+SL[x.st]).join('; '),go:()=>{s.open={...s.open,[p.id]:true};this.nav({view:'proj',proj:p.id,tab:'term',focus:(s.panes[p.id]||[])[0],max:false});}};}),
+      nl:(()=>{const i=P.findIndex(p=>p.id===s.nproj),p=P[i],lv=Math.max(.45,this.level(p.id));return {color:p.color,ribs:this.luz(i*3.7+2,lv*.92,34),gh:'85%',go2:.42,note:p.path};})(),
+      inkAgora:s.view==='agora'?'#f4f4f5':'#b9b9be',inkMonitor:s.view==='monitor'?'#f4f4f5':'#b9b9be',
+      allServs:vis.filter(x=>x.kind==='serv').map(x=>this.vs(x)),allAgents:vis.filter(x=>x.kind==='agent').sort((a,b)=>(b.ctx||0)-(a.ctx||0)).map(x=>this.vs(x)),
+      pal:s.pal,q:s.q,palRef:(e)=>{if(e&&this.want){this.want=0;e.focus();}},palType:(e)=>this.set({q:e.target.value,sel:0}),results:res.map((r,i)=>({...r,bg:i===sel?'#1e1e21':'transparent',hover:()=>{if(s.sel!==i)this.set({sel:i});}})),noRes:!res.length,
+      palKeys:(e)=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const k=res.length||1;this.set({sel:(sel+(e.key==='ArrowDown'?1:k-1))%k});}else if(e.key==='Enter'&&res[sel]){e.preventDefault();res[sel].go();}},
+      closeOver:()=>this.set({pal:false,modal:false}),hold:(e)=>e.stopPropagation(),
+      modal:s.modal,kinds:['Claude Code','Codex','Shell','Serviço'].map(k=>({name:k,...this.pill(s.kind===k),pick:()=>this.set({kind:k})})),what:s.what,setWhat:(e)=>this.set({what:e.target.value}),whatRef:(e)=>{if(e&&this.want){this.want=0;e.focus();}},whatKey:(e)=>{if(e.key==='Enter')this.create();},
+      whatLabel:ag?'O que o agent deve fazer?':s.kind==='Shell'?'Nome (opcional)':'Comando do serviço',whatPh:ag?'Ex.: limitar disparos por tenant':s.kind==='Shell'?'Ex.: git e testes':'npm run dev',
+      nproj:s.nproj,setNproj:(e)=>this.set({nproj:e.target.value}),projOpts:P,isAgentKind:ag,wt:s.wt,setWt:(e)=>this.set({wt:e.target.checked}),wtNote:s.wt?'Branch '+slug(s.what)+', sem mexer no seu diretório atual':'O agent trabalha direto na main',create:()=>this.create(),
+      toast:s.toast,
+      keys:(e)=>{const c=e.ctrlKey||e.metaKey,k=e.key.toLowerCase();if(k==='escape'&&(s.pal||s.modal||s.areaOpen)){this.set({pal:false,modal:false,areaOpen:false});}else if(c&&k==='k'){e.preventDefault();this.openPal();}else if(c&&k==='enter'&&isTerm){e.preventDefault();this.set({max:!s.max});}else if(c&&k==='j'){e.preventDefault();const w=all.filter(need).sort((a,b)=>b.t-a.t);const i=w.findIndex(x=>x.id===s.focus);if(w.length)this.show(w[(i+1)%w.length].id);}}
+    };
+  }
+}
+</script>
+</body>
+</html>
