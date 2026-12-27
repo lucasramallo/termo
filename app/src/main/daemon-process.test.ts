@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, openSync, closeSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync,readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -161,6 +161,76 @@ describe('ensureDaemon', () => {
     await expect(ensure({ binary: path })).rejects.toMatchObject({
       code: 'connection_failed',
       message: expect.stringContaining('Não foi possível iniciar o motor')
+    })
+  })
+
+  // Never the real one: a stand-in, seen only through the PATH of the engine.
+  describe.runIf(process.platform === 'linux')('with a systemd user manager', () => {
+    const calls = () => readFileSync(join(box.root, 'calls'), 'utf8').trim().split('\n')
+    const starts = () => readFileSync(join(box.root, 'starts'), 'utf8').trim().split('\n').length
+    const runCommand = 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
+
+    function withSystemd(body: string): NodeJS.ProcessEnv {
+      const bin = join(box.root, 'bin')
+      mkdirSync(bin)
+      writeFileSync(join(bin, 'systemd-run'), `#!/bin/sh\necho "$*" >> ${join(box.root, 'calls')}\n${body}\n`)
+      chmodSync(join(bin, 'systemd-run'), 0o755)
+      mkdirSync(join(box.root, 'xdg', 'systemd'), { recursive: true })
+      writeFileSync(join(box.root, 'xdg', 'systemd', 'private'), '')
+      return { ...box.env, PATH: `${bin}:${box.env['PATH']}`, XDG_RUNTIME_DIR: join(box.root, 'xdg') }
+    }
+    /** An engine that counts how many times it was started. */
+    const counted = (before = '') => script(`echo x >> ${join(box.root, 'starts')}\n${before}\nexec ${binary} "$@"`)
+
+    it('starts the engine in a scope of its own', async () => {
+      await ensure({ binary: counted(), env: withSystemd(runCommand) })
+      expect(calls()).toEqual([
+        '--user --scope --collect --quiet --expand-environment=no --property=OOMPolicy=continue ' +
+          `--property=PartOf=graphical-session.target -- ${join(box.root, 'fake-termod')} serve`
+      ])
+      expect(starts()).toBe(1)
+    })
+
+    it('starts it directly, at once, when the scope is refused', async () => {
+      const start = Date.now()
+      await ensure({ binary: counted(), env: withSystemd('exit 1') })
+      expect(Date.now() - start).toBeLessThan(900)
+      expect([calls().length, starts()]).toEqual([1, 1])
+    })
+
+    it('starts it directly when systemd-run does not answer, and ends that one', async () => {
+      const env = withSystemd(`echo $$ > ${join(box.root, 'pid')}\nwhile :; do sleep 0.05; done`)
+      await ensure({ binary: counted(), env, scopeTimeoutMs: 200 })
+      expect([calls().length, starts()]).toEqual([1, 1])
+      expect(isAlive(Number(readFileSync(join(box.root, 'pid'), 'utf8')))).toBe(false)
+    })
+
+    it('waits for an engine that is slow within its scope', async () => {
+      const path = counted('sleep 0.6')
+      await ensure({ binary: path, env: withSystemd(runCommand), scopeTimeoutMs: 200 })
+      expect(starts()).toBe(1)
+    })
+
+    it('starts it again in a scope when the first one found the lock still held', async () => {
+      const marker = join(box.root, 'ran')
+      const path = script(`if [ -e ${marker} ]; then exec ${binary} "$@"; fi\n: > ${marker}\nexit 0`)
+      await ensure({ binary: path, env: withSystemd(runCommand) })
+      expect(calls()).toHaveLength(2)
+    })
+
+    it('fails at once when the binary fails in both ways', async () => {
+      const env = withSystemd(runCommand)
+      await expect(ensure({ binary: failingBinary, env })).rejects.toMatchObject({ code: 'connection_failed' })
+      expect(calls()).toHaveLength(1)
+    })
+
+    it('does without what is missing', async () => {
+      const env = withSystemd(runCommand)
+      await ensure({ binary: counted(), env: { ...env, XDG_RUNTIME_DIR: box.root } })
+      expect(existsSync(join(box.root, 'calls'))).toBe(false)
+      const other = { TERMO_RUNTIME_DIR: join(box.root, 'run2'), TERMO_DATA_DIR: join(box.root, 'data2') }
+      await ensure({ env: { ...env, ...other, PATH: '/nonexistent' } })
+      expect(existsSync(join(box.root, 'calls'))).toBe(false)
     })
   })
 
