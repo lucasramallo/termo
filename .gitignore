@@ -1,2 +1,7 @@
 .lokke/state/
 .superpowers/
+
+target/
+node_modules/
+app/out/
+*.tsbuildinfo
