@@ -18,7 +18,11 @@ done
 case "$home_dir" in *%*) fail "O caminho não pode ter %: $home_dir" ;; esac
 check_destinations
 
-mkdir -p -- "$install_root" "$(dirname -- "$launcher")" "$(dirname -- "$desktop_file")"
+mkdir -p -- "$(dirname -- "$install_root")" "$(dirname -- "$launcher")" "$(dirname -- "$desktop_file")"
+# Private, as the engine makes it for its data.
+[ -d "$install_root" ] || mkdir -m 700 -- "$install_root"
+take_lock
+remove_unfinished
 
 # Copied beside the installation and swapped by renaming: a copy that fails
 # leaves the old version as it was.
@@ -28,7 +32,7 @@ old_dir="$app_dir.old.$$"
 temporary=()
 cleanup() {
   # Put the old version back if the swap stopped half way.
-  if [ ! -e "$app_dir" ] && [ -d "$old_dir" ]; then mv -- "$old_dir" "$app_dir"; fi
+  if [ ! -e "$app_dir" ] && [ -d "$old_dir" ]; then mv -T -- "$old_dir" "$app_dir"; fi
   remove_marked "$new_dir"
   if [ "${#temporary[@]}" -gt 0 ]; then rm -f -- "${temporary[@]}"; fi
 }
@@ -38,11 +42,14 @@ cp -a -- "$source_dir/." "$new_dir/"
 cp -- "$repo/app/build/icon.svg" "$new_dir/termo.svg"
 chmod 755 -- "$new_dir"
 
+# `-T`, or a directory in the way would take the other one inside.
+updated=no
 if [ -e "$app_dir" ]; then
   [ ! -e "$old_dir" ] || fail "Já existe: $old_dir"
-  mv -- "$app_dir" "$old_dir"
+  mv -T -- "$app_dir" "$old_dir"
+  updated=yes
 fi
-mv -- "$new_dir" "$app_dir"
+mv -T -- "$new_dir" "$app_dir"
 
 # Written aside and renamed, so that they are never half written.
 temporary+=("$launcher.tmp.$$")
@@ -72,14 +79,19 @@ mv -f -- "$desktop_file.tmp.$$" "$desktop_file"
 
 # Old versions, this one and any left by earlier updates. One that is still
 # running keeps its files until a later installation.
-for old in "$app_dir".old.*; do
-  [ -d "$old" ] || continue
-  if ! in_use "$old"; then remove_marked "$old"; fi
-done
+old_in_use=no
+while IFS= read -r old; do
+  [ -n "$old" ] || continue
+  if in_use "$old"; then old_in_use=yes; else remove_marked "$old"; fi
+done <<<"$(generated_dirs old)"
 
-echo "Termo instalado em $app_dir"
-echo "Abra pelo menu de aplicativos ou com: $launcher"
-if in_use "$app_dir".old.* ; then
-  echo "A versão anterior ainda está em execução. Feche a janela e abra o Termo de novo."
-  echo "As sessões abertas continuam no motor antigo até ele encerrar (veja o README)."
+if [ "$updated" = yes ]; then
+  echo "Termo atualizado em $app_dir"
+  echo "Se o Termo estiver aberto, feche a janela e abra de novo para usar a versão nova."
+else
+  echo "Termo instalado em $app_dir"
+  echo "Abra pelo menu de aplicativos ou com: $launcher"
+fi
+if [ "$old_in_use" = yes ]; then
+  echo "A versão anterior ainda está em execução. As sessões abertas continuam no motor antigo até ele encerrar (veja o README)."
 fi

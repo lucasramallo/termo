@@ -11,6 +11,12 @@ if { [ -e "$app_dir" ] || [ -L "$app_dir" ]; } && ! is_marked_dir "$app_dir"; th
   fail "$app_dir existe e não é uma instalação do Termo. Nada foi alterado."
 fi
 
+if [ -d "$install_root" ]; then take_lock; fi
+mapfile -t dirs <<<"$app_dir"$'\n'"$(generated_dirs old)"
+if app_is_open "${dirs[@]}"; then
+  fail "O Termo está aberto. Feche a janela e rode de novo. Nada foi alterado."
+fi
+
 found=no
 for file in "$launcher" "$desktop_file"; do
   if is_marked_file "$file"; then
@@ -20,12 +26,13 @@ for file in "$launcher" "$desktop_file"; do
     echo "Mantido, não foi criado pelo instalador do Termo: $file"
   fi
 done
-for dir in "$app_dir" "$app_dir".old.* "$app_dir".new.*; do
+for dir in "${dirs[@]}"; do
   if is_marked_dir "$dir"; then
     remove_marked "$dir"
     found=yes
   fi
 done
+remove_unfinished
 
 if [ "$found" = yes ]; then
   echo "Termo desinstalado."
