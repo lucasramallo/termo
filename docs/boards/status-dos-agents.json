@@ -12,11 +12,11 @@
     { "id": "notif", "type": "ext", "label": "Notificações do sistema", "tech": "libnotify no Fedora", "notes": "", "x": 1040, "y": 280 }
   ],
   "edges": [
-    { "id": "e1", "from": "agent", "to": "plugin", "label": "evento", "dashed": true },
-    { "id": "e2", "from": "plugin", "to": "hook", "label": "JSON no stdin", "dashed": true },
-    { "id": "e3", "from": "hook", "to": "motor", "label": "agent.event", "dashed": true },
     { "id": "e4", "from": "motor", "to": "main", "label": "session.updated", "dashed": false },
     { "id": "e5", "from": "main", "to": "ui", "label": "IPC", "dashed": false },
-    { "id": "e6", "from": "main", "to": "notif", "label": "avisa", "dashed": true }
+    { "id": "e7", "from": "agent", "to": "plugin", "label": "evento", "dashed": false },
+    { "id": "e8", "from": "plugin", "to": "hook", "label": "JSON no stdin", "dashed": false },
+    { "id": "e9", "from": "hook", "to": "motor", "label": "agent.report", "dashed": false },
+    { "id": "e10", "from": "main", "to": "notif", "label": "avisa", "dashed": false }
   ]
 }

@@ -48,6 +48,8 @@ Feche o Termo antes: com a janela aberta, o script avisa e não remove nada. Ele
 | Ação | Linux | macOS |
 | --- | --- | --- |
 | Nova sessão | Ctrl+Shift+T | Cmd+T |
+| Buscar sessão, projeto ou ação | Ctrl+Shift+K | Cmd+K |
+| Ir para a próxima sessão que precisa de você | Ctrl+Shift+J | Cmd+J |
 | Tirar do painel (a sessão continua) | Ctrl+Shift+W | Cmd+W |
 | Focar em um painel ou voltar à grade | Ctrl+Shift+M | Cmd+M |
 | Ir para o painel 1 a 4 | Alt+1 a Alt+4 | Cmd+1 a Cmd+4 |
@@ -57,12 +59,25 @@ Feche o Termo antes: com a janela aberta, o script avisa e não remove nada. Ele
 | Renomear a sessão selecionada na lateral | F2 | F2 |
 | Abrir um link do terminal | Ctrl+clique | Cmd+clique |
 
+## Status dos agents
+
+O Termo mostra quando o Claude Code ou o Codex precisa de você, trabalha, termina ou falha. O status vem do próprio agent, por um plugin que você ativa na tela **Agora** ou em **Configurações**. Funciona também com `claude` ou `codex` digitado em um Terminal do Termo.
+
+- **Claude Code:** clique em "Ativar" e abra uma sessão nova.
+- **Codex:** clique em "Ativar", abra o Codex, digite `/hooks` e aprove os avisos do Termo. O status aparece a partir do primeiro pedido.
+
+Ativar altera `~/.claude` ou `~/.codex`, pelos comandos de plugin do próprio agent. "Remover", em Configurações, desfaz a instalação e mantém seus outros plugins e hooks. Remova os avisos antes de desinstalar o Termo.
+
+Dentro do Termo, o Codex roda com `--no-daemon`: sem isso, ele usa um servidor compartilhado com os outros terminais, e o status poderia ir para a sessão errada. Dá para desligar em Configurações, mas o Codex fica sem status.
+
+O status não aparece dentro do `tmux`, no Windows, nem com `codex` digitado em um shell que não seja o bash.
+
 ## Onde ficam os dados
 
 | | Linux | macOS |
 | --- | --- | --- |
-| Projetos (`projects.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
-| Disposição dos painéis (`layout.json`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
+| Projetos (`projects.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
+| Disposição dos painéis (`layout.json`) e plugins de status (`agent-plugins`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
 
 No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não grava log em arquivo: para ver as mensagens dela, abra pelo terminal com `~/.local/bin/termo`.
 
