@@ -57,7 +57,10 @@ const api: TermoApi = {
   onOpenSession(callback) {
     const take = async () => {
       const id: number | undefined = await ipcRenderer.invoke(channels.requestedSession)
-      if (id !== undefined) callback(id)
+      if (id === undefined) return
+      callback(id)
+      // Only now: a page being reloaded never gets here, and the next one asks again.
+      ipcRenderer.send(channels.openedSession, id)
     }
     const stop = listen(channels.openSession, () => void take())
     void take()

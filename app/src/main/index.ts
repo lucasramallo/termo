@@ -69,7 +69,7 @@ const link = new DaemonLink({
 })
 
 function createWindow(): void {
-  const window = new BrowserWindow(windowOptions())
+  const window = new BrowserWindow(windowOptions(app.commandLine.getSwitchValue('ozone-platform') !== 'headless'))
   mainWindow = window
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

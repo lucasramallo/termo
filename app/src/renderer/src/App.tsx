@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect } from 'react'
 import type { Session } from '../../shared/api'
+import { Alerts } from './components/Alerts'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { EmptyState } from './components/EmptyState'
@@ -20,6 +21,8 @@ export function App({ store }: { store: Store }) {
   useKeptFocus(store)
   return (
     <StoreContext value={store}>
+      {/* First, so that the buttons over it are left out of what drags. */}
+      <div className="drag-area" />
       <Sidebar />
       <main>
         <ConnectionBanner />
@@ -27,6 +30,7 @@ export function App({ store }: { store: Store }) {
       </main>
       <Dialogs />
       <Toast />
+      <Alerts />
     </StoreContext>
   )
 }

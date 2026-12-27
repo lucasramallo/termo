@@ -55,7 +55,7 @@ describe('ipc', () => {
       ipcMain: { handle: register, on: register },
       window: () => window,
       link: currentLink as DaemonLink,
-      notifications: { takeRequested: record('takeRequested', 7) },
+      notifications: { requestedSession: record('requestedSession', 7), opened: record('opened') },
       plugins: { states: record('states', states), install: record('install', ok), remove: record('remove', ok) },
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
@@ -149,7 +149,9 @@ describe('ipc', () => {
   it('forwards what was seen, and gives the session asked for in a notification', () => {
     invoke(channels.seen, 3)
     expect(invoke(channels.requestedSession)).toBe(7)
-    expect(calls).toEqual([['seen', 3], ['takeRequested']])
+    invoke(channels.openedSession, 7)
+    invoke(channels.openedSession, 'x')
+    expect(calls).toEqual([['seen', 3], ['requestedSession'], ['opened', 7]])
   })
 
   it('forwards what is for the agents and the settings, and nothing else with it', async () => {

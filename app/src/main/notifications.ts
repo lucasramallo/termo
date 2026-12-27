@@ -2,22 +2,15 @@
 // person, and this decides whether to show it outside the window.
 
 import type { Notification } from 'electron'
-import type { AgentName, AgentStatus, DaemonEvent, EngineSnapshot, Session } from '../shared/protocol'
+import { attentionText } from '../shared/attention'
+import type { AgentStatus, DaemonEvent, EngineSnapshot, Session } from '../shared/protocol'
 
 export interface NotificationsOptions {
   Notification: typeof Notification
   /** `none` without a window; `active` if the person is in it. */
   window(): 'none' | 'active' | 'inactive'
-  /** After a click: `takeRequested` has the session to open. */
+  /** After a click: `requestedSession` has the session to open. */
   onRequest(): void
-}
-
-const names: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex' }
-
-const happenings: Partial<Record<AgentStatus, string>> = {
-  needs: 'precisa de você',
-  done: 'terminou',
-  failed: 'falhou'
 }
 
 export class Notifications {
@@ -65,11 +58,17 @@ export class Notifications {
     }
   }
 
-  /** The session that the person asked for, once. It waits for a page that is loading. */
-  takeRequested(): number | undefined {
-    const id = this.requested
-    this.requested = undefined
-    return id
+  /**
+   * The session that the person asked for. It waits for a page that is loading,
+   * and goes on waiting if the page that asks is gone before opening it.
+   */
+  requestedSession(): number | undefined {
+    return this.requested
+  }
+
+  /** The page has it. */
+  opened(id: number): void {
+    if (this.requested === id) this.requested = undefined
   }
 
   /** When the engine is gone: the next one uses the same ids. */
@@ -86,15 +85,15 @@ export class Notifications {
 
   private notify(id: number, status: AgentStatus): void {
     const session = this.sessions.get(id)
-    const happened = happenings[status]
-    if (!session?.agent || happened === undefined) return
+    const title = session?.agent && attentionText(session.agent.name, status)
+    if (!title) return
     // It tells of something that is over.
     this.close(id)
     const { Notification } = this.options
     if (this.options.window() !== 'inactive' || !Notification.isSupported()) return
 
     const notification = new Notification({
-      title: `${names[session.agent.name]} ${happened}`,
+      title,
       body: [this.projects.get(session.projectId), session.title].filter(Boolean).join(' · ')
     })
     const release = () => {

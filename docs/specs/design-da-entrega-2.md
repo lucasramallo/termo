@@ -46,6 +46,10 @@ Sem informação do agent, nenhum status aparece. O Termo não tenta adivinhar.
 
 **Notificações.** Saem quando uma sessão precisa de você, termina ou falha, e a janela não está ativa. O texto traz agent, projeto e título da sessão, sem o conteúdo da conversa. Clicar abre a sessão. Uma notificação nova substitui a anterior da mesma sessão.
 
+**Avisos dentro do Termo.** Os mesmos acontecimentos aparecem em um cartão no canto superior direito, se a sessão não for a que está em foco. Clicar abre a sessão. "Precisa de você" fica até ser visto, respondido ou dispensado; os outros somem em 8 segundos, contados só com a janela ativa. São até três por vez, e nenhum aparece na tela Agora, que já mostra tudo.
+
+**Topo da janela.** O Termo não usa a barra de título do sistema. O topo do app serve para arrastar a janela, e os botões do sistema ficam sobre ele, nas cores do Termo.
+
 **Busca.** Encontra projetos, sessões e ações, como abrir uma sessão nova.
 
 ### Atalhos

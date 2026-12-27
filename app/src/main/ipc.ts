@@ -14,7 +14,7 @@ export interface IpcDependencies {
   ipcMain: Pick<IpcMain, 'handle' | 'on'>
   window(): BrowserWindow | undefined
   link: DaemonLink
-  notifications: Pick<Notifications, 'takeRequested'>
+  notifications: Pick<Notifications, 'requestedSession' | 'opened'>
   plugins: Pick<AgentActivation, 'states' | 'install' | 'remove'>
   /** Where the layout is kept. */
   dataDir: string
@@ -54,7 +54,7 @@ export function registerIpc(deps: IpcDependencies): void {
 
   handle(channels.state, invalid, () => link.state())
   handle(channels.connectionStatus, null, () => link.status)
-  handle(channels.requestedSession, undefined, () => deps.notifications.takeRequested())
+  handle(channels.requestedSession, undefined, () => deps.notifications.requestedSession())
   handle(channels.restartDaemon, invalid, () => link.connect())
 
   handle(channels.addProject, invalid, async (): Promise<Result<Project | null>> => {
@@ -97,6 +97,9 @@ export function registerIpc(deps: IpcDependencies): void {
 
   on(channels.detach, (id) => {
     if (isId(id)) link.detach(id)
+  })
+  on(channels.openedSession, (id) => {
+    if (isId(id)) deps.notifications.opened(id)
   })
   on(channels.seen, (id) => {
     if (isId(id)) link.seen(id)

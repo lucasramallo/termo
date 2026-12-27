@@ -1,0 +1,73 @@
+import { useEffect, useState } from 'react'
+import { attentionText } from '../../../shared/attention'
+import { type Alert, useStore } from '../state/store'
+import { Icon } from './Icon'
+import { StatusGlyph } from './StatusGlyph'
+
+const ALERT_MS = 8000
+/** The side bar shows the others. */
+const MOST = 3
+
+/**
+ * What the agents of the other sessions did, over the panes. Always on the page:
+ * screen readers only announce changes to what was there.
+ */
+export function Alerts() {
+  const { alerts, view } = useStore().state
+  // Agora already has all of it.
+  const shown = view === 'now' ? [] : alerts.slice(-MOST).reverse()
+  return (
+    <ul className="alerts" aria-label="Notificações" aria-live="polite">
+      {shown.map((alert) => (
+        <AlertCard key={alert.key} alert={alert} />
+      ))}
+    </ul>
+  )
+}
+
+function AlertCard({ alert }: { alert: Alert }) {
+  const { state, actions } = useStore()
+  const { key, id, status } = alert
+  const session = state.sessions.find((session) => session.id === id)
+  const project = state.projects.find((project) => project.id === session?.projectId)
+  const [held, setHeld] = useState(false)
+
+  // A request stays until it is answered. The time of the others only counts
+  // with the person here, and not while they are at it.
+  const leaves = status !== 'needs' && state.windowActive && !held
+  useEffect(() => {
+    if (!leaves) return
+    const timer = setTimeout(() => actions.dismissAlert(key), ALERT_MS)
+    return () => clearTimeout(timer)
+  }, [leaves, actions, key])
+
+  if (!session?.agent) return null
+  const text = attentionText(session.agent.name, status)
+  return (
+    <li
+      className="alert"
+      data-status={status}
+      onMouseEnter={() => setHeld(true)}
+      onMouseLeave={() => setHeld(false)}
+      onFocus={() => setHeld(true)}
+      onBlur={() => setHeld(false)}
+    >
+      <button className="alert-open" title="Abrir a sessão" onClick={() => actions.showSession(id)}>
+        <StatusGlyph status={status} size={16} decorative />
+        <span className="alert-text">
+          <strong>{text}</strong>
+          <span>{[project?.name, session.title].filter(Boolean).join(' · ')}</span>
+          {status === 'needs' && session.agent.detail && <code>{session.agent.detail}</code>}
+        </span>
+      </button>
+      <button
+        className="icon-button"
+        aria-label={`Dispensar: ${text}`}
+        title="Dispensar"
+        onClick={() => actions.dismissAlert(key)}
+      >
+        <Icon name="close" size={12} />
+      </button>
+    </li>
+  )
+}

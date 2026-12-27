@@ -10,6 +10,11 @@ describe('windowOptions', () => {
     })
   })
 
+  it('has only the buttons of the system over the page', () => {
+    expect(windowOptions()).toMatchObject({ titleBarStyle: 'hidden', titleBarOverlay: { color: '#050506' } })
+    expect(windowOptions(false).titleBarOverlay).toBeUndefined()
+  })
+
   it('goes on processing the output while minimized', () => {
     expect(windowOptions().webPreferences?.backgroundThrottling).toBe(false)
   })

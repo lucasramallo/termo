@@ -26,6 +26,9 @@
   --failed: #ff7a70;
   --idle: #77777d;
   --mono: 'Geist Mono', ui-monospace, monospace;
+  /* What the buttons of the window take from the top. They are on the left on macOS. */
+  --controls-left: env(titlebar-area-x, 0px);
+  --controls-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
   color-scheme: dark;
 }
 
@@ -45,6 +48,26 @@ body {
   display: flex;
   height: 100vh;
   overflow: hidden;
+}
+/* In place of the title bar of the system. */
+.drag-area {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 64px;
+  /* It is over what is there, which takes the clicks. */
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+button,
+input,
+select,
+a,
+dialog,
+.menu,
+.banner {
+  -webkit-app-region: no-drag;
 }
 h1,
 h2,
@@ -214,7 +237,7 @@ button[aria-disabled] {
   align-items: center;
   gap: 10px;
   height: 64px;
-  padding: 0 12px 0 22px;
+  padding: 0 12px 0 calc(22px + var(--controls-left));
   font-weight: 500;
 }
 .brand .name {
@@ -455,7 +478,7 @@ main {
   align-items: center;
   gap: 10px;
   height: 64px;
-  padding: 0 18px 0 6px;
+  padding: 0 calc(18px + var(--controls-right)) 0 6px;
 }
 .top-bar h1 {
   overflow: hidden;
@@ -513,7 +536,7 @@ main {
   flex: none;
   align-items: center;
   gap: 12px;
-  margin: 12px 12px 0 0;
+  margin: 12px calc(12px + var(--controls-right)) 0 0;
   padding: 10px 10px 10px 16px;
   border: 1px solid #30281b;
   border-radius: 13px;
@@ -1321,6 +1344,72 @@ dialog[open]:has(> .search) {
 }
 
 /* Toasts */
+/* Over the panes, away from where the agents are typed to. */
+.alerts {
+  position: fixed;
+  z-index: 1;
+  top: 76px;
+  right: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 340px;
+}
+.alert {
+  display: flex;
+  align-items: flex-start;
+  border: 1px solid #333338;
+  border-radius: 14px;
+  background: #1c1c1f;
+  box-shadow: 0 16px 40px rgb(0 0 0 / 70%);
+  animation: arrive 0.18s ease-out;
+}
+.alert[data-status='needs'] {
+  background: linear-gradient(rgb(245 170 60 / 12%), rgb(245 170 60 / 12%)), #1c1c1f;
+}
+.alert:hover {
+  border-color: var(--line-focused);
+}
+.alert-open {
+  display: flex;
+  flex: 1;
+  gap: 11px;
+  min-width: 0;
+  padding: 12px 4px 12px 14px;
+  border-radius: 14px;
+}
+.alert-open .status-glyph {
+  margin-top: 2px;
+}
+.alert-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-3);
+}
+.alert-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.alert-text strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.alert-text code {
+  margin-top: 4px;
+  color: var(--ink-2);
+  font: 12px / 18px var(--mono);
+}
+.alert .icon-button {
+  margin: 8px 8px 0 0;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
 .toasts {
   position: fixed;
   z-index: 1;
@@ -1349,6 +1438,7 @@ dialog[open]:has(> .search) {
 }
 @media (prefers-reduced-motion: reduce) {
   .toast,
+  .alert,
   .status-glyph[data-status='working'] circle {
     animation: none;
   }

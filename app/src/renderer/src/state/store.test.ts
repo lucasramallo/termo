@@ -42,6 +42,46 @@ describe('store', () => {
     vi.restoreAllMocks()
   })
 
+  describe('alerts', () => {
+    const call = (id: number, status: 'needs' | 'done' | 'failed') => {
+      termo.update(id, { ...withAgent(status), unread: true })
+      termo.emit({ event: 'session.attention', data: { id, status } })
+    }
+    const alerts = () => getState().alerts.map(({ id, status }) => [id, status])
+
+    it('tells of the sessions that are not in front of the person, one time each', async () => {
+      await start()
+      call(1, 'done')
+      expect(alerts()).toEqual([])
+      call(2, 'needs')
+      call(4, 'failed')
+      call(2, 'done')
+      expect(alerts()).toEqual([
+        [4, 'failed'],
+        [2, 'done']
+      ])
+    })
+
+    it('takes them away once seen, answered, closed or dismissed', async () => {
+      await start()
+      call(2, 'needs')
+      call(3, 'needs')
+      call(4, 'needs')
+      actions.showSession(2)
+      expect(alerts()).toEqual([
+        [3, 'needs'],
+        [4, 'needs']
+      ])
+      termo.update(3, withAgent('working'))
+      expect(alerts()).toEqual([[4, 'needs']])
+      actions.dismissAlert(getState().alerts[0]!.key)
+      expect(alerts()).toEqual([])
+      call(4, 'done')
+      termo.emit({ event: 'session.closed', data: { id: 4 } })
+      expect(alerts()).toEqual([])
+    })
+  })
+
   describe('loading', () => {
     it('loads the state once and prunes the layout against it', async () => {
       termo.layout = layout({ projectId: 'gone', open: ['gone', 'b'], panes: { a: [2, 99], gone: [1] } })

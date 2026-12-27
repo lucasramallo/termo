@@ -121,6 +121,7 @@ export const channels = {
   installPlugin: 'termo:install-plugin',
   removePlugin: 'termo:remove-plugin',
   // Fire and forget.
+  openedSession: 'termo:opened-session',
   seen: 'termo:seen',
   resize: 'termo:resize',
   detach: 'termo:detach',

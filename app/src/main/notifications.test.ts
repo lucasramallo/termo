@@ -143,25 +143,28 @@ describe('Notifications', () => {
     expect(states()).toEqual(['closed'])
   })
 
-  it('asks once for the session clicked', () => {
+  it('asks for the session clicked until a page has it', () => {
     attention(1, 'needs')
     attention(2, 'needs')
-    expect(notifications.takeRequested()).toBeUndefined()
+    expect(notifications.requestedSession()).toBeUndefined()
     created[1]!.emit('click')
     expect(requests).toBe(1)
     expect(states()).toEqual(['shown', 'closed'])
-    expect(notifications.takeRequested()).toBe(2)
-    expect(notifications.takeRequested()).toBeUndefined()
+    expect(notifications.requestedSession()).toBe(2)
+    notifications.opened(1)
+    expect(notifications.requestedSession()).toBe(2)
+    notifications.opened(2)
+    expect(notifications.requestedSession()).toBeUndefined()
   })
 
   it('takes a click on a session that has just been closed, but not of another engine', () => {
     attention(1, 'needs')
     notifications.receive({ event: 'session.closed', data: { id: 1 } })
     created[0]!.emit('click')
-    expect(notifications.takeRequested()).toBe(1)
+    expect(notifications.requestedSession()).toBe(1)
     created[0]!.emit('click')
     notifications.forget()
-    expect(notifications.takeRequested()).toBeUndefined()
+    expect(notifications.requestedSession()).toBeUndefined()
   })
 
   it('goes on after one that failed', () => {

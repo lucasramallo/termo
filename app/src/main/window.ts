@@ -1,7 +1,8 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
 import { join } from 'node:path'
 
-export function windowOptions(): BrowserWindowConstructorOptions {
+/** `onScreen` is false for the platform without one, of the tests, where Electron crashes with the buttons. */
+export function windowOptions(onScreen = true): BrowserWindowConstructorOptions {
   return {
     title: 'Termo',
     width: 1200,
@@ -10,6 +11,10 @@ export function windowOptions(): BrowserWindowConstructorOptions {
     minWidth: 800,
     minHeight: 480,
     backgroundColor: '#050506',
+    // The page draws its top, where the window is dragged by. The system draws
+    // only the buttons over it, so they work whatever the page is doing.
+    titleBarStyle: 'hidden',
+    ...(onScreen && { titleBarOverlay: { color: '#050506', symbolColor: '#c9c9cd', height: 63 } }),
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,

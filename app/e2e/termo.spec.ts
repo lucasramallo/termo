@@ -662,6 +662,19 @@ test('shows in the side bar that an agent of another project needs the person', 
     .toMatchObject({ unread: false, agent: { status: 'needs', detail: 'sh deploy.sh' } })
 })
 
+test('tells in the window what the agent of another project needs, and opens it', async ({ termo }) => {
+  const agent = await leaveAgentWorking(termo)
+  const { page } = termo
+  const alerts = page.getByRole('list', { name: 'Notificações' }).getByRole('listitem')
+  await expect(alerts).toHaveCount(0)
+  termo.cue(agent, DEPLOY)
+  await expect(alerts).toHaveText(['Claude Code precisa de vocêapi · deploysh deploy.sh'])
+  await alerts.getByRole('button', { name: /^Claude Code precisa de você/ }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'api' })).toBeVisible()
+  await expect(termo.pane('deploy').locator('textarea')).toBeFocused()
+  await expect(alerts).toHaveCount(0)
+})
+
 test('notifies out of the window, and a click opens the session to answer', async ({ termo }) => {
   const agent = await leaveAgentWorking(termo)
   await leaveWindow(termo)

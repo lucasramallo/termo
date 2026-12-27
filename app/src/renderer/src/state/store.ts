@@ -4,6 +4,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type {
   AgentName,
+  AgentStatus,
   DaemonEvent,
   EngineSnapshot,
   Layout,
@@ -29,6 +30,14 @@ export type DialogState =
   | { type: 'remove-project'; id: string }
   | { type: 'settings' }
   | { type: 'search' }
+
+/** Something that an agent did in a session that is not in front of the person. */
+export interface Alert {
+  key: number
+  /** Of the session. */
+  id: number
+  status: AgentStatus
+}
 
 /** The plugins that make the agents tell their status. */
 export interface Plugins {
@@ -70,6 +79,8 @@ export interface State extends EngineState {
   maximized: boolean
   dialog: DialogState | null
   toast: { id: number; text: string } | null
+  /** From the oldest to the newest, one for each session at most. */
+  alerts: Alert[]
   /** Grows when the focus should go to the terminal of the focused pane. */
   focusRequest: number
   /** The window has the focus and its page is visible. */
@@ -96,6 +107,7 @@ const initial: State = {
   maximized: false,
   dialog: null,
   toast: null,
+  alerts: [],
   focusRequest: 0,
   windowActive: false
 }
@@ -178,6 +190,7 @@ export function createStore(api: TermoApi) {
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let toasts = 0
+  let alertKeys = 0
 
   /** The last question about the plugins: the answers to others are old. */
   let check: Promise<void> | undefined
@@ -190,6 +203,11 @@ export function createStore(api: TermoApi) {
     state = { ...state, ...change }
     // With a single pane there is nothing to come back to.
     if (state.maximized && currentPanes(state).length < 2) state.maximized = false
+    // Seen, answered, or gone.
+    const viewed = viewedSession(state)
+    const stands = ({ id, status }: Alert) =>
+      id !== viewed && state.sessions.some((other) => other.id === id && other.unread && other.agent?.status === status)
+    if (!state.alerts.every(stands)) state.alerts = state.alerts.filter(stands)
     if (layoutLoaded && state.layout !== before.layout) {
       clearTimeout(saveTimer)
       saveTimer = setTimeout(saveNow, SAVE_DELAY_MS)
@@ -297,6 +315,12 @@ export function createStore(api: TermoApi) {
     }
     // Without a load under way the state is still to be asked for.
     if (state.phase !== 'ready') return
+    if (event.event === 'session.attention') {
+      const { id, status } = event.data
+      if (id === viewedSession(state) || !state.sessions.some((other) => other.id === id && other.unread)) return
+      alertKeys += 1
+      return set({ alerts: [...state.alerts.filter((alert) => alert.id !== id), { key: alertKeys, id, status }] })
+    }
     const engine = applyEvent(state, event)
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
@@ -418,6 +442,10 @@ export function createStore(api: TermoApi) {
 
     groupNow(nowGroup: State['nowGroup']): void {
       set({ nowGroup })
+    },
+
+    dismissAlert(key: number): void {
+      set({ alerts: state.alerts.filter((alert) => alert.key !== key) })
     },
 
     openSettings(): void {
