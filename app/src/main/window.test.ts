@@ -9,6 +9,10 @@ describe('windowOptions', () => {
       nodeIntegration: false
     })
   })
+
+  it('goes on processing the output while minimized', () => {
+    expect(windowOptions().webPreferences?.backgroundThrottling).toBe(false)
+  })
 })
 
 describe('isAllowedNavigation', () => {

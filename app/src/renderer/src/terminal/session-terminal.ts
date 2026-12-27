@@ -1,0 +1,251 @@
+// The xterm.js terminal of a session: what it shows comes from the engine, and
+// what is typed goes back to it.
+
+import { FitAddon } from '@xterm/addon-fit'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
+import { WebLinksAddon } from '@xterm/addon-web-links'
+import { WebglAddon } from '@xterm/addon-webgl'
+import { Terminal } from '@xterm/xterm'
+import type { SessionKind, TermoApi } from '../../../shared/api'
+import { keymap } from './keymap'
+import { OutputStream } from './output-stream'
+import { PtySize } from './pty-size'
+import { appearance, FONT_FAMILY, themeFor } from './theme'
+
+const RESIZE_DELAY_MS = 50
+/** The engine drops input without telling when more than 16 MiB are waiting. */
+const MAX_PASTE_BYTES = 8 * 1024 * 1024
+/** Aborts a sequence cut in half, then resets the terminal. */
+const RESET = Uint8Array.from([0x18, 0x1b, 0x63])
+
+export interface SessionTerminalOptions {
+  api: TermoApi
+  id: number
+  kind: SessionKind
+  /** Where it is drawn. Without a size, as in a hidden pane, it waits. */
+  container: HTMLElement
+  /** It is on the page and can take the focus. */
+  onOpen: () => void
+  /** Something to tell the person. */
+  onError: (message: string) => void
+}
+
+let fonts: Promise<unknown> | undefined
+
+/** Every subset, since WebGL keeps the first drawing of each character. */
+function loadFonts(): Promise<unknown> {
+  const faces = [...document.fonts].filter(({ family }) => family.replaceAll(/["']/g, '') === FONT_FAMILY)
+  fonts ??= Promise.allSettled(faces.map((face) => face.load()))
+  return fonts
+}
+
+function isTooLarge(text: string): boolean {
+  // A UTF-16 unit takes one to three bytes in UTF-8.
+  if (text.length * 3 <= MAX_PASTE_BYTES) return false
+  return text.length > MAX_PASTE_BYTES || new TextEncoder().encode(text).length > MAX_PASTE_BYTES
+}
+
+export class SessionTerminal {
+  private readonly options: SessionTerminalOptions
+  private readonly terminal: Terminal
+  private readonly fitAddon = new FitAddon()
+  private readonly size: PtySize
+  private readonly stream: OutputStream
+  private readonly observer = new ResizeObserver(() => this.fitSoon())
+  private webgl: WebglAddon | undefined
+  private fitTimer: ReturnType<typeof setTimeout> | undefined
+  private stopOutput: (() => void) | undefined
+  /** The history ended with the pane hidden: the repaint waits for it to be back. */
+  private repaintPending = false
+  /** Of the screen when it was last fitted. */
+  private scale = 0
+  private exited = false
+  private disposed = false
+
+  constructor(options: SessionTerminalOptions) {
+    this.options = options
+    const { api, id } = options
+    const openLink = (event: MouseEvent, url: string) => {
+      if (api.platform === 'darwin' ? event.metaKey : event.ctrlKey) api.openLink(url)
+    }
+    const hover = (_: MouseEvent, url: string) => {
+      options.container.title = `${url}\n${api.platform === 'darwin' ? 'Cmd' : 'Ctrl'}+clique para abrir`
+    }
+    const leave = () => options.container.removeAttribute('title')
+
+    const terminal = new Terminal({
+      ...appearance,
+      theme: themeFor({ focused: false, exited: false }),
+      scrollback: 10000,
+      // The Unicode versions are still a proposal in xterm.js.
+      allowProposedApi: true,
+      linkHandler: { activate: openLink, hover, leave }
+    })
+    this.terminal = terminal
+    terminal.loadAddon(this.fitAddon)
+    terminal.loadAddon(new Unicode11Addon())
+    terminal.unicode.activeVersion = '11'
+    terminal.loadAddon(new WebLinksAddon(openLink, { hover, leave }))
+    terminal.attachCustomKeyEventHandler((event) => this.handleKey(event))
+
+    this.size = new PtySize((cols, rows) => {
+      if (!this.exited) api.resize(id, cols, rows)
+    })
+    this.stream = new OutputStream({
+      write: (data, done) => terminal.write(data, done),
+      // `terminal.reset()` would go ahead of what is waiting to be processed.
+      reset: (done) => terminal.write(RESET, done),
+      ack: (offset) => api.ack(id, offset),
+      onReplayed: () => {
+        this.repaintPending = true
+        this.repaint()
+      }
+    })
+    terminal.onData((data) => {
+      if (this.stream.acceptsInput) api.input(id, data)
+    })
+    terminal.onBinary((data) => {
+      if (this.stream.acceptsInput) api.input(id, Uint8Array.from(data, (char) => char.charCodeAt(0)))
+    })
+    // On a screen with another scale the cells change, but not the pane. xterm.js
+    // draws again by then, already with the new cells.
+    terminal.onRender(() => {
+      if (window.devicePixelRatio !== this.scale) this.fitSoon()
+    })
+    // Before xterm.js, so that every way of pasting has the same limit.
+    options.container.addEventListener('paste', this.handlePaste, true)
+
+    void this.open()
+  }
+
+  focus(): void {
+    this.terminal.focus()
+  }
+
+  /** What a session that exited shows stays, but there is nobody to type to. */
+  update(state: { focused: boolean; exited: boolean }): void {
+    this.exited = state.exited
+    this.terminal.options.disableStdin = state.exited
+    this.terminal.options.theme = themeFor(state)
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    clearTimeout(this.fitTimer)
+    this.observer.disconnect()
+    this.options.container.removeEventListener('paste', this.handlePaste, true)
+    this.size.dispose()
+    this.stream.dispose()
+    if (this.stopOutput) {
+      this.stopOutput()
+      this.options.api.detach(this.options.id)
+    }
+    this.releaseWebgl()
+    this.terminal.dispose()
+  }
+
+  private async open(): Promise<void> {
+    // The size of a cell is measured once, when it opens.
+    await loadFonts()
+    if (this.disposed) return
+    const { container, onOpen } = this.options
+    this.terminal.open(container)
+    this.terminal.textarea?.setAttribute('aria-label', 'Terminal')
+    this.loadWebgl()
+    this.observer.observe(container)
+    this.fit()
+    onOpen()
+  }
+
+  private loadWebgl(): void {
+    const addon = new WebglAddon()
+    try {
+      this.terminal.loadAddon(addon)
+    } catch {
+      // Without WebGL, xterm.js goes on with its default renderer.
+      addon.dispose()
+      return
+    }
+    this.webgl = addon
+    addon.onContextLoss(() => {
+      this.releaseWebgl()
+      // The cells of the default renderer have another width.
+      this.fitSoon()
+    })
+  }
+
+  /** The page can only have a few contexts, and would keep this one until it is collected. */
+  private releaseWebgl(): void {
+    if (!this.webgl) return
+    const canvases = [...this.options.container.querySelectorAll('canvas')]
+    this.webgl.dispose()
+    this.webgl = undefined
+    for (const canvas of canvases) canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext()
+  }
+
+  private get visible(): boolean {
+    const { clientWidth, clientHeight } = this.options.container
+    return clientWidth > 0 && clientHeight > 0
+  }
+
+  private fitSoon(): void {
+    clearTimeout(this.fitTimer)
+    this.fitTimer = setTimeout(() => this.fit(), RESIZE_DELAY_MS)
+  }
+
+  private fit(): void {
+    if (!this.visible) return
+    this.scale = window.devicePixelRatio
+    this.fitAddon.fit()
+    this.size.fit(this.terminal.cols, this.terminal.rows)
+    if (!this.stopOutput) void this.attach()
+    this.repaint()
+  }
+
+  private repaint(): void {
+    if (!this.repaintPending || !this.visible) return
+    this.repaintPending = false
+    this.size.repaint()
+  }
+
+  private async attach(): Promise<void> {
+    const { api, id, onError } = this.options
+    this.stopOutput = api.onOutput((session, offset, data) => {
+      if (session === id) this.stream.receive(offset, data)
+    })
+    const result = await api.attach(id)
+    if (this.disposed) return
+    if (result.ok) this.stream.start(result.value)
+    else onError(result.message)
+  }
+
+  /** Whether xterm.js should go on with the key. Called for every event of it. */
+  private handleKey(event: KeyboardEvent): boolean {
+    const { api, kind } = this.options
+    const action = keymap(event, api.platform, this.terminal.hasSelection())
+    if (!action || (action.type === 'newline' && kind === 'shell')) return true
+    if (event.type !== 'keydown') return false
+    event.preventDefault()
+    if (action.type === 'copy') api.copy(this.terminal.getSelection())
+    if (action.type === 'newline') this.terminal.input('\x1b\r')
+    if (action.type === 'paste' && !event.repeat) void api.paste().then((text) => this.paste(text))
+    return false
+  }
+
+  private readonly handlePaste = (event: ClipboardEvent): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    this.paste(event.clipboardData?.getData('text/plain') ?? '')
+  }
+
+  private paste(text: string): void {
+    if (this.disposed || text === '') return
+    if (isTooLarge(text)) {
+      this.options.onError('O texto é grande demais para colar. O limite é de 8 MB.')
+      return
+    }
+    // Pasted text cannot carry sequences, such as the one that ends a bracketed paste.
+    this.terminal.paste(text.replaceAll('\x1b', '\u241b'))
+  }
+}

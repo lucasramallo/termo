@@ -14,7 +14,10 @@ export function windowOptions(): BrowserWindowConstructorOptions {
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,
       sandbox: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      // A minimized window would take minutes to process what its terminals
+      // receive, and the engine stops the programs that wait for it.
+      backgroundThrottling: false
     }
   }
 }

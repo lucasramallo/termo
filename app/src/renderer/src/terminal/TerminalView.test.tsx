@@ -1,0 +1,383 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { StrictMode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FakeTerminal, layout, notifyResize, openLink, webgl } from '../test-support/fake-xterm'
+import { App } from '../App'
+import { createStore, type Store } from '../state/store'
+import { FakeTermo, project, session } from '../test-support/fake-termo'
+import '../test-support/dialog'
+
+describe('terminals', () => {
+  let termo: FakeTermo
+  let store: Store
+  const user = userEvent.setup()
+
+  beforeEach(() => {
+    Object.assign(layout, { width: 100, height: 30 })
+    vi.stubGlobal('devicePixelRatio', 1)
+    webgl.available = true
+    termo = new FakeTermo()
+    termo.projects = [project('api'), project('web')]
+    termo.sessions = [
+      session(1, 'api', { title: 'deploy', kind: 'claude' }),
+      session(2, 'api', { title: 'testes' }),
+      session(3, 'web', { title: 'site' })
+    ]
+    termo.layout = { version: 1, projectId: 'api', open: ['api', 'web'], panes: { api: [1, 2], web: [3] }, split: 0.56 }
+  })
+
+  afterEach(() => {
+    cleanup()
+    store.stop()
+    vi.useRealTimers()
+    expect(FakeTerminal.live).toEqual([])
+    expect(termo.outputListeners.size).toBe(0)
+    expect(webgl.live).toBe(0)
+  })
+
+  async function open(count = 2) {
+    store = createStore(termo)
+    store.start()
+    render(
+      <StrictMode>
+        <App store={store} />
+      </StrictMode>
+    )
+    await waitFor(() => expect(termo.called('attach')).toHaveLength(count))
+    // The replies.
+    await act(async () => {})
+  }
+
+  const terminal = (index = 0) => FakeTerminal.live[index]!
+  const pane = (name: RegExp) => screen.getByRole('region', { name })
+  const inPane = (name: RegExp) => within(pane(name))
+  const focusIn = () => document.activeElement?.closest('section')?.getAttribute('aria-label')
+  const terminalHasFocus = () => document.activeElement instanceof HTMLTextAreaElement
+  const inSidebar = (name: string | RegExp) =>
+    within(screen.getByRole('navigation', { name: 'Projetos e sessões' })).getByRole('button', { name })
+  const chord = (key: string, more: object = {}) =>
+    fireEvent.keyDown(document.activeElement!, {
+      key,
+      code: `Key${key.toUpperCase()}`,
+      ctrlKey: true,
+      shiftKey: true,
+      ...more
+    })
+
+  describe('attaching', () => {
+    it('attaches each pane once, after telling its size, even in StrictMode', async () => {
+      await open()
+      expect(termo.called('attach')).toEqual([[1], [2]])
+      expect(FakeTerminal.live).toHaveLength(2)
+      const names = termo.calls.map(([name]) => name)
+      expect(names.indexOf('resize')).toBeLessThan(names.indexOf('attach'))
+      expect(termo.called('resize')).toEqual([
+        [1, 100, 30],
+        [2, 100, 30]
+      ])
+    })
+
+    it('waits for a size', async () => {
+      Object.assign(layout, { width: 0, height: 0 })
+      await open(0)
+      expect(termo.called('resize')).toEqual([])
+      Object.assign(layout, { width: 90, height: 20 })
+      notifyResize()
+      await waitFor(() => expect(termo.called('attach')).toHaveLength(2))
+      expect(termo.called('resize')).toContainEqual([1, 90, 20])
+    })
+
+    it('detaches when the pane leaves', async () => {
+      await open()
+      await user.click(inSidebar('web'))
+      await waitFor(() => expect(termo.called('attach')).toHaveLength(3))
+      expect(termo.called('detach')).toEqual([[1], [2]])
+      expect(FakeTerminal.live).toHaveLength(1)
+      expect(webgl.live).toBe(1)
+    })
+
+    it('says why it could not attach', async () => {
+      termo.errors.attach = 'A sessão não existe mais.'
+      await open()
+      expect(screen.getByRole('status', { name: 'Avisos' }).textContent).toBe('A sessão não existe mais.')
+    })
+
+    it('shows the output of its own session, and tells what was processed', async () => {
+      await open()
+      act(() => termo.output(2, 0, 'olá'))
+      expect(terminal(0).written).toBe('')
+      expect(terminal(1).written).toBe('olá')
+      terminal(1).process()
+      await waitFor(() => expect(termo.called('ack')).toEqual([[2, 4]]))
+    })
+
+    it('goes on without WebGL, from the start or after losing it', async () => {
+      webgl.available = false
+      await open()
+      expect(FakeTerminal.live).toHaveLength(2)
+      webgl.available = true
+      await user.click(inSidebar('web'))
+      await waitFor(() => expect(webgl.live).toBe(1))
+      // The cells of the other renderer have another width.
+      layout.width = 95
+      webgl.loseContext()
+      expect(webgl.live).toBe(0)
+      expect(FakeTerminal.live).toHaveLength(1)
+      await waitFor(() => expect(termo.called('resize').at(-1)).toEqual([3, 95, 30]))
+    })
+  })
+
+  describe('size', () => {
+    it('groups the changes, and leaves a hidden pane alone', async () => {
+      await open()
+      termo.calls.length = 0
+      vi.useFakeTimers()
+      for (const width of [90, 80, 70]) {
+        layout.width = width
+        notifyResize()
+        vi.advanceTimersByTime(20)
+      }
+      expect(termo.called('resize')).toEqual([])
+      vi.advanceTimersByTime(50)
+      expect(termo.called('resize')).toEqual([
+        [1, 70, 30],
+        [2, 70, 30]
+      ])
+      Object.assign(layout, { width: 0, height: 0 })
+      notifyResize()
+      vi.runAllTimers()
+      expect(termo.called('resize')).toHaveLength(2)
+    })
+
+    it('fits again when the scale of the screen changes', async () => {
+      await open()
+      termo.calls.length = 0
+      vi.useFakeTimers()
+      terminal().render()
+      expect(vi.getTimerCount()).toBe(0)
+      vi.stubGlobal('devicePixelRatio', 1.5)
+      layout.width = 90
+      terminal().render()
+      vi.runAllTimers()
+      expect(termo.called('resize')).toEqual([[1, 90, 30]])
+      terminal().render()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('does not answer a change of the session with another', async () => {
+      await open()
+      termo.calls.length = 0
+      vi.useFakeTimers()
+      act(() => void termo.update(1, { cols: 100, rows: 30 }))
+      vi.runAllTimers()
+      expect(termo.calls).toEqual([])
+      expect(FakeTerminal.live).toHaveLength(2)
+    })
+
+    it('makes the program repaint after the history, ending with the right size', async () => {
+      termo.replay = { replayStart: 0, replayEnd: 3 }
+      await open()
+      termo.calls.length = 0
+      vi.useFakeTimers()
+      termo.output(1, 0, 'abc')
+      terminal().process()
+      expect(termo.called('resize')).toEqual([[1, 100, 29]])
+      vi.runAllTimers()
+      expect(termo.called('resize').at(-1)).toEqual([1, 100, 30])
+    })
+  })
+
+  describe('input', () => {
+    it('is what is typed, but not what answers the history', async () => {
+      termo.replay = { replayStart: 0, replayEnd: 3 }
+      await open()
+      termo.output(1, 0, 'abc')
+      terminal().say('\x1b[?1;2c')
+      terminal().process()
+      expect(termo.called('input')).toEqual([])
+      terminal().say('ls')
+      terminal().say('\x1b[M\xff', true)
+      expect(termo.called('input')).toEqual([
+        [1, 'ls'],
+        [1, Uint8Array.of(0x1b, 0x5b, 0x4d, 0xff)]
+      ])
+    })
+
+    it('has nobody to go to after the session ends, which the pane tells', async () => {
+      await open()
+      act(() => void termo.update(1, { status: 'exited', exitCode: 127 }))
+      expect(terminal().options.disableStdin).toBe(true)
+      expect(inPane(/^deploy/).getByText('Claude Code · Encerrada, código 127')).toBeTruthy()
+    })
+
+    it('breaks the line with Shift+Enter in agents only', async () => {
+      await open()
+      const enter = { key: 'Enter', code: 'Enter', shiftKey: true }
+      fireEvent.keyDown(terminal(0).textarea!, enter)
+      fireEvent.keyDown(terminal(1).textarea!, enter)
+      expect(termo.called('input')).toEqual([
+        [1, '\x1b\r'],
+        [2, 'Enter']
+      ])
+    })
+
+    it('has no part of a shortcut, in any event of its keys', async () => {
+      await open()
+      terminal().focus()
+      const keys = { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true }
+      expect(fireEvent.keyDown(document.activeElement!, keys)).toBe(false)
+      fireEvent.keyPress(document.activeElement!, keys)
+      fireEvent.keyUp(document.activeElement!, keys)
+      expect(termo.called('input')).toEqual([])
+      fireEvent.keyDown(document.activeElement!, { key: 'v', code: 'KeyV', ctrlKey: true })
+      expect(termo.called('input')).toEqual([[1, 'v']])
+    })
+
+    it('copies the selection, and does nothing without one', async () => {
+      await open()
+      terminal().focus()
+      chord('c')
+      terminal().selection = 'texto'
+      chord('c')
+      expect(termo.called('copy')).toEqual([['texto']])
+      expect(termo.called('input')).toEqual([])
+    })
+
+    it('pastes with the shortcut or from the browser, without control sequences', async () => {
+      await open()
+      termo.clipboard = 'a\nb\x1b[201~c'
+      terminal().focus()
+      chord('v')
+      await waitFor(() => expect(terminal().pasted).toEqual(['a\nb\u241b[201~c']))
+      const native = fireEvent.paste(terminal().textarea!, { clipboardData: { getData: () => 'outro' } })
+      expect(native).toBe(false)
+      expect(terminal().pasted).toHaveLength(2)
+      expect(termo.called('input')).toEqual([])
+    })
+
+    it('refuses to paste more than 8 MiB', async () => {
+      await open()
+      const paste = (text: string) => fireEvent.paste(terminal().textarea!, { clipboardData: { getData: () => text } })
+      paste('é'.repeat(4 * 1024 * 1024))
+      expect(terminal().pasted).toHaveLength(1)
+      paste(`${'é'.repeat(4 * 1024 * 1024)}a`)
+      expect(terminal().pasted).toHaveLength(1)
+      expect(screen.getByRole('status', { name: 'Avisos' }).textContent).toBe(
+        'O texto é grande demais para colar. O limite é de 8 MB.'
+      )
+    })
+
+    it('opens links with Ctrl held', async () => {
+      await open()
+      openLink({ ctrlKey: false }, 'https://a.dev')
+      openLink({ ctrlKey: true }, 'https://b.dev')
+      expect(termo.called('openLink')).toEqual([['https://b.dev']])
+    })
+  })
+
+  describe('shortcuts', () => {
+    it('work in a terminal, without reaching the program', async () => {
+      await open()
+      terminal().focus()
+      chord('m')
+      expect(store.getState().maximized).toBe(true)
+      chord('m')
+      fireEvent.keyDown(document.activeElement!, { key: '2', code: 'Digit2', altKey: true })
+      expect(focusIn()).toBe('testes, painel 2 de 2')
+      chord('w')
+      expect(screen.queryByRole('region', { name: /^testes/ })).toBeNull()
+      chord('t')
+      expect(screen.getByRole('dialog', { name: 'Nova sessão' })).toBeTruthy()
+      expect(termo.called('input')).toEqual([])
+    })
+
+    it('work without a terminal in focus, but not behind a dialog or when held down', async () => {
+      await open()
+      inSidebar('Nova sessão').focus()
+      chord('w', { repeat: true })
+      expect(store.getState().layout.panes['api']).toEqual([1, 2])
+      chord('w')
+      expect(store.getState().layout.panes['api']).toEqual([2])
+      inSidebar('Nova sessão').focus()
+      chord('t')
+      expect(chord('w')).toBe(false)
+      expect(store.getState().layout.panes['api']).toEqual([2])
+    })
+  })
+
+  describe('focus', () => {
+    it('starts in the terminal of the focused pane, and follows it', async () => {
+      await open()
+      expect([focusIn(), terminalHasFocus()]).toEqual(['deploy, painel 1 de 2', true])
+      act(() => store.actions.focusPane(2))
+      expect([focusIn(), terminalHasFocus()]).toEqual(['testes, painel 2 de 2', true])
+    })
+
+    it('leaves the buttons of a pane within reach', async () => {
+      await open()
+      const button = inPane(/^testes/).getByRole('button', { name: 'Tirar do painel' })
+      act(() => button.focus())
+      expect(store.getState().focusedId).toBe(2)
+      expect(document.activeElement).toBe(button)
+    })
+
+    it('comes back when the session in focus is clicked in the sidebar', async () => {
+      await open()
+      await user.click(inSidebar(/^deploy/))
+      expect([focusIn(), terminalHasFocus()]).toEqual(['deploy, painel 1 de 2', true])
+    })
+
+    it.each(['novo{Enter}', '{Escape}'])('comes back after renaming in the pane with %s', async (keys) => {
+      await open()
+      await user.dblClick(inPane(/^testes/).getByText('testes'))
+      expect(document.activeElement).toBeInstanceOf(HTMLInputElement)
+      await user.keyboard(keys)
+      expect(focusIn()).toMatch(/painel 2 de 2$/)
+      expect(terminalHasFocus()).toBe(true)
+    })
+
+    it('goes to the neighbour of a pane that leaves, and to the button when none is left', async () => {
+      await open()
+      await user.click(inPane(/^deploy/).getByRole('button', { name: 'Tirar do painel' }))
+      expect([focusIn(), terminalHasFocus()]).toEqual(['testes', true])
+      await user.click(inPane(/^testes/).getByRole('button', { name: 'Tirar do painel' }))
+      expect(document.activeElement).toBe(
+        within(screen.getByRole('main')).getByRole('button', { name: 'Nova sessão' })
+      )
+    })
+
+    it('goes to a terminal after ending a session', async () => {
+      await open()
+      await user.click(inSidebar('Encerrar deploy'))
+      expect(terminalHasFocus()).toBe(false)
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Encerrar' }))
+      await waitFor(() => expect([focusIn(), terminalHasFocus()]).toEqual(['testes', true]))
+    })
+
+    it('goes to a terminal after ending a session that was not in focus', async () => {
+      await open()
+      await user.click(inSidebar('Encerrar testes'))
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Encerrar' }))
+      await waitFor(() => expect([focusIn(), terminalHasFocus()]).toEqual(['deploy', true]))
+    })
+
+    it('comes back after a click on the bar of a pane', async () => {
+      await open()
+      for (const name of [/^deploy/, /^testes/]) {
+        await user.click(pane(name).querySelector('.pane-bar')!)
+        expect([focusIn(), terminalHasFocus()]).toEqual([expect.stringMatching(name), true])
+      }
+    })
+
+    it('stays in an open dialog', async () => {
+      await open()
+      await user.click(inSidebar('Encerrar deploy'))
+      const cancel = within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancelar' })
+      act(() => store.actions.focusPane(2))
+      act(() => store.actions.focusTerminal())
+      expect(document.activeElement).toBe(cancel)
+    })
+  })
+})

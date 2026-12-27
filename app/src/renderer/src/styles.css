@@ -447,10 +447,20 @@ main {
   min-width: 0;
   min-height: 0;
 }
-.terminal-pending {
-  padding: 4px 18px 16px;
-  color: var(--ink-4);
-  font: 12.5px / 1.7 var(--mono);
+.terminal-view {
+  height: 100%;
+}
+/* Here and not outside, because the addon that fits it only looks at this one.
+   The scroll bar takes 14 more pixels on the right. */
+.terminal-view .xterm {
+  height: 100%;
+  padding: 4px 4px 12px 18px;
+}
+/* Black in the styles of xterm.js, and larger than what it draws on. Its scroll
+   bar is another element. */
+.terminal-view .xterm-viewport {
+  background: none;
+  scrollbar-width: none;
 }
 .splitter {
   position: absolute;

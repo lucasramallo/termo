@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect } from 'react'
 import type { Session } from '../../shared/api'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ConnectionBanner } from './components/ConnectionBanner'
@@ -9,8 +9,11 @@ import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
 import { type Store, StoreContext, useStore } from './state/store'
+import { type Action, keymap } from './terminal/keymap'
+import { TerminalView } from './terminal/TerminalView'
 
 export function App({ store }: { store: Store }) {
+  useShortcuts(store)
   return (
     <StoreContext value={store}>
       <Sidebar />
@@ -60,15 +63,39 @@ function Main() {
   }
 }
 
-// Stands in for the terminal, which comes next.
-function renderTerminal(session: Session): ReactNode {
-  return (
-    <p className="terminal-pending">
-      {session.status === 'running'
-        ? 'Sessão em andamento. O terminal ainda não aparece aqui.'
-        : 'Sessão encerrada. O terminal ainda não aparece aqui.'}
-    </p>
-  )
+const renderTerminal = (session: Session, focused: boolean): ReactNode => (
+  <TerminalView session={session} focused={focused} />
+)
+
+/** The shortcuts that work wherever the focus is. Copying and pasting are of each terminal. */
+function useShortcuts({ api, actions, getState }: Store) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = keymap(event, api.platform, false)
+      const run = action && shortcut(action, actions)
+      if (!run) return
+      event.preventDefault()
+      if (!event.repeat && !getState().dialog) run()
+    }
+    // In the capture phase, which no component can stop.
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [api, actions, getState])
+}
+
+function shortcut(action: Action, actions: Store['actions']): (() => void) | undefined {
+  switch (action.type) {
+    case 'new-session':
+      return actions.openNewSession
+    case 'hide-pane':
+      return actions.hideFocusedPane
+    case 'toggle-maximized':
+      return () => actions.toggleMaximized()
+    case 'focus-pane':
+      return () => actions.focusPaneAt(action.position)
+    default:
+      return undefined
+  }
 }
 
 function Dialogs() {

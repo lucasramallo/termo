@@ -1,0 +1,57 @@
+import '@xterm/xterm/css/xterm.css'
+import { memo, useEffect, useEffectEvent, useRef } from 'react'
+import type { Session } from '../../../shared/api'
+import { useSelector, useStoreContext } from '../state/store'
+import { SessionTerminal } from './session-terminal'
+
+interface Props {
+  session: Session
+  focused: boolean
+}
+
+/** Attached to the session while mounted. */
+export const TerminalView = memo(function TerminalView({ session, focused }: Props) {
+  const { id, kind } = session
+  const exited = session.status === 'exited'
+  const { api, actions, getState } = useStoreContext()
+  const focusRequest = useSelector((state) => state.focusRequest)
+  const container = useRef<HTMLDivElement>(null)
+  const terminal = useRef<SessionTerminal>(null)
+  const seenRequest = useRef(focusRequest)
+
+  const takeFocus = useEffectEvent((requested: boolean) => {
+    if (!focused || getState().dialog) return
+    const active = document.activeElement
+    // Somebody is typing a name.
+    if (active instanceof HTMLInputElement) return
+    // On the buttons of its own pane, which must be within reach of the keyboard.
+    if (!requested && container.current?.closest('.pane')?.contains(active)) return
+    terminal.current?.focus()
+  })
+
+  // By id: the session is another object after each change.
+  useEffect(() => {
+    const opened = new SessionTerminal({
+      api,
+      id,
+      kind,
+      container: container.current!,
+      onOpen: () => takeFocus(false),
+      onError: actions.notify
+    })
+    terminal.current = opened
+    return () => {
+      terminal.current = null
+      opened.dispose()
+    }
+  }, [api, actions, id, kind])
+
+  useEffect(() => terminal.current?.update({ focused, exited }), [id, focused, exited])
+
+  useEffect(() => {
+    takeFocus(focusRequest !== seenRequest.current)
+    seenRequest.current = focusRequest
+  }, [focused, focusRequest])
+
+  return <div className="terminal-view" ref={container} />
+})

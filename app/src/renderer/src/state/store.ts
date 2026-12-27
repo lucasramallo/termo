@@ -33,6 +33,8 @@ export interface State extends EngineState {
   maximized: boolean
   dialog: DialogState | null
   toast: { id: number; text: string } | null
+  /** Grows when the focus should go to the terminal of the focused pane. */
+  focusRequest: number
 }
 
 const initial: State = {
@@ -45,7 +47,8 @@ const initial: State = {
   focusedId: null,
   maximized: false,
   dialog: null,
-  toast: null
+  toast: null,
+  focusRequest: 0
 }
 
 export const currentProject = (state: State): Project | undefined =>
@@ -210,6 +213,8 @@ export function createStore(api: TermoApi) {
     set({ ...change, layout: { ...layout, panes: { ...layout.panes, [layout.projectId]: panes } } })
   }
 
+  const requestFocus = () => ({ focusRequest: state.focusRequest + 1 })
+
   const withOpen = (open: string[], id: string) => (open.includes(id) ? open : [...open, id])
 
   const actions = {
@@ -238,7 +243,7 @@ export function createStore(api: TermoApi) {
 
     async removeProject(id: string): Promise<void> {
       set({ dialog: null })
-      await ask(api.removeProject(id))
+      if (await ask(api.removeProject(id))) actions.focusTerminal()
     },
 
     selectProject(id: string): void {
@@ -288,7 +293,7 @@ export function createStore(api: TermoApi) {
 
     async closeSession(id: number): Promise<void> {
       set({ dialog: null })
-      await ask(api.closeSession(id))
+      if (await ask(api.closeSession(id))) actions.focusTerminal()
     },
 
     /** Puts a session in the grid of its project, if it is not there, and focuses it. */
@@ -296,7 +301,7 @@ export function createStore(api: TermoApi) {
       const session = state.sessions.find((session) => session.id === id)
       if (!session) return
       actions.selectProject(session.projectId)
-      setPanes(showSession(currentPanes(state), id, focusedPane(state)), { focusedId: id })
+      setPanes(showSession(currentPanes(state), id, focusedPane(state)), { focusedId: id, ...requestFocus() })
     },
 
     focusPane(id: number): void {
@@ -306,14 +311,21 @@ export function createStore(api: TermoApi) {
     /** By position in the grid, from 1 to 4. */
     focusPaneAt(position: number): void {
       const id = currentPanes(state)[position - 1]
-      if (id !== undefined) actions.focusPane(id)
+      if (id !== undefined) set({ focusedId: id, ...requestFocus() })
     },
+
+    /** Gives the focus back to the terminal, after what was done around it. */
+    focusTerminal(): void {
+      set(requestFocus())
+    },
+
+    notify: say,
 
     /** Takes a pane out of the grid; the session goes on. */
     hidePane(id: number): void {
       const panes = currentPanes(state)
       const change = id === focusedPane(state) ? { focusedId: neighbour(panes, id), maximized: false } : {}
-      setPanes(hideSession(panes, id), change)
+      setPanes(hideSession(panes, id), { ...change, ...requestFocus() })
     },
 
     hideFocusedPane(): void {
@@ -336,6 +348,7 @@ export function createStore(api: TermoApi) {
   }
 
   return {
+    api,
     getState: () => state,
     subscribe(listener: () => void): () => void {
       listeners.add(listener)
@@ -373,8 +386,18 @@ export function createStore(api: TermoApi) {
 
 export const StoreContext = createContext<Store | null>(null)
 
-export function useStore(): { state: State; actions: Store['actions'] } {
+export function useStoreContext(): Store {
   const store = useContext(StoreContext)
-  if (!store) throw new Error('useStore needs a StoreContext')
-  return { state: useSyncExternalStore(store.subscribe, store.getState), actions: store.actions }
+  if (!store) throw new Error('There is no StoreContext')
+  return store
+}
+
+/** Follows one value of the state, for what should not render at every change. */
+export function useSelector<T>(select: (state: State) => T): T {
+  const { subscribe, getState } = useStoreContext()
+  return useSyncExternalStore(subscribe, () => select(getState()))
+}
+
+export function useStore(): { state: State; actions: Store['actions'] } {
+  return { state: useSelector((state) => state), actions: useStoreContext().actions }
 }

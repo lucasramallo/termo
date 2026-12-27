@@ -28,13 +28,16 @@ export const session = (id: number, projectId: string, more: Partial<Session> = 
 })
 
 export class FakeTermo implements TermoApi {
-  readonly platform = 'linux'
+  platform: TermoApi['platform'] = 'linux'
   projects: Project[] = []
   sessions: Session[] = []
   layout: Layout | null = null
   status: ConnectionStatus = 'connected'
   /** What the folder picker gives. */
   picked: Project | null = null
+  /** What an attach answers. */
+  replay = { replayStart: 0, replayEnd: 0 }
+  clipboard = ''
   /** Message that the next requests answer with, by name. */
   readonly errors: Partial<Record<keyof TermoApi, string>> = {}
   /** Every request made, by name and arguments. */
@@ -42,6 +45,7 @@ export class FakeTermo implements TermoApi {
   readonly saved: Layout[] = []
 
   private readonly eventListeners = new Set<(e: DaemonEvent) => void>()
+  readonly outputListeners = new Set<(id: number, offset: number, data: Uint8Array) => void>()
   private readonly statusListeners = new Set<(s: ConnectionStatus) => void>()
 
   called(name: keyof TermoApi): unknown[][] {
@@ -146,22 +150,31 @@ export class FakeTermo implements TermoApi {
     return () => void this.statusListeners.delete(callback)
   }
 
-  onOutput() {
-    return () => {}
+  onOutput(callback: (id: number, offset: number, data: Uint8Array) => void) {
+    this.outputListeners.add(callback)
+    return () => void this.outputListeners.delete(callback)
   }
 
-  async attach() {
-    return ok({ replayStart: 0, replayEnd: 0 })
+  output(id: number, offset: number, text: string): void {
+    for (const listener of this.outputListeners) listener(id, offset, new TextEncoder().encode(text))
+  }
+
+  attach(id: number) {
+    return this.answer('attach', [id], () => this.replay)
   }
 
   async paste() {
-    return ''
+    return this.clipboard
   }
 
-  resize() {}
-  detach() {}
-  ack() {}
-  input() {}
-  copy() {}
-  openLink() {}
+  readonly resize = this.record('resize')
+  readonly detach = this.record('detach')
+  readonly ack = this.record('ack')
+  readonly input = this.record('input')
+  readonly copy = this.record('copy')
+  readonly openLink = this.record('openLink')
+
+  private record(name: keyof TermoApi) {
+    return (...args: unknown[]) => void this.calls.push([name, ...args])
+  }
 }

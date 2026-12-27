@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import './test-support/fake-xterm'
 import { App } from './App'
 import { createStore, type Store } from './state/store'
 import { FakeTermo, project, session } from './test-support/fake-termo'

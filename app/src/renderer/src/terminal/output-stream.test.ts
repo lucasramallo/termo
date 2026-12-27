@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { OutputStream } from './output-stream'
+
+const KIB = 1024
+const bytes = (text: string) => new TextEncoder().encode(text)
+const text = (data: Uint8Array) => new TextDecoder().decode(data)
+
+describe('OutputStream', () => {
+  /** What reached the screen, in order, with the callbacks still to be called. */
+  let shown: { data: string; done: () => void }[]
+  let acks: number[]
+  let replayed: number
+  let stream: OutputStream
+
+  /** The screen processes what is waiting. */
+  const process = (count = Infinity) => {
+    for (const { done } of shown.splice(0, count)) done()
+  }
+  const waiting = () => shown.map(({ data }) => data)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    shown = []
+    acks = []
+    replayed = 0
+    stream = new OutputStream({
+      write: (data, done) => shown.push({ data: text(data), done }),
+      reset: (done) => shown.push({ data: '<reset>', done }),
+      ack: (offset) => acks.push(offset),
+      onReplayed: () => (replayed += 1)
+    })
+  })
+
+  afterEach(() => {
+    stream.dispose()
+    vi.useRealTimers()
+  })
+
+  it('ignores_input_during_replay', () => {
+    expect(stream.acceptsInput).toBe(false)
+    stream.start({ replayStart: 10, replayEnd: 16 })
+    stream.receive(10, bytes('abc'))
+    stream.receive(13, bytes('def'))
+    process(1)
+    expect(stream.acceptsInput).toBe(false)
+    expect(replayed).toBe(0)
+    process()
+    expect(stream.acceptsInput).toBe(true)
+    expect(replayed).toBe(1)
+  })
+
+  it('accepts input again before the live output of the same frame', () => {
+    stream.start({ replayStart: 0, replayEnd: 3 })
+    stream.receive(0, bytes('oldnew'))
+    expect(waiting()).toEqual(['old', 'new'])
+    process(1)
+    expect(stream.acceptsInput).toBe(true)
+  })
+
+  it('has nothing to wait for in an empty replay', () => {
+    stream.start({ replayStart: 7, replayEnd: 7 })
+    expect(stream.acceptsInput).toBe(true)
+    expect(replayed).toBe(0)
+    stream.receive(7, bytes('a'))
+    expect(waiting()).toEqual(['a'])
+  })
+
+  it('leaves out what comes before the start, which belongs to another attach', () => {
+    stream.receive(0, bytes('old'))
+    stream.start({ replayStart: 0, replayEnd: 3 })
+    stream.receive(0, bytes('new'))
+    expect(waiting()).toEqual(['new'])
+  })
+
+  it('resets_on_gap', () => {
+    stream.start({ replayStart: 0, replayEnd: 0 })
+    stream.receive(0, bytes('abc'))
+    stream.receive(5, bytes('fgh'))
+    stream.receive(8, bytes('i'))
+    expect(waiting()).toEqual(['abc', '<reset>', 'fgh', 'i'])
+    process()
+    expect(stream.acceptsInput).toBe(true)
+  })
+
+  it('ends the replay in a gap that goes past it, before what follows', () => {
+    stream.start({ replayStart: 0, replayEnd: 4 })
+    stream.receive(0, bytes('ab'))
+    stream.receive(6, bytes('live'))
+    process(1)
+    expect(stream.acceptsInput).toBe(false)
+    process(1)
+    expect(waiting()).toEqual(['live'])
+    expect(stream.acceptsInput).toBe(true)
+    expect(replayed).toBe(1)
+  })
+
+  it('goes on ignoring input after a gap within the replay', () => {
+    stream.start({ replayStart: 0, replayEnd: 9 })
+    stream.receive(3, bytes('def'))
+    process()
+    expect(stream.acceptsInput).toBe(false)
+    stream.receive(6, bytes('ghi'))
+    process()
+    expect(stream.acceptsInput).toBe(true)
+  })
+
+  it('drops_overlap', () => {
+    stream.start({ replayStart: 0, replayEnd: 0 })
+    stream.receive(0, bytes('abcd'))
+    stream.receive(2, bytes('cdef'))
+    stream.receive(1, bytes('bcd'))
+    stream.receive(6, bytes('g'))
+    expect(waiting()).toEqual(['abcd', 'ef', 'g'])
+  })
+
+  it('acks_every_128k', () => {
+    stream.start({ replayStart: 100, replayEnd: 100 })
+    const block = new Uint8Array(64 * KIB)
+    for (let index = 0; index < 5; index += 1) stream.receive(100 + index * block.length, block)
+    expect(acks).toEqual([])
+    process(1)
+    expect(acks).toEqual([])
+    process(1)
+    expect(acks).toEqual([100 + 128 * KIB])
+    process()
+    expect(acks).toEqual([100 + 128 * KIB, 100 + 256 * KIB])
+  })
+
+  it('acks what remains when it goes quiet, once', () => {
+    stream.start({ replayStart: 0, replayEnd: 0 })
+    stream.receive(0, bytes('abc'))
+    process()
+    expect(acks).toEqual([])
+    vi.runAllTimers()
+    expect(acks).toEqual([3])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('acks_final_replay', () => {
+    const block = new Uint8Array(64 * KIB)
+    const end = 3 * block.length
+    stream.start({ replayStart: 0, replayEnd: end })
+    for (let offset = 0; offset < end; offset += block.length) stream.receive(offset, block)
+    process()
+    expect(acks).toEqual([128 * KIB, end])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does nothing after being disposed of', () => {
+    stream.start({ replayStart: 0, replayEnd: 3 })
+    stream.receive(0, bytes('abc'))
+    stream.dispose()
+    process()
+    stream.receive(3, bytes('def'))
+    expect(waiting()).toEqual([])
+    expect([acks, replayed, stream.acceptsInput]).toEqual([[], 0, false])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

@@ -52,6 +52,7 @@ export function PaneFrame(props: Props) {
       onDrop={(event) => {
         event.preventDefault()
         props.onDrop()
+        actions.focusTerminal()
       }}
     >
       <div
@@ -63,6 +64,9 @@ export function PaneFrame(props: Props) {
           props.onDragStart()
         }}
         onDragEnd={props.onDragEnd}
+        onClick={(event) => {
+          if (!(event.target as Element).closest('button, input')) actions.focusTerminal()
+        }}
         onDoubleClick={() => {
           if (!alone) actions.toggleMaximized(id)
         }}
@@ -70,7 +74,15 @@ export function PaneFrame(props: Props) {
       >
         <Icon name={kind} size={14} />
         {rename.editing ? (
-          <RenameField title={title} onFinish={rename.finish} />
+          <RenameField
+            title={title}
+            onFinish={(value) => {
+              // Not if it finished because the focus went elsewhere.
+              const kept = document.activeElement instanceof HTMLInputElement
+              rename.finish(value)
+              if (kept) actions.focusTerminal()
+            }}
+          />
         ) : (
           <span
             className="pane-title"

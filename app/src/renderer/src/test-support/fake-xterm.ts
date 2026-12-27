@@ -1,0 +1,167 @@
+// Stands in for xterm.js and its addons, which need a browser that draws.
+// Import it before anything that imports them.
+
+import { vi } from 'vitest'
+
+export class FakeTerminal {
+  /** The ones not disposed of, in the order they were created. */
+  static live: FakeTerminal[] = []
+
+  cols = 80
+  rows = 24
+  textarea: HTMLTextAreaElement | undefined
+  selection = ''
+  readonly unicode = { activeVersion: '6' }
+  readonly pasted: string[] = []
+  /** Everything written, processed or not. */
+  written = ''
+  private readonly pending: (() => void)[] = []
+  private onDataListener = (_: string) => {}
+  private onBinaryListener = (_: string) => {}
+  /** Draws, as after a change of the scale. */
+  render = () => {}
+  private keyHandler = (_: KeyboardEvent) => true
+
+  constructor(public options: Record<string, unknown>) {
+    FakeTerminal.live.push(this)
+  }
+
+  open(container: HTMLElement): void {
+    this.textarea = document.createElement('textarea')
+    // What reaches the program, as far as these tests need.
+    for (const type of ['keydown', 'keypress', 'keyup'] as const) {
+      this.textarea.addEventListener(type, (event) => {
+        if (this.keyHandler(event)) this.onDataListener(event.key)
+      })
+    }
+    container.append(this.textarea)
+  }
+
+  write(data: Uint8Array, done: () => void): void {
+    this.written += new TextDecoder().decode(data)
+    this.pending.push(done)
+  }
+
+  /** Processes what was written. */
+  process(): void {
+    for (const done of this.pending.splice(0)) done()
+  }
+
+  onData(listener: (data: string) => void): void {
+    this.onDataListener = listener
+  }
+
+  onBinary(listener: (data: string) => void): void {
+    this.onBinaryListener = listener
+  }
+
+  onRender(listener: () => void): void {
+    this.render = listener
+  }
+
+  /** As an answer to a query, or a mouse report. */
+  say(data: string, binary = false): void {
+    if (binary) this.onBinaryListener(data)
+    else this.onDataListener(data)
+  }
+
+  input(data: string): void {
+    this.onDataListener(data)
+  }
+
+  paste(data: string): void {
+    this.pasted.push(data)
+  }
+
+  attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
+    this.keyHandler = handler
+  }
+
+  loadAddon(addon: { activate?: (terminal: FakeTerminal) => void }): void {
+    addon.activate?.(this)
+  }
+
+  hasSelection(): boolean {
+    return this.selection !== ''
+  }
+
+  getSelection(): string {
+    return this.selection
+  }
+
+  focus(): void {
+    this.textarea?.focus()
+  }
+
+  dispose(): void {
+    this.textarea?.remove()
+    FakeTerminal.live = FakeTerminal.live.filter((other) => other !== this)
+  }
+}
+
+/** Size of every container, in cells of one pixel; zero as in a hidden pane. */
+export const layout = { width: 100, height: 30 }
+
+const observers = new Set<() => void>()
+
+/** After changing `layout`. */
+export function notifyResize(): void {
+  for (const callback of observers) callback()
+}
+
+class FakeResizeObserver {
+  constructor(private readonly callback: () => void) {}
+  observe(): void {
+    observers.add(this.callback)
+  }
+  disconnect(): void {
+    observers.delete(this.callback)
+  }
+}
+
+class FitAddon {
+  private terminal: FakeTerminal | undefined
+  activate(terminal: FakeTerminal): void {
+    this.terminal = terminal
+  }
+  fit(): void {
+    Object.assign(this.terminal!, { cols: layout.width, rows: layout.height })
+  }
+}
+
+export let openLink: (event: Partial<MouseEvent>, url: string) => void = () => {}
+
+export const webgl = { available: true, live: 0, loseContext: () => {} }
+
+class WebglAddon {
+  activate(): void {
+    if (!webgl.available) throw new Error('WebGL2 not supported')
+    webgl.live += 1
+    this.dispose = () => void (webgl.live -= 1)
+  }
+  onContextLoss(listener: () => void): void {
+    webgl.loseContext = listener
+  }
+  dispose(): void {}
+}
+
+vi.mock('@xterm/xterm', () => ({ Terminal: FakeTerminal }))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon }))
+vi.mock('@xterm/addon-webgl', () => ({ WebglAddon }))
+vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
+vi.mock('@xterm/addon-web-links', () => ({
+  WebLinksAddon: class {
+    constructor(handler: typeof openLink) {
+      openLink = handler
+    }
+  }
+}))
+
+if (typeof document !== 'undefined') {
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+  Object.defineProperty(document, 'fonts', { value: [], configurable: true })
+  Object.defineProperties(HTMLElement.prototype, {
+    clientWidth: { get: () => layout.width, configurable: true },
+    clientHeight: { get: () => layout.height, configurable: true }
+  })
+}

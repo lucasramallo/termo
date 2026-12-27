@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useRef } from 'react'
+import { useSelector } from '../state/store'
 
 interface Props {
   children: ReactNode
@@ -8,10 +9,18 @@ interface Props {
 
 /** A message in the middle of the main area, with what to do about it. */
 export function EmptyState({ children, action, onAction }: Props) {
+  const button = useRef<HTMLButtonElement>(null)
+  const focusRequest = useSelector((state) => state.focusRequest)
+
+  // The last terminal is gone, and the focus with it.
+  useEffect(() => {
+    if (focusRequest > 0 && document.activeElement === document.body) button.current?.focus()
+  }, [focusRequest])
+
   return (
     <div className="empty">
       <p>{children}</p>
-      <button className="primary" onClick={onAction}>
+      <button ref={button} className="primary" onClick={onAction}>
         {action}
       </button>
     </div>
