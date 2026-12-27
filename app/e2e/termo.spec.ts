@@ -1146,3 +1146,23 @@ test('leaves the room in a narrow pane to the title', async ({ termo }) => {
   const title = termo.pane('deploy').locator('.pane-title')
   expect(await title.evaluate((element: { scrollWidth: number; clientWidth: number }) => element.scrollWidth <= element.clientWidth)).toBe(true)
 })
+
+test('tells a program about the focus after a reload, typing nothing', async ({ termo }) => {
+  await termo.addProject()
+  const pane = await termo.newSession()
+  await termo.run(`stty raw -echo; printf '\\033[?1004h'; echo as''ked; dd bs=1 count=9 2>/dev/null | cat -v > focus; printf '\\033[?1004l'; stty sane`)
+  await expect.poll(() => termo.screen(pane)).toContain('asked')
+
+  await termo.page.evaluate(() => (window.marker = 1))
+  await termo.page.reload()
+  expect(await termo.page.evaluate(() => window.marker)).toBeUndefined()
+  // In when it asked, out when the page went and in when it was back. The reply
+  // to the history would be one more.
+  await termo.expectFile('focus', '^[[I^[[O^[[I')
+
+  // Nothing of it reached the shell.
+  await termo.run('echo clean > clean')
+  await termo.expectFile('clean', 'clean\n')
+  await expect.poll(() => termo.screen(pane)).toContain('$ echo clean > clean\n')
+  expect(await termo.screen(pane)).not.toMatch(/\^\[|\[[IO]/)
+})

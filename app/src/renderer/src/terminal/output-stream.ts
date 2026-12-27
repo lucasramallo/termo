@@ -35,6 +35,8 @@ export class OutputStream {
   isCaughtUp = false
 
   private started = false
+  /** What came before the start, which may overtake the reply to the attach. */
+  private early: { offset: number; take: () => void }[] = []
   private disposed = false
   private replaying = false
   private replayEnd = 0
@@ -50,7 +52,8 @@ export class OutputStream {
   }
 
   /**
-   * With the reply to the attach. What was received before is not of this attach.
+   * With the reply to the attach. The output of this attach begins exactly at
+   * `replayStart`: what was received before that is of an older one.
    * If nobody has seen the session, its queries are still to be answered.
    */
   start({ replayStart, replayEnd, prelude }: Replay, unseen = false): void {
@@ -63,11 +66,20 @@ export class OutputStream {
     this.isCaughtUp = false
     if (prelude) this.target.write(new TextEncoder().encode(prelude), () => this.catchUp())
     else this.catchUp()
+    const early = this.early
+    this.early = []
+    const first = early.findLastIndex(({ offset }) => offset === replayStart)
+    if (first >= 0) for (const { take } of early.slice(first)) take()
   }
 
   /** The engine dropped what comes before `offset`, where `prelude` sets the modes. */
   skip(offset: number, prelude: string): void {
-    if (!this.started || this.disposed || offset <= this.expected) return
+    if (this.disposed) return
+    if (!this.started) {
+      this.early.push({ offset, take: () => this.skip(offset, prelude) })
+      return
+    }
+    if (offset <= this.expected) return
     this.expected = offset
     this.isCaughtUp = false
     // Not caught up by itself: the output from `offset` on comes right behind.
@@ -75,7 +87,11 @@ export class OutputStream {
   }
 
   receive(offset: number, data: Uint8Array): void {
-    if (!this.started || this.disposed) return
+    if (this.disposed) return
+    if (!this.started) {
+      this.early.push({ offset, take: () => this.receive(offset, data) })
+      return
+    }
     // An engine from before an update does not tell that it skipped.
     this.skip(offset, '')
     const fresh = data.subarray(this.expected - offset)
@@ -87,6 +103,7 @@ export class OutputStream {
 
   dispose(): void {
     this.disposed = true
+    this.early = []
     this.acceptsInput = false
     this.isCaughtUp = false
     clearTimeout(this.ackTimer)

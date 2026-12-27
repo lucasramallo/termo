@@ -45,6 +45,29 @@ describe('OutputStream', () => {
     vi.useRealTimers()
   })
 
+  it('keeps the output that comes before the reply to the attach', () => {
+    stream.receive(10, bytes('abc'))
+    stream.receive(13, bytes('defgh'))
+    expect(waiting()).toEqual([])
+    stream.start({ replayStart: 10, replayEnd: 16, prelude: '' })
+    expect(waiting()).toEqual(['abc', 'def', 'gh'])
+    process()
+    expect(stream.acceptsInput).toBe(true)
+    expect(replayed).toBe(1)
+    expect(acks.at(-1)).toBe(16)
+    stream.receive(18, bytes('i'))
+    expect(waiting()).toEqual(['i'])
+  })
+
+  it('leaves out what is still coming from the attach before', () => {
+    stream.receive(40, bytes('old'))
+    stream.receive(10, bytes('abc'))
+    stream.skip(20, '<modes>')
+    stream.receive(20, bytes('new'))
+    stream.start({ replayStart: 10, replayEnd: 13, prelude: '' })
+    expect(waiting()).toEqual(['abc', '<reset><modes>', 'new'])
+  })
+
   it('ignores_input_during_replay', () => {
     expect(stream.acceptsInput).toBe(false)
     stream.start({ replayStart: 10, replayEnd: 16 })
@@ -75,7 +98,7 @@ describe('OutputStream', () => {
   })
 
   it('leaves out what comes before the start, which belongs to another attach', () => {
-    stream.receive(0, bytes('old'))
+    stream.receive(7, bytes('old'))
     stream.start({ replayStart: 0, replayEnd: 3 })
     stream.receive(0, bytes('new'))
     expect(waiting()).toEqual(['new'])
