@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 44 1538 316" width="1538" height="316" role="img" font-family="Geist, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+<title>Status dos agents</title>
+<defs><marker id="seta" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7A818D"/></marker></defs>
+<rect x="-24" y="44" width="1538" height="316" fill="#FFFFFF"/>
+<path d="M220 118 C240 118 240 118 260 118" fill="none" stroke="#7A818D" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#seta)"/>
+<path d="M440 118 C480 118 480 118 520 118" fill="none" stroke="#7A818D" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#seta)"/>
+<path d="M670 118 C725 118 725 118 780 118" fill="none" stroke="#7A818D" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#seta)"/>
+<path d="M940 118 C990 118 990 118 1040 118" fill="none" stroke="#7A818D" stroke-width="1.6" marker-end="url(#seta)"/>
+<path d="M1230 118 C1265 118 1265 118 1300 118" fill="none" stroke="#7A818D" stroke-width="1.6" marker-end="url(#seta)"/>
+<path d="M1135 146 C1135 213 1165 213 1165 280" fill="none" stroke="#7A818D" stroke-width="1.6" stroke-dasharray="6 5" marker-end="url(#seta)"/>
+<rect x="214" y="68" width="52" height="20" rx="4" fill="#FFFFFF"/>
+<text x="240" y="82" font-size="12" text-anchor="middle" fill="#4B5260">evento</text>
+<rect x="431" y="68" width="98" height="20" rx="4" fill="#FFFFFF"/>
+<text x="480" y="82" font-size="12" text-anchor="middle" fill="#4B5260">JSON no stdin</text>
+<rect x="682.5" y="108" width="85" height="20" rx="4" fill="#FFFFFF"/>
+<text x="725" y="122" font-size="12" text-anchor="middle" fill="#4B5260">agent.event</text>
+<rect x="934.5" y="68" width="111" height="20" rx="4" fill="#FFFFFF"/>
+<text x="990" y="82" font-size="12" text-anchor="middle" fill="#4B5260">session.updated</text>
+<rect x="1249" y="108" width="32" height="20" rx="4" fill="#FFFFFF"/>
+<text x="1265" y="122" font-size="12" text-anchor="middle" fill="#4B5260">IPC</text>
+<rect x="1127.5" y="203" width="45" height="20" rx="4" fill="#FFFFFF"/>
+<text x="1150" y="217" font-size="12" text-anchor="middle" fill="#4B5260">avisa</text>
+<rect x="0" y="90" width="220" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="12" y="103" width="30" height="30" rx="9" fill="#F4F5F7"/>
+<path transform="translate(18.6 109.6) scale(0.7)" d="M4 5h16v11H4zM9 20h6M12 16v4" fill="none" stroke="#15171C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="50" y="115" font-size="14" font-weight="500" fill="#15171C">Claude Code ou Codex</text>
+<text x="50" y="132" font-size="12" fill="#6B7280">sessão do Termo</text>
+<rect x="260" y="90" width="180" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="272" y="103" width="30" height="30" rx="9" fill="#F4F5F7"/>
+<path transform="translate(278.6 109.6) scale(0.7)" d="M4 12h11M11 8l4 4l-4 4M19 5v14" fill="none" stroke="#15171C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="310" y="115" font-size="14" font-weight="500" fill="#15171C">Plugin do Termo</text>
+<text x="310" y="132" font-size="12" fill="#6B7280">hooks do agent</text>
+<rect x="520" y="90" width="150" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="532" y="103" width="30" height="30" rx="9" fill="#F4F5F7"/>
+<path transform="translate(538.6 109.6) scale(0.7)" d="M7 4h2c1 0 2 1 2.5 2L18 20M11.5 11L6 20" fill="none" stroke="#15171C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="570" y="115" font-size="14" font-weight="500" fill="#15171C">termod hook</text>
+<text x="570" y="132" font-size="12" fill="#6B7280">Rust</text>
+<rect x="780" y="90" width="160" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="792" y="103" width="30" height="30" rx="9" fill="#2456F0"/>
+<path transform="translate(798.6 109.6) scale(0.7)" d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5l8-4.5M12 12v9" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="830" y="115" font-size="14" font-weight="500" fill="#15171C">termod serve</text>
+<text x="830" y="132" font-size="12" fill="#6B7280">Rust, motor</text>
+<rect x="1040" y="90" width="190" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="1052" y="103" width="30" height="30" rx="9" fill="#2456F0"/>
+<path transform="translate(1058.6 109.6) scale(0.7)" d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5l8-4.5M12 12v9" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1090" y="115" font-size="14" font-weight="500" fill="#15171C">app/src/main</text>
+<text x="1090" y="132" font-size="12" fill="#6B7280">Electron, principal</text>
+<rect x="1300" y="90" width="190" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="1312" y="103" width="30" height="30" rx="9" fill="#F4F5F7"/>
+<path transform="translate(1318.6 109.6) scale(0.7)" d="M4 5h16v11H4zM9 20h6M12 16v4" fill="none" stroke="#15171C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1350" y="115" font-size="14" font-weight="500" fill="#15171C">app/src/renderer</text>
+<text x="1350" y="132" font-size="12" fill="#6B7280">React</text>
+<rect x="1040" y="280" width="250" height="56" rx="16" fill="#FFFFFF" stroke="#C6CCD6" stroke-width="1.5"/>
+<rect x="1052" y="293" width="30" height="30" rx="9" fill="#F4F5F7"/>
+<path transform="translate(1058.6 299.6) scale(0.7)" d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" fill="none" stroke="#15171C" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1090" y="305" font-size="14" font-weight="500" fill="#15171C">Notificações do sistema</text>
+<text x="1090" y="322" font-size="12" fill="#6B7280">libnotify no Fedora</text>
+</svg>

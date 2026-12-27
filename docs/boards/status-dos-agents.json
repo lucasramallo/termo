@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "id": "bcfzhpss",
+  "title": "Status dos agents",
+  "nodes": [
+    { "id": "agent", "type": "client", "label": "Claude Code ou Codex", "tech": "sessão do Termo", "notes": "Aberto pelo Termo ou digitado em um Terminal do Termo", "x": 0, "y": 90 },
+    { "id": "plugin", "type": "webhook", "label": "Plugin do Termo", "tech": "hooks do agent", "notes": "Instalado pela pessoa com um clique. Fora do Termo, não faz nada", "x": 260, "y": 90 },
+    { "id": "hook", "type": "fn", "label": "termod hook", "tech": "Rust", "notes": "Vive só durante o evento. Sempre sai com código 0 e nunca imprime nada", "x": 520, "y": 90 },
+    { "id": "motor", "type": "service", "label": "termod serve", "tech": "Rust, motor", "notes": "Dono do status e da marca de não lido. Só em memória", "x": 780, "y": 90 },
+    { "id": "main", "type": "service", "label": "app/src/main", "tech": "Electron, principal", "notes": "Envia as notificações do sistema", "x": 1040, "y": 90 },
+    { "id": "ui", "type": "client", "label": "app/src/renderer", "tech": "React", "notes": "Lateral, Agora e busca", "x": 1300, "y": 90 },
+    { "id": "notif", "type": "ext", "label": "Notificações do sistema", "tech": "libnotify no Fedora", "notes": "", "x": 1040, "y": 280 }
+  ],
+  "edges": [
+    { "id": "e1", "from": "agent", "to": "plugin", "label": "evento", "dashed": true },
+    { "id": "e2", "from": "plugin", "to": "hook", "label": "JSON no stdin", "dashed": true },
+    { "id": "e3", "from": "hook", "to": "motor", "label": "agent.event", "dashed": true },
+    { "id": "e4", "from": "motor", "to": "main", "label": "session.updated", "dashed": false },
+    { "id": "e5", "from": "main", "to": "ui", "label": "IPC", "dashed": false },
+    { "id": "e6", "from": "main", "to": "notif", "label": "avisa", "dashed": true }
+  ]
+}

@@ -64,17 +64,19 @@ Com esse modo ligado, o terminal conta ao programa quando ganha ou perde o foco.
 
 **Recomendação:** restaurar. O status por hooks não depende disso, mas os avisos do próprio Codex sim. O modo ficou de fora do histórico porque, ao ser ligado, o terminal responde na hora com o foco atual. Essa resposta não pode virar texto digitado durante a repetição do histórico.
 
+## Como o Warp faz
+
+O Warp também usa hooks, entregues por plugins oficiais para o Claude Code e o Codex. A pessoa instala com um clique. O hook manda o aviso pelo próprio terminal, e a aba mostra o estado. A bolinha marca o que não foi lido e some quando a aba é aberta.
+
 ## Limites conhecidos
 
 - **Permissão aceita:** nenhum dos dois documenta um evento para o momento em que a pessoa aprova. O próximo aviso vem quando a ferramenta termina. Sem cuidado, uma sessão com comando demorado continuaria em "precisa de você".
 - **Pedidos sem hook:** no Claude Code, a permissão de rede de um comando isolado só gera `Notification`, com o atraso de 6 segundos. No Codex, há relato não confirmado de que `request_permissions` não passa pelo hook.
 - **Hooks desligados:** `disableAllHooks` no Claude Code ou `features.hooks = false` no Codex deixam a sessão sem status. O Termo deve mostrar que não sabe, em vez de adivinhar.
-- **Agent aberto dentro de um Terminal:** o Termo não controla como ele foi iniciado, então não recebe status.
+- **Agent aberto dentro de um Terminal:** o Termo não controla como ele foi iniciado. Só recebe status com um plugin instalado, a escolha do [ADR-003](../adrs/003-status-dos-agents-por-plugins-com-hooks.md).
 
 ## Questões em aberto
 
-- O que mais atrapalha hoje ao trabalhar com vários agents? Define a prioridade.
-- O Termo pode gravar a aprovação dos próprios hooks em `~/.codex`?
 - Um teste curto com o `claude` e o `codex` reais, fora dos testes automáticos, pode confirmar os pontos deduzidos do código?
 
 ## Fontes
@@ -82,3 +84,5 @@ Com esse modo ligado, o terminal conta ao programa quando ganha ou perde o foco.
 - [Hooks do Claude Code](https://code.claude.com/docs/en/hooks) e [opções da linha de comando](https://code.claude.com/docs/en/cli-reference)
 - [Hooks do Codex](https://learn.chatgpt.com/docs/hooks), [configuração avançada](https://learn.chatgpt.com/docs/config-file/config-advanced) e [código da versão 0.179.0](https://github.com/openai/codex/tree/rust-v0.179.0/codex-rs)
 - [Notificações no Electron](https://www.electronjs.org/docs/latest/tutorial/notifications)
+- [Plugins do Claude Code](https://code.claude.com/docs/en/plugins/overview) e [plugins do Codex](https://developers.openai.com/plugins/build/plugins)
+- Warp: [notificações de agents](https://docs.warp.dev/agents/capabilities/agent-notifications/), [plugin do Claude Code](https://github.com/warpdotdev/claude-code-warp) e [plugin do Codex](https://github.com/warpdotdev/codex-warp)
