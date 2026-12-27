@@ -34,7 +34,11 @@ describe('layout store', () => {
     JSON.stringify({ ...layout, open: [1] }),
     JSON.stringify({ ...layout, panes: [] }),
     JSON.stringify({ ...layout, panes: { p: ['1'] } }),
-    JSON.stringify({ ...layout, split: null })
+    JSON.stringify({ ...layout, panes: { p: [-1] } }),
+    JSON.stringify({ ...layout, panes: { p: [2 ** 32] } }),
+    JSON.stringify({ ...layout, split: null }),
+    JSON.stringify({ ...layout, split: 50 }),
+    JSON.stringify({ ...layout, split: -0.1 })
   ])('gives null for an invalid file: %s', (text) => {
     writeFileSync(join(root, 'layout.json'), text)
     expect(loadLayout(root)).toBeNull()

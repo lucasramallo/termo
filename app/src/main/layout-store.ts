@@ -6,6 +6,8 @@ import type { Layout } from '../shared/api'
 
 const FILE = 'layout.json'
 
+const isSessionId = (id: unknown) => Number.isInteger(id) && (id as number) >= 0 && (id as number) <= 0xffff_ffff
+
 export function isLayout(value: unknown): value is Layout {
   const isObject = (x: unknown): x is object => typeof x === 'object' && x !== null && !Array.isArray(x)
   if (!isObject(value)) return false
@@ -16,8 +18,10 @@ export function isLayout(value: unknown): value is Layout {
     Array.isArray(open) &&
     open.every((id) => typeof id === 'string') &&
     isObject(panes) &&
-    Object.values(panes).every((ids) => Array.isArray(ids) && ids.every((id) => Number.isSafeInteger(id))) &&
-    Number.isFinite(split)
+    Object.values(panes).every((ids) => Array.isArray(ids) && ids.every(isSessionId)) &&
+    typeof split === 'number' &&
+    split >= 0 &&
+    split <= 1
   )
 }
 

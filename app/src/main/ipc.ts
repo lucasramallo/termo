@@ -105,9 +105,21 @@ export function registerIpc(deps: IpcDependencies): void {
     }
   })
 
-  handle(channels.paste, '', () => deps.clipboard.readText())
-  on(channels.copy, (text) => {
-    if (isString(text)) void deps.clipboard.writeText(text)
+  handle(channels.paste, '', async () => {
+    try {
+      return await deps.clipboard.readText()
+    } catch (error) {
+      console.error('Não foi possível colar:', error)
+      return ''
+    }
+  })
+  on(channels.copy, async (text) => {
+    if (!isString(text)) return
+    try {
+      await deps.clipboard.writeText(text)
+    } catch (error) {
+      console.error('Não foi possível copiar:', error)
+    }
   })
   on(channels.openLink, (url) => {
     if (!isString(url) || !URL.canParse(url)) return

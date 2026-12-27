@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { channels } from '../shared/api'
 import type { DaemonLink } from './daemon-link'
 import { type IpcDependencies, registerIpc } from './ipc'
@@ -13,6 +13,7 @@ describe('ipc', () => {
   let handlers: Map<string, Listener>
   let calls: unknown[][]
   let chosen: string[]
+  let clipboard: { readText(): Promise<string>; writeText(text: string): Promise<void> }
   let currentLink: { pid: number | undefined }
 
   const mainFrame = {}
@@ -47,6 +48,7 @@ describe('ipc', () => {
       connect: record('connect', ok)
     } as unknown as DaemonLink
     const register = (channel: string, listener: Listener) => void handlers.set(channel, listener)
+    clipboard = { readText: async () => 'clip', writeText: async (text) => void calls.push(['copy', text]) }
     registerIpc({
       ipcMain: { handle: register, on: register },
       window: () => window,
@@ -54,7 +56,7 @@ describe('ipc', () => {
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
       shell: { openExternal: async (url: string) => void calls.push(['open', url]) },
-      clipboard: { readText: async () => 'clip', writeText: async (text: string) => void calls.push(['copy', text]) }
+      clipboard
     } as unknown as IpcDependencies)
   })
 
@@ -139,6 +141,23 @@ describe('ipc', () => {
     invoke(channels.saveLayout, layout)
     expect(invoke(channels.loadLayout)).toEqual(layout)
     expect(calls).toEqual([['copy', 'x']])
+  })
+
+  it('logs a clipboard that fails, and pastes nothing', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const denied = new Error('denied')
+      clipboard.readText = () => Promise.reject(denied)
+      clipboard.writeText = () => Promise.reject(denied)
+      invoke(channels.copy, 'x')
+      await expect(invoke(channels.paste)).resolves.toBe('')
+      expect(log.mock.calls).toEqual([
+        ['Não foi possível copiar:', denied],
+        ['Não foi possível colar:', denied]
+      ])
+    } finally {
+      log.mockRestore()
+    }
   })
 
   it('adds the folder chosen, or nothing if the picker is cancelled', async () => {

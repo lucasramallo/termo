@@ -19,7 +19,7 @@ pub fn runtime_dir() -> PathBuf {
             Some(dir) => PathBuf::from(dir).join("termo"),
             None => {
                 let uid = rustix::process::geteuid().as_raw();
-                shared_runtime_dir(std::env::temp_dir(), uid)
+                shared_runtime_dir(var("TMPDIR"), uid)
             }
         }
     }
@@ -27,12 +27,11 @@ pub fn runtime_dir() -> PathBuf {
     std::env::temp_dir().join(format!("termo-{}", user_name()))
 }
 
-/// `temp` is empty if `TMPDIR` is.
+/// Not `std::env::temp_dir()`, which on macOS is not `/tmp` without `TMPDIR`:
+/// clients compute this path too.
 #[cfg(unix)]
-fn shared_runtime_dir(mut temp: PathBuf, uid: u32) -> PathBuf {
-    if temp.as_os_str().is_empty() {
-        temp = "/tmp".into();
-    }
+fn shared_runtime_dir(tmpdir: Option<OsString>, uid: u32) -> PathBuf {
+    let temp = tmpdir.map_or_else(|| "/tmp".into(), PathBuf::from);
     temp.join(format!("termo-{uid}"))
 }
 
@@ -124,9 +123,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_empty_temporary_directory_counts_as_unset() {
-        for (temp, expected) in [("", "/tmp/termo-7"), ("/x", "/x/termo-7")] {
-            assert_eq!(shared_runtime_dir(temp.into(), 7), PathBuf::from(expected));
+    fn without_tmpdir_the_shared_directory_is_tmp() {
+        for (tmpdir, expected) in [(None, "/tmp/termo-7"), (Some("/x"), "/x/termo-7")] {
+            assert_eq!(
+                shared_runtime_dir(tmpdir.map(OsString::from), 7),
+                PathBuf::from(expected)
+            );
         }
     }
 

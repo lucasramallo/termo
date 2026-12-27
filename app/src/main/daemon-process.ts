@@ -1,7 +1,8 @@
 // Finds the engine, and starts it if nobody is listening.
 
 import { spawn } from 'node:child_process'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
 import { DaemonClient, type DaemonHandlers, DaemonError } from './daemon-client'
 
 const RETRY_MS = 50
@@ -52,9 +53,15 @@ export interface EnsureOptions {
 
 /** Connects to the engine, starting one that outlives this process if needed. */
 export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient> {
-  const { binary, handlers, timeoutMs = 5000, lockedTimeoutMs = 8000 } = options
+  const { handlers, timeoutMs = 5000, lockedTimeoutMs = 8000 } = options
   const env = { ...options.env }
   delete env['ELECTRON_RUN_AS_NODE']
+  // The engine runs in another directory: relative paths must mean the same there.
+  for (const name of ['TERMO_RUNTIME_DIR', 'TERMO_DATA_DIR', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
+    if (env[name]) env[name] = resolve(env[name])
+  }
+  // A bare name is looked up in PATH.
+  const binary = basename(options.binary) === options.binary ? options.binary : resolve(options.binary)
   const endpoint = endpointPath(env)
 
   const start = Date.now()
@@ -82,11 +89,20 @@ interface Engine {
   outcome?: 'locked' | 'failed'
 }
 
-/** Detached and with no stream of ours, so that it does not die with the app. */
+/**
+ * Detached and with no stream of ours, so that it does not die with the app. In
+ * the home directory, so that it does not keep that of the app busy.
+ */
 function startEngine(binary: string, env: NodeJS.ProcessEnv): Engine {
   const engine: Engine = {}
   try {
-    const child = spawn(binary, ['serve'], { env, detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawn(binary, ['serve'], {
+      env,
+      cwd: homedir(),
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
     child.on('error', () => (engine.outcome = 'failed'))
     child.on('exit', (code) => (engine.outcome = code === 0 ? 'locked' : 'failed'))
     child.unref()

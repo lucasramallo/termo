@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, openSync, closeSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, openSync, closeSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { DaemonClient } from './daemon-client'
@@ -79,6 +80,20 @@ describe('ensureDaemon', () => {
     const second = await ensure()
     expect(second.pid).toBe(first.pid)
     expect(isAlive(first.pid)).toBe(true)
+  })
+
+  it.runIf(process.platform === 'linux')('starts the engine in the home directory, not in that of the app', async () => {
+    const { pid } = await ensure()
+    expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(realpathSync(homedir()))
+  })
+
+  it.runIf(unix)('takes relative paths from the directory of the app', async () => {
+    const here = (path: string) => relative(process.cwd(), path)
+    const env = { ...box.env, TERMO_RUNTIME_DIR: here(join(box.root, 'run')), TERMO_DATA_DIR: here(join(box.root, 'data')) }
+    const client = await ensure({ binary: here(binary), env })
+    expect(existsSync(join(box.root, 'run', 'termod.sock'))).toBe(true)
+    await client.request('project.add', { path: box.root })
+    expect(readdirSync(join(box.root, 'data'))).toContain('projects.json')
   })
 
   it('reuses an engine it did not start', async () => {
