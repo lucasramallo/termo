@@ -2,7 +2,7 @@
 id: cedxhdz8
 title: "Design da entrega 2"
 status: aprovado
-approved_hash: 225f43bda68e5ed1ec6ddd9090c059b6d96435ed6d67daa0164b59ca89c3c163
+approved_hash: 5b149fc061a06c62e2ecee55d6abefd2f17acdd52a53c5892280229908a946a0
 ---
 
 # Design da entrega 2

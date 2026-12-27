@@ -2,7 +2,7 @@
 id: v5rqsmzw
 title: "ADR-003: Status dos agents por plugins com hooks"
 status: aprovado
-approved_hash: f30ebfb40014eac62561da70890cb112b53e5febbaa15d83c3488e291bd7c251
+approved_hash: cb920f2cdfbf988c7ee1e776022affcb512b0ba5e795f8e41d7f2c7510364f97
 ---
 
 # ADR-003: Status dos agents por plugins com hooks
