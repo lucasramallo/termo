@@ -214,8 +214,26 @@ button[aria-disabled] {
   align-items: center;
   gap: 10px;
   height: 64px;
-  padding: 0 22px;
+  padding: 0 12px 0 22px;
   font-weight: 500;
+}
+.brand .name {
+  flex: 1;
+}
+.search-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #101012;
+  color: var(--ink-3);
+}
+.search-button:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 .sidebar-actions {
   display: flex;
@@ -1014,6 +1032,9 @@ dialog::backdrop {
 .settings-note {
   color: var(--ink-3);
 }
+.engine-note {
+  margin-top: 14px;
+}
 .settings ul {
   margin-top: 14px;
   border: 1px solid var(--line);
@@ -1071,6 +1092,110 @@ dialog::backdrop {
 .switch input:checked::after {
   left: 19px;
   background: var(--on-ink);
+}
+/* Near the top, so that it does not jump as the results change. */
+dialog:has(> .search) {
+  --above: min(120px, 14vh);
+  margin-top: var(--above);
+  max-height: min(540px, calc(100vh - var(--above) - 16px));
+  overflow: hidden;
+  border-radius: 20px;
+  background: #101012;
+}
+dialog[open]:has(> .search) {
+  display: flex;
+}
+.search {
+  display: flex;
+  width: 620px;
+  max-width: 100%;
+}
+.search-box {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.search-field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 13px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-4);
+  cursor: text;
+}
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  height: 60px;
+  color: var(--ink);
+  font-size: 16px;
+}
+/* The only thing in the dialog that takes the focus, with its caret. */
+.search-field input:focus-visible {
+  outline: 0;
+}
+.search-field input::placeholder {
+  color: var(--ink-4);
+}
+.search ul {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 8px;
+  overflow-y: auto;
+  scroll-padding: 8px;
+}
+.search li {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  height: 42px;
+  padding: 0 14px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.search li[aria-selected='true'] {
+  background: #1e1e21;
+}
+.search li .icon {
+  color: var(--ink-3);
+}
+.search li .swatch {
+  width: 15px;
+  height: 15px;
+}
+.search li .name {
+  flex: 1 1 auto;
+}
+.search li .note {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  color: var(--ink-4);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.no-results {
+  color: var(--ink-3);
+}
+.no-results:not(:empty) {
+  padding: 22px;
+}
+.search-keys {
+  display: flex;
+  flex: none;
+  gap: 20px;
+  padding: 11px 22px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-4);
+  font-size: 12px;
+  line-height: 16px;
+}
+.search-keys span:last-child {
+  margin-left: auto;
 }
 .new-session {
   display: grid;

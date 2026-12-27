@@ -44,6 +44,15 @@ export function AgentSetup() {
   const { state, actions } = useStore()
   const { states, checking, failure, running, errors } = state.plugins
 
+  // With it running, no plugin brings a status.
+  if (!state.canSaveSettings) {
+    return (
+      <p className="setup-note">
+        O motor em uso é de antes da atualização do Termo. Para ver o status dos agents, encerre as sessões, feche o
+        Termo e abra de novo.
+      </p>
+    )
+  }
   if (!states) {
     if (checking) {
       return (

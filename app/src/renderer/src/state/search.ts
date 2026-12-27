@@ -1,0 +1,123 @@
+// What the search finds: sessions, projects and actions, the best results first.
+
+import type { Project, Session } from '../../../shared/api'
+import { exitLabel, folderHint, kindNames, kinds, shownKind, statusNames } from '../labels'
+import { agentSessions } from './attention'
+import type { State, Store } from './store'
+
+export interface SearchItem {
+  /** The same while what it opens exists. */
+  key: string
+  name: string
+  /** What tells it from others with the same name. */
+  note: string
+  /** What it finds beyond its name, as it is compared. */
+  more: string
+  session?: Session
+  project?: Project
+  run: (actions: Store['actions']) => void
+}
+
+/** Without case or accents. */
+const plain = (text: string) => text.normalize('NFD').replaceAll(/\p{M}/gu, '').toLowerCase()
+
+/** All there is to find, in the order it has without a text. */
+export function searchItems(state: State): SearchItem[] {
+  const { projects, sessions, layout, view } = state
+  const named = (project: Project) => {
+    const hint = folderHint(project, projects)
+    return hint === undefined ? project.name : `${project.name} (${hint})`
+  }
+  const current = projects.find(({ id }) => id === layout.projectId)
+
+  const ofSession = (session: Session): SearchItem => {
+    const { id, title, agent, status } = session
+    const kind = kindNames[shownKind(session)]
+    const project = projects.find((project) => project.id === session.projectId)
+    const about = [
+      title.toLowerCase() === kind.toLowerCase() ? '' : kind,
+      status === 'exited' ? exitLabel(session) : '',
+      project ? named(project) : ''
+    ].filter(Boolean)
+    return {
+      key: `session-${id}`,
+      name: title,
+      note: about.join(' · '),
+      more: plain([...about, agent ? statusNames[agent.status] : ''].join(' ')),
+      session,
+      run: (actions) => actions.showSession(id)
+    }
+  }
+
+  const ofProject = (project: Project): SearchItem => {
+    const note = ['Projeto', folderHint(project, projects)].filter(Boolean).join(' · ')
+    return {
+      key: `project-${project.id}`,
+      name: project.name,
+      note,
+      more: plain(note),
+      project,
+      run: (actions) => {
+        actions.selectProject(project.id)
+        actions.focusTerminal()
+      }
+    }
+  }
+
+  const action = (key: string, name: string, run: SearchItem['run'], note = 'Ação'): SearchItem => ({
+    key: `action-${key}`,
+    name,
+    note,
+    more: plain(note),
+    run
+  })
+
+  // By urgency, which starts with the ones that wait.
+  const agents = agentSessions(sessions)
+  const others = sessions.filter((session) => !agents.includes(session))
+  return [
+    ...[...agents, ...others].map(ofSession),
+    ...projects.map(ofProject),
+    ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow())]),
+    ...(current
+      ? kinds.map((kind) =>
+          action(
+            kind,
+            `Nova sessão: ${kindNames[kind]}`,
+            (actions) => void actions.createSession(current.id, kind),
+            `Ação · ${named(current)}`
+          )
+        )
+      : []),
+    action('add-project', 'Adicionar projeto', (actions) => void actions.addProject())
+  ]
+}
+
+/** Lower is better: at the start, at the start of a word, or anywhere else. */
+function placeOf(word: string, text: string): number | undefined {
+  let at = text.indexOf(word)
+  if (at <= 0) return at === 0 ? 0 : undefined
+  for (; at > 0; at = text.indexOf(word, at + 1)) {
+    if (!/[\p{L}\p{N}]/u.test(text[at - 1]!)) return 1
+  }
+  return 2
+}
+
+/** The items with all the words of `query`. In the name they count for more than beside it. */
+export function find(items: SearchItem[], query: string): SearchItem[] {
+  const words = plain(query).split(/\s+/).filter(Boolean)
+  if (words.length === 0) return items
+  const found: { item: SearchItem; rank: number }[] = []
+  for (const item of items) {
+    const name = plain(item.name)
+    const places = words.map((word) => {
+      const beside = placeOf(word, item.more)
+      // There, which one comes first means nothing.
+      return placeOf(word, name) ?? (beside === undefined ? undefined : Math.max(1, beside) + 2)
+    })
+    if (places.includes(undefined)) continue
+    const whole = name === words.join(' ')
+    found.push({ item, rank: whole ? -1 : places.reduce<number>((sum, place) => sum + place!, 0) })
+  }
+  return found.sort((a, b) => a.rank - b.rank).map(({ item }) => item)
+}

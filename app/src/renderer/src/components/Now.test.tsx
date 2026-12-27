@@ -340,6 +340,16 @@ describe('Agora', () => {
       await enter()
       expect(cards().map((card) => card.getAttribute('aria-label'))).toEqual(['Avisos do Claude Code'])
     })
+
+    it('gives way to a note if the engine is from before the update', async () => {
+      termo.settings = undefined
+      termo.plugins = { claude: 'available', codex: 'outdated' }
+      await open()
+      await enter()
+      expect(cards()).toHaveLength(0)
+      expect(now().getByText(/^O motor em uso é de antes da atualização.*encerre as sessões/)).toBeTruthy()
+      expect(now().queryByRole('button', { name: /Ativar|Atualizar/ })).toBeNull()
+    })
   })
 
   describe('the settings', () => {
@@ -418,12 +428,28 @@ describe('Agora', () => {
       expect(dialog().queryByRole('alert')).toBeNull()
     })
 
-    it('does not offer what an engine from before the update cannot save', async () => {
+    it('does not offer what an engine from before the update cannot do', async () => {
       termo.settings = undefined
+      termo.plugins = { claude: 'active', codex: 'available' }
       await open()
       await openSettings()
+      expect(dialog().getByText(/^O motor em uso é de antes da atualização.*encerre as sessões/)).toBeTruthy()
       expect(dialog().queryByRole('switch')).toBeNull()
-      expect(dialog().getByText(/O motor em uso é de antes da atualização/)).toBeTruthy()
+      expect(dialog().queryByRole('button', { name: /^Ativar/ })).toBeNull()
+      // What is installed can still go.
+      await user.click(dialog().getByRole('button', { name: 'Remover: Claude Code' }))
+      await user.click(screen.getAllByRole('button', { name: 'Remover' }).at(-1)!)
+      expect(termo.called('removePlugin')).toEqual([['claude']])
+      expect(dialog().queryByRole('button', { name: /^(Ativar|Remover)/ })).toBeNull()
+    })
+
+    it('does not update a plugin for an engine from before the update', async () => {
+      termo.settings = undefined
+      termo.plugins = { claude: 'outdated', codex: 'absent' }
+      await open()
+      await openSettings()
+      expect(dialog().queryByRole('button', { name: /^Atualizar/ })).toBeNull()
+      expect(dialog().getByRole('button', { name: 'Remover: Claude Code' })).toBeTruthy()
     })
   })
 })

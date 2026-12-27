@@ -3,7 +3,7 @@
 import type { Platform } from '../../../shared/api'
 
 export type Action =
-  | { type: 'copy' | 'paste' | 'new-session' | 'hide-pane' | 'toggle-maximized' }
+  | { type: 'copy' | 'paste' | 'new-session' | 'hide-pane' | 'toggle-maximized' | 'search' | 'next-waiting' }
   /** `position` goes from 1 to 4. */
   | { type: 'focus-pane'; position: number }
   /** A line break, for the agents that take Enter as sending. */
@@ -21,7 +21,9 @@ const letterActions: Partial<Record<string, Action>> = {
   v: { type: 'paste' },
   t: { type: 'new-session' },
   w: { type: 'hide-pane' },
-  m: { type: 'toggle-maximized' }
+  m: { type: 'toggle-maximized' },
+  k: { type: 'search' },
+  j: { type: 'next-waiting' }
 }
 
 /** The letter typed or, if the layout has no Latin letters, the one in that place on a US keyboard. */

@@ -6,6 +6,7 @@ import { EmptyState } from './components/EmptyState'
 import { NewSessionDialog } from './components/NewSessionDialog'
 import { Now, NowBar } from './components/Now'
 import { PaneGrid } from './components/PaneGrid'
+import { Search } from './components/Search'
 import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
@@ -75,6 +76,8 @@ const renderTerminal = (session: Session, focused: boolean): ReactNode => (
   <TerminalView session={session} focused={focused} />
 )
 
+const everywhere = new Set<Action['type']>(['new-session', 'search', 'next-waiting'])
+
 /** The shortcuts that work wherever the focus is. Copying and pasting are of each terminal. */
 function useShortcuts({ api, actions, getState }: Store) {
   useEffect(() => {
@@ -87,7 +90,7 @@ function useShortcuts({ api, actions, getState }: Store) {
       const inMenu = document.activeElement?.closest('[role="menu"]')
       const { dialog, view } = getState()
       // The others are for the panes, which `now` hides.
-      const applies = action.type === 'new-session' || view === 'project'
+      const applies = everywhere.has(action.type) || view === 'project'
       if (!event.repeat && !dialog && !inMenu && applies) run()
     }
     // In the capture phase, which no component can stop.
@@ -121,6 +124,14 @@ function shortcut(action: Action, actions: Store['actions']): (() => void) | und
   switch (action.type) {
     case 'new-session':
       return actions.openNewSession
+    case 'search':
+      return actions.openSearch
+    case 'next-waiting':
+      return () => {
+        // A name being typed is saved. The terminals would leave the focus in it.
+        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+        actions.showNextWaiting()
+      }
     case 'hide-pane':
       return actions.hideFocusedPane
     case 'toggle-maximized':
@@ -162,6 +173,8 @@ function Dialogs() {
     }
     case 'settings':
       return <SettingsDialog />
+    case 'search':
+      return <Search />
     default:
       return null
   }

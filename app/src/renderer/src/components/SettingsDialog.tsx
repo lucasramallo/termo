@@ -29,6 +29,12 @@ export function SettingsDialog() {
           </button>
         </header>
 
+        {!state.canSaveSettings && (
+          <p className="settings-note engine-note">
+            O motor em uso é de antes da atualização do Termo. Para ativar os avisos e mudar as opções do Codex, encerre
+            as sessões, feche o Termo e abra de novo.
+          </p>
+        )}
         <section aria-labelledby={`${id}-plugins`}>
           <div className="settings-title">
             <h3 id={`${id}-plugins`}>Avisos dos agents</h3>
@@ -49,17 +55,12 @@ export function SettingsDialog() {
           </ul>
         </section>
 
-        <section aria-labelledby={`${id}-codex`}>
-          <h3 id={`${id}-codex`}>Codex</h3>
-          {state.canSaveSettings ? (
+        {state.canSaveSettings && (
+          <section aria-labelledby={`${id}-codex`}>
+            <h3 id={`${id}-codex`}>Codex</h3>
             <OwnProcess />
-          ) : (
-            <p className="settings-note">
-              O motor em uso é de antes da atualização do Termo. Para mudar as opções do Codex, encerre as sessões,
-              feche o Termo e abra de novo.
-            </p>
-          )}
-        </section>
+          </section>
+        )}
       </Modal>
       {removing && (
         <ConfirmDialog
@@ -89,7 +90,8 @@ function PluginRow({ agent, state, onRemove }: RowProps) {
   const error = app.plugins.errors[agent]
   const mute = agent === 'codex' && !app.settings.codexOwnProcess
   const installed = state !== undefined && ['installed', 'needs-approval', 'active'].includes(state)
-  const installable = state === 'outdated' || (state === 'available' && !mute)
+  const old = !app.canSaveSettings
+  const installable = !old && (state === 'outdated' || (state === 'available' && !mute))
   const install = () => void actions.installPlugin(agent)
   const name = kindNames[agent]
   const action = installed ? 'Remover' : state === 'outdated' ? 'Atualizar' : 'Ativar'
@@ -101,7 +103,7 @@ function PluginRow({ agent, state, onRemove }: RowProps) {
           <Icon name={agent} size={14} />
           {name}
         </p>
-        <p className="settings-note">{describe(agent, state, mute, app.plugins.checking)}</p>
+        <p className="settings-note">{old ? describeOld(state, app.plugins.checking) : describe(agent, state, mute, app.plugins.checking)}</p>
         {error && (
           <p className="error" role="alert">
             {error.message}
@@ -149,6 +151,12 @@ function describe(agent: AgentName, state: PluginState | undefined, mute: boolea
   if (state === 'active') return 'Ativos.'
   if (agent === 'claude') return 'Instalados. Abra uma sessão nova do Claude Code para começar.'
   return <>Falta aprovar, uma única vez. {approval}</>
+}
+
+/** With an engine from before the update, whatever is installed waits for the next one. */
+function describeOld(state: PluginState | undefined, checking: boolean): ReactNode {
+  if (state === undefined || state === 'absent') return describe('claude', state, false, checking)
+  return state === 'available' ? 'Desativados.' : 'Instalados, mas sem efeito com o motor em uso.'
 }
 
 function OwnProcess() {

@@ -15,6 +15,7 @@ import type {
   Settings,
   TermoApi
 } from '../../../shared/api'
+import { nextWaiting } from './attention'
 import { clampSplit, DEFAULT_SPLIT, hideSession, neighbour, pruneLayout, showSession, swapPanes } from './panes'
 
 const SAVE_DELAY_MS = 300
@@ -27,6 +28,7 @@ export type DialogState =
   | { type: 'close-session'; id: number }
   | { type: 'remove-project'; id: string }
   | { type: 'settings' }
+  | { type: 'search' }
 
 /** The plugins that make the agents tell their status. */
 export interface Plugins {
@@ -56,7 +58,7 @@ export interface State extends EngineState {
   /** `now` is the screen with the agents of every project. */
   view: 'project' | 'now'
   nowGroup: 'status' | 'project'
-  /** False for an engine from before the settings. */
+  /** False for an engine from before the settings, which knows no status either. */
   canSaveSettings: boolean
   /** Why the last change was not saved. */
   settingsFailure: string | null
@@ -144,7 +146,7 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
 }
 
 function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
-  if (dialog.type === 'settings') return true
+  if (dialog.type === 'settings' || dialog.type === 'search') return true
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
@@ -422,6 +424,18 @@ export function createStore(api: TermoApi) {
       if (state.phase !== 'ready') return
       set({ dialog: { type: 'settings' }, settingsFailure: null })
       actions.learnPlugins()
+    },
+
+    openSearch(): void {
+      if (state.phase === 'ready') set({ dialog: { type: 'search' } })
+    },
+
+    /** Goes around the sessions that wait, from the one on screen. */
+    showNextWaiting(): void {
+      if (state.phase !== 'ready') return
+      const next = nextWaiting(state.sessions, state.view === 'project' ? focusedPane(state) : null)
+      if (next) actions.showSession(next.id)
+      else say('Nenhuma sessão precisa de você.')
     },
 
     /** Only the first time: each question starts a login shell for each agent. */

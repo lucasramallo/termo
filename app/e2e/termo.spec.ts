@@ -758,6 +758,101 @@ test('opens from Agora a session of another project, with the focus in its termi
   expect(termo.read('../web/hidden')).toBeUndefined()
 })
 
+test('searches from a terminal, and types into a session of another project', async ({ termo }) => {
+  await termo.addProject('api')
+  await termo.newSession('Terminal', 'Migração')
+  await termo.addProject('web')
+  await termo.newSession('Terminal', 'testes')
+  await termo.run('cat -v > keys')
+  await termo.expectFile('../web/keys', '')
+
+  const { page } = termo
+  const search = page.getByRole('dialog', { name: 'Buscar' })
+  const field = search.getByRole('combobox')
+  const active = search.getByRole('option', { selected: true })
+  await page.keyboard.press('Control+Shift+K')
+  await expect(field).toBeFocused()
+  await page.keyboard.type('nada disso')
+  await expect(search.getByRole('option')).toHaveCount(0)
+  await expect(search.getByText('Nada com esse nome.')).toBeVisible()
+  // There is nowhere else to go in it.
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  await page.locator('.search-keys').click()
+  await expect(field).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(search).toBeHidden()
+  await expect(termo.pane('testes').locator('textarea')).toBeFocused()
+
+  // In a list that scrolls, the arrows win over a mouse that is still.
+  await termo.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(800, 480))
+  await page.keyboard.press('Control+Shift+K')
+  await search.getByRole('option').nth(3).hover()
+  await expect(active).toHaveAttribute('id', (await search.getByRole('option').nth(3).getAttribute('id'))!)
+  const count = await search.getByRole('option').count()
+  for (let at = 4; at < count; at += 1) await page.keyboard.press('ArrowDown')
+  await expect(active).toHaveText(/^Adicionar projeto/)
+  await expect(active).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('ArrowDown')
+  await expect(active).toHaveText(/^Migração/)
+  await expect(active).toBeInViewport({ ratio: 1 })
+
+  await page.keyboard.type('API migracao')
+  await expect(active).toHaveText('MigraçãoTerminal · api')
+  await page.keyboard.press('Enter')
+  await expect(search).toBeHidden()
+  await expect(page.getByRole('heading', { level: 1, name: 'api', exact: true })).toBeVisible()
+  await expect(termo.pane('Migração').locator('textarea')).toBeFocused()
+  await expect.poll(() => termo.screen(termo.pane('Migração'))).toContain(PROMPT.trim())
+  await termo.run('echo typed > searched')
+  await termo.expectFile('../api/searched', 'typed\n')
+
+  // The program in the other one got none of these keys, and still gets its own.
+  await page.getByRole('navigation').getByRole('button', { name: 'web', exact: true }).click()
+  await expect(termo.pane('testes').locator('textarea')).toBeFocused()
+  await page.keyboard.press('Control+k')
+  await termo.run('end')
+  await page.keyboard.press('Control+d')
+  await termo.expectFile('../web/keys', '^Kend\n')
+})
+
+test('goes around the sessions that wait, across projects', async ({ termo }) => {
+  termo.installReportingClaude()
+  await termo.addProject('api')
+  await termo.newSession('Claude Code', 'deploy')
+  await termo.addProject('web')
+  await termo.newSession('Claude Code', 'revisão')
+  await termo.newSession('Terminal', 'testes')
+  const { page } = termo
+  const next = () => page.keyboard.press('Control+Shift+J')
+  const on = async (project: string, title: string) => {
+    await expect(page.getByRole('heading', { level: 1, name: project, exact: true })).toBeVisible()
+    await expect(termo.pane(title).locator('textarea')).toBeFocused()
+  }
+
+  await next()
+  await expect(page.getByRole('status', { name: 'Avisos' })).toHaveText('Nenhuma sessão precisa de você.')
+  await on('web', 'testes')
+
+  const [deploy, review] = (await termo.state()).sessions
+  await termo.report(deploy!.id, PERMISSION, 'needs')
+  await termo.report(review!.id, PERMISSION, 'needs')
+  await expect(page.getByRole('button', { name: 'Agora, 2 sessões precisam de você' })).toBeVisible()
+  await next()
+  await on('api', 'deploy')
+  await next()
+  await on('web', 'revisão')
+  await next()
+  await on('api', 'deploy')
+  await next()
+  await on('web', 'revisão')
+  // From Agora it starts from the one that waits for longer.
+  await page.getByRole('button', { name: /^Agora/ }).click()
+  await expect(page.locator('.now')).toBeVisible()
+  await next()
+  await on('api', 'deploy')
+})
+
 test('gives a new Codex a process of its own, unless it is turned off', async ({ termo }) => {
   await termo.addProject()
   const { page } = termo

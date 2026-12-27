@@ -2,7 +2,7 @@ import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
 import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames, waitingLabel } from '../labels'
 import { showsUnread, waitingCount } from '../state/attention'
-import { currentProject, focusedPane, useStore, viewedSession } from '../state/store'
+import { currentProject, focusedPane, useStore, useStoreContext, viewedSession } from '../state/store'
 import { Icon, Logo } from './Icon'
 import { Menu, type MenuAnchor } from './Menu'
 import { RenameField, useRename } from './SessionTitle'
@@ -15,7 +15,8 @@ export function Sidebar() {
     <nav className="sidebar" aria-label="Projetos e sessões">
       <div className="brand">
         <Logo />
-        Termo
+        <span className="name">Termo</span>
+        {phase === 'ready' && <SearchButton />}
       </div>
       {phase === 'ready' && (
         <div className="sidebar-actions">
@@ -51,6 +52,23 @@ export function Sidebar() {
         </div>
       )}
     </nav>
+  )
+}
+
+function SearchButton() {
+  const { api, actions } = useStoreContext()
+  const mac = api.platform === 'darwin'
+  return (
+    <button
+      className="search-button"
+      aria-label="Buscar"
+      title={`Buscar (${mac ? 'Cmd+K' : 'Ctrl+Shift+K'})`}
+      aria-keyshortcuts={mac ? 'Meta+K' : 'Control+Shift+K'}
+      aria-haspopup="dialog"
+      onClick={actions.openSearch}
+    >
+      <Icon name="search" size={16} />
+    </button>
   )
 }
 

@@ -23,7 +23,9 @@ const letters: [string, Action][] = [
   ['V', { type: 'paste' }],
   ['T', { type: 'new-session' }],
   ['W', { type: 'hide-pane' }],
-  ['M', { type: 'toggle-maximized' }]
+  ['M', { type: 'toggle-maximized' }],
+  ['K', { type: 'search' }],
+  ['J', { type: 'next-waiting' }]
 ]
 
 describe('keymap', () => {
@@ -45,6 +47,9 @@ describe('keymap', () => {
         press('KeyC', 'c', 'ctrl'),
         press('KeyW', 'w', 'ctrl'),
         press('KeyR', 'r', 'ctrl'),
+        // They cut to the end of the line and break it.
+        press('KeyK', 'k', 'ctrl'),
+        press('KeyJ', 'j', 'ctrl'),
         press('KeyV', 'v', 'ctrl'),
         press('KeyB', 'b', 'alt'),
         press('KeyR', 'R', 'ctrl', 'shift'),
@@ -78,6 +83,9 @@ describe('keymap', () => {
         press('KeyC', 'c', 'ctrl'),
         press('KeyW', 'w', 'ctrl'),
         press('KeyR', 'r', 'ctrl'),
+        // They cut to the end of the line and break it.
+        press('KeyK', 'k', 'ctrl'),
+        press('KeyJ', 'j', 'ctrl'),
         press('KeyB', 'b', 'alt'),
         press('KeyC', 'C', 'ctrl', 'shift'),
         press('KeyT', 'T', 'meta', 'shift'),
