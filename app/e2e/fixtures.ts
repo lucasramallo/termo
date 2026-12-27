@@ -106,6 +106,14 @@ export class Termo {
     return this.page
   }
 
+  /** What the app will paste. */
+  async setClipboard(text: string): Promise<void> {
+    await this.app.evaluate((_, value) => {
+      const state = globalThis as unknown as { clipboardText: string }
+      state.clipboardText = value
+    }, text)
+  }
+
   /** Closes the window and quits. The engine stays. */
   async close(): Promise<void> {
     const app = this.running

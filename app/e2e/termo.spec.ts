@@ -1,11 +1,18 @@
 import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { TermoApi } from '../src/shared/api'
 import { expect, PROMPT, test } from './fixtures'
 
-declare const window: { termo: TermoApi; open(url: string): unknown; location: { href: string }; marker?: number }
+declare const window: {
+  termo: TermoApi
+  open(url: string): unknown
+  location: { href: string }
+  marker?: number
+  FontFace: { prototype: { load(): Promise<unknown> } }
+  releaseFonts?: () => void
+}
 declare const document: { querySelector(selector: string): unknown }
 
 /** Sends the two queries a terminal answers, and reads the answers so that the shell does not. */
@@ -143,7 +150,7 @@ test('pastes several lines whole', async ({ termo }) => {
   await termo.addProject()
   await termo.newSession()
   const paste = async (text: string) => {
-    await termo.app.evaluate((_, value) => ((globalThis as unknown as { clipboardText: string }).clipboardText = value), text)
+    await termo.setClipboard(text)
     await termo.page.keyboard.press('Control+Shift+V')
   }
 
@@ -163,6 +170,72 @@ test('pastes several lines whole', async ({ termo }) => {
   await expect.poll(() => termo.screen()).toContain('line 2999')
   await termo.page.keyboard.press('Control+d')
   await termo.expectFile('pasted', lines)
+})
+
+test('pastes several lines whole after coming back to a long session', async ({ termo }) => {
+  await termo.addProject()
+  const pane = await termo.newSession('Shell', 'longa')
+  // Like an agent: asks for bracketed paste once, and then writes more than the
+  // engine keeps. `cat` records what it is sent. What the command prints is not
+  // in its text, which is on screen from the start.
+  await termo.run(`printf '\\033[?2004h'; seq 1000000 1400000; stty raw -echo; echo as''ked; cat -v > pasted`)
+  await expect.poll(() => termo.screen(pane)).toContain('asked')
+
+  await termo.page.keyboard.press('Control+Shift+W')
+  await expect(termo.page.locator('section.pane')).toHaveCount(0)
+  await termo.page.getByRole('navigation').getByRole('button', { name: 'longa', exact: true }).click()
+  await expect.poll(() => termo.screen(pane)).toContain('asked')
+  await expect(pane.locator('textarea')).toBeFocused()
+  // Input is dropped until the history has been processed.
+  await expect
+    .poll(async () => {
+      await termo.page.keyboard.type('.')
+      return termo.read('pasted')
+    })
+    .toMatch(/^\.+$/)
+
+  await termo.setClipboard('um\ndois\ntrês')
+  await termo.page.keyboard.press('Control+Shift+V')
+  await expect.poll(() => termo.read('pasted')).toMatch(/^\.+\^\[\[200~um\^Mdois\^MtrM-CM-\*s\^\[\[201~$/)
+})
+
+test('answers what a program asks when it starts', async ({ termo }) => {
+  writeFileSync(
+    join(termo.home, 'bin/codex'),
+    `#!/bin/sh\nstty raw -echo\nprintf 'fake codex ready\\033[c'\nexec cat -v > "$HOME/codex-input"\n`
+  )
+  await termo.addProject()
+  // The terminal waits for its fonts before it is attached: here, until the
+  // program has asked.
+  await termo.page.evaluate(() => {
+    const { prototype } = window.FontFace
+    const load = prototype.load
+    const released = new Promise<void>((resolve) => (window.releaseFonts = resolve))
+    prototype.load = async function () {
+      await released
+      return load.call(this)
+    }
+  })
+  const session = termo.newSession('Codex')
+  const received = () => {
+    const path = join(termo.home, 'codex-input')
+    return existsSync(path) ? readFileSync(path, 'utf8') : undefined
+  }
+  await expect.poll(received).toBe('')
+  await termo.page.evaluate(() => window.releaseFonts!())
+  await session
+  await expect.poll(received).toBe('^[[?1;2c')
+
+  // Only once, however often it is shown.
+  await termo.page.keyboard.press('Control+Shift+W')
+  await termo.page.getByRole('navigation').getByRole('button', { name: 'Codex', exact: true }).click()
+  await expect.poll(() => termo.screen()).toContain('fake codex ready')
+  await expect
+    .poll(async () => {
+      await termo.page.keyboard.type('.')
+      return received()
+    })
+    .toMatch(/^\^\[\[\?1;2c\.+$/)
 })
 
 test('tells that the engine is gone, and starts another', async ({ termo }) => {
