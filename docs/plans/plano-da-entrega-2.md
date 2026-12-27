@@ -43,6 +43,7 @@ approved_hash: dcd7bf5ebcedcd92c1281b37bbd4e38a0fd89c1cb42492a4ed12eab7565d3579
 - **"Precisa de você" não some cedo demais.** O aviso de um subagent não apaga o pedido de outro, e setas ou cliques não contam como resposta.
 - **"Precisa de você" não fica preso.** Permissão aceita, negada, interrompida, ou agent encerrado à força.
 - **Agent dentro de agent** não troca o status do principal.
+- **Servidor compartilhado do Codex** nunca põe status na sessão errada, mesmo quando foi iniciado dentro do Termo e herdou os dados de uma sessão.
 - **Aviso de foco** nunca vira texto digitado no shell.
 
 ## Contratos
@@ -68,7 +69,11 @@ A versão continua 1, porque só há acréscimos. Um motor antigo não envia os 
 |---|---|
 | `agent.report` (não exige `hello`) | `{session, key, agent, pid, event}`; responde `{}`. Chave errada ou sessão inexistente: `not_found` |
 | `session.seen` | `{id}`; apaga a bolinha |
+| `settings.set` | `{codexOwnProcess: boolean}`; grava e responde com as configurações |
+| evento `settings.updated` | `{codexOwnProcess: boolean}` |
 | evento `session.attention` | `{id, status}`; sai uma vez quando a sessão passa a `needs`, `done` ou `failed` |
+
+`state` passa a devolver também `settings: {codexOwnProcess: boolean}`, com `true` como padrão.
 
 `Session` ganha dois campos:
 
@@ -113,12 +118,12 @@ Eventos dos dois plugins: `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `Pre
 
 Confirma a base antes de construir. **Só roda com autorização da pessoa.** Usa `HOME`, `CLAUDE_CONFIG_DIR` e `CODEX_HOME` temporários, sem login e sem enviar pedidos a modelos. O código é descartado.
 
-- [ ] Instalar um plugin mínimo a partir de uma pasta local, com `claude plugin` e `codex plugin`, listar e remover. Anotar os arquivos alterados, o formato do `--json` e os manifestos aceitos.
-- [ ] Conferir que o hook recebe as variáveis `TERMO_*` e que uma variável ausente não gera aviso na tela do agent.
-- [ ] No Codex, conferir a aprovação em `/hooks` e se ela sobrevive à atualização do `termod`.
-- [ ] Registrar o resultado na pesquisa da entrega 2. O que exigir login fica para o teste final.
+- [x] Instalar um plugin mínimo a partir de uma pasta local, com `claude plugin` e `codex plugin`, listar e remover. Anotar os arquivos alterados, o formato do `--json` e os manifestos aceitos.
+- [x] Conferir que o hook recebe as variáveis `TERMO_*` e que uma variável ausente não gera aviso na tela do agent.
+- [x] No Codex, conferir a aprovação em `/hooks` e se ela sobrevive à atualização do `termod`.
+- [x] Registrar o resultado na pesquisa da entrega 2. O que exigir login fica para o teste final.
 
-Se um ponto falhar, a implementação para, e o design volta para a pessoa.
+**Resultado:** o Claude Code funciona como planejado. O Codex exige `--no-daemon`, aprovado pela pessoa, com opção para desligar. A aprovação em `/hooks` e os hooks do Codex em execução ficam para o teste final, porque exigem login.
 
 ## Tarefa 2: status no motor
 
@@ -133,6 +138,14 @@ Se um ponto falhar, a implementação para, e o design volta para a pessoa.
 - O primeiro agent a avisar vira dono. Avisos de outro `pid` são ignorados enquanto o dono estiver vivo.
 - O mesmo `pid` com outro `conversation`, como em `/clear`, continua sendo o dono.
 - O motor verifica a cada 2 segundos se o dono existe, só em sessões com dono. Se sumiu, `agent` volta a `null`.
+
+- O dono precisa estar no terminal da sessão: `getsid(pid)` igual ao processo inicial do PTY. Fora disso, o aviso é descartado. É o que barra o servidor compartilhado do Codex.
+
+**Codex em processo próprio**
+- `settings.json` fica na pasta de dados, com a mesma gravação atômica dos projetos. Arquivo inválido vale o padrão.
+- Ligado, uma sessão `codex` abre com `exec sh -c`, que confere se `command codex --help` cita `--no-daemon` e só então usa a opção. Sem suporte, abre `codex` puro.
+- Ligado, toda sessão recebe a função exportada do bash `BASH_FUNC_codex%%`. Ela acrescenta a opção com a mesma conferência, e só quando o comando abre a tela do Codex: sem argumentos, com o primeiro começando por `-`, com `resume` ou `fork`, ou com um pedido de mais de uma palavra. Não mexe quando já há `--no-daemon` ou `--remote`.
+- Desligado, nada disso entra. No Windows, nada muda.
 
 **Pedidos pendentes**
 - `PermissionRequest` cria um pedido identificado por subagent, ferramenta e `input`. `PreToolUse` de `AskUserQuestion`, `ExitPlanMode` e `request_user_input` cria uma pergunta identificada por `toolUse`. `Elicitation` também cria uma pergunta.
@@ -150,6 +163,8 @@ Se um ponto falhar, a implementação para, e o design volta para a pessoa.
 - [ ] Testes de `agent.rs` para cada linha acima, incluindo dois subagents com pedidos ao mesmo tempo.
 - [ ] Testes de `termod hook` contra o binário real: caminho feliz, motor parado, motor que não responde, JSON inválido e variáveis ausentes. Sempre código 0 e saída vazia.
 - [ ] Testes do servidor: chave errada, `/clear`, agent dentro de agent, dono encerrado à força, e status mantido depois de desconectar e reconectar.
+- [ ] Teste do servidor compartilhado: um processo separado, com as variáveis de uma sessão, não muda o status dela.
+- [ ] Testes da função do bash com um `codex` falso, para cada forma de chamar, e com a configuração ligada e desligada.
 - [ ] Teste de que duas sessões recebem chaves diferentes e nenhuma `TERMO_*` do motor vaza.
 
 ## Tarefa 3: plugins e instalação
@@ -159,7 +174,7 @@ Se um ponto falhar, a implementação para, e o design volta para a pessoa.
 **Interface:**
 
 ```ts
-type PluginState = 'absent' | 'available' | 'installed' | 'outdated' | 'active'
+type PluginState = 'absent' | 'available' | 'installed' | 'needs-approval' | 'outdated' | 'active'
 interface AgentPlugins {
   states(): Promise<Record<'claude' | 'codex', PluginState>>
   install(agent): Promise<Result<void>>
@@ -173,6 +188,8 @@ interface AgentPlugins {
 - Usa os comandos `plugin` do próprio agent, pelo shell de login, com argumentos escapados e prazo de 60 segundos. Um marcador separa o resultado do que o shell imprime ao abrir.
 - `absent` quando o agent não existe. `outdated` quando a versão instalada difere da que o Termo traz.
 - `remove` tira o plugin e o marketplace `termo`, e nada mais.
+- `needs-approval` só existe no Codex. Vem de `codex app-server`, com `hooks/list`, quando algum hook do plugin não está `trusted`. O Termo só consulta, nunca aprova.
+- A versão do plugin é própria e não acompanha a do Termo. No Codex, qualquer byte diferente pede nova aprovação.
 - `active` fica salvo em `<dados>/agents.json` e volta a `available` se o plugin sumir.
 - No Windows, `states()` devolve `absent` nesta entrega: o comando do plugin ainda não tem versão testada para ele.
 
@@ -197,7 +214,7 @@ interface AgentPlugins {
 
 ## Tarefa 5: tela Agora
 
-**Arquivos:** criar `app/src/renderer/src/components/Now.tsx`, `AgentSetup.tsx` e testes. Alterar `App.tsx`, `Sidebar.tsx`, `store.ts`, `shared/api.ts`, `main/ipc.ts`, `main/index.ts`, `preload/index.ts` e `styles.css`.
+**Arquivos:** criar `app/src/renderer/src/components/Now.tsx`, `AgentSetup.tsx`, `SettingsDialog.tsx` e testes. Alterar `App.tsx`, `Sidebar.tsx`, `store.ts`, `shared/api.ts`, `main/ipc.ts`, `main/index.ts`, `preload/index.ts` e `styles.css`.
 
 - `State` ganha `view: 'project' | 'now'`. O app abre no projeto, como hoje.
 - Em Agora, os painéis ficam montados e escondidos, para não reanexar os terminais.
@@ -205,9 +222,11 @@ interface AgentPlugins {
 - Títulos: "Duas sessões esperam você" e "Nada espera você. Os agents seguem trabalhando." Sem agents: "Nenhum agent aberto."
 - O pedido aparece em destaque, com o botão "Abrir para responder". Não há botões de permitir ou negar.
 - `AgentSetup` mostra um cartão por agent que não esteja `absent` nem `active`. Antes de ativar, avisa qual pasta será alterada. No Codex, depois de instalar, mostra o passo do `/hooks`.
-- Com tudo ativo, os cartões somem e fica o link "Gerenciar avisos", que permite remover.
+- Com tudo ativo, os cartões somem.
+- O botão "Configurações", no fim da lateral, abre um diálogo com o estado dos avisos de cada agent, a remoção e a opção "Usar um processo próprio para o Codex". O texto da opção diz que, desligada, o Codex fica sem status, e que vale para sessões novas.
+- Com a opção desligada, o cartão do Codex não aparece em Agora.
 
-- [ ] Testes: ordem, abas "Por estado" e "Por projeto", contador, abrir sessão de outro projeto com foco no terminal, e cada estado do cartão, inclusive erro.
+- [ ] Testes: ordem, abas "Por estado" e "Por projeto", contador, abrir sessão de outro projeto com foco no terminal, cada estado do cartão, inclusive erro, e ligar e desligar o processo próprio.
 - [ ] Conferir screenshots em 1440×900 e 900×600 contra o protótipo.
 
 ## Tarefa 6: busca e atalhos

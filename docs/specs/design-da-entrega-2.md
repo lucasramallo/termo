@@ -34,7 +34,7 @@ Ordem de construção, pela importância no uso:
 | Trabalhando | Recebeu um pedido e ainda não terminou | Círculo azul girando |
 | Pronto para revisar | Terminou a resposta | Check verde |
 | Falhou | A resposta terminou por erro, ou o agent aberto pelo Termo saiu com erro | "x" vermelho |
-| Parado | Acabou de abrir, ou você interrompeu | Círculo cinza |
+| Parado | Acabou de abrir (só Claude Code), ou você interrompeu | Círculo cinza |
 
 Sem informação do agent, nenhum status aparece. O Termo não tenta adivinhar.
 
@@ -103,6 +103,20 @@ Ao receber o primeiro aviso, o motor marca que há um agent naquela sessão. Ela
 
 Se o agent for encerrado à força, não há aviso de fim. O motor percebe que o processo acabou e limpa o status.
 
+### Codex em processo próprio
+
+Por padrão, o Codex executa os hooks em um servidor compartilhado por todos os terminais, que não sabe de qual sessão veio o aviso. Por isso, dentro do Termo ele roda com `--no-daemon`, a opção oficial que usa um processo próprio:
+
+- **Aberto pelo Termo:** a opção entra no comando.
+- **Digitado no Terminal:** o Termo acrescenta a opção por uma função do bash, que só existe nas suas sessões. Em outros shells, o Codex digitado fica sem status.
+- **Codex antigo, sem a opção:** abre normalmente, sem ela.
+
+O custo é que outros clientes do servidor compartilhado, como os apps de desktop e celular, não acompanham essas sessões ao vivo.
+
+**Configurações.** Um botão no fim da lateral abre as configurações, com a opção "Usar um processo próprio para o Codex", ligada por padrão. Desligada, o Codex volta ao servidor compartilhado e fica sem status no Termo. A mudança vale para sessões novas, e o texto da opção explica isso.
+
+**Proteção.** O motor só aceita avisos de um agent que roda no terminal daquela sessão. Um aviso que passe pelo servidor compartilhado é descartado, para nunca aparecer na sessão errada.
+
 ### Ativação
 
 Enquanto o status não estiver ativo, Agora mostra um cartão para cada agent instalado:
@@ -110,7 +124,7 @@ Enquanto o status não estiver ativo, Agora mostra um cartão para cada agent in
 - **Claude Code:** um clique instala o plugin. Vale para sessões novas.
 - **Codex:** um clique instala o plugin. Depois, a pessoa abre o Codex, digita `/hooks` e aprova uma vez.
 
-Antes do clique, o cartão diz que a configuração do agent será alterada. A instalação usa os comandos de plugin do próprio agent, e a mesma tela permite remover. O cartão só mostra "Ativo" depois de receber o primeiro aviso.
+Antes do clique, o cartão diz que a configuração do agent será alterada. A instalação usa os comandos de plugin do próprio agent. Depois de ativo, dá para remover nas configurações. O cartão só mostra "Ativo" depois de receber o primeiro aviso.
 
 Os arquivos dos plugins ficam na pasta de dados do Termo, para que atualizar o app não quebre o caminho.
 
@@ -137,7 +151,9 @@ O Codex usa esse dado para decidir quando emitir os próprios avisos.
 
 - O Codex não avisa quando uma resposta termina por erro. O status pode continuar em trabalhando até o próximo aviso.
 - A permissão de rede de um comando isolado no Claude Code só gera aviso depois de uns 6 segundos.
-- Vários agents na mesma sessão, como dentro do tmux, aparecem como um só.
+- Agents dentro do tmux ficam sem status, porque usam outro terminal.
+- No Codex, o status só começa no primeiro pedido, porque ele não avisa quando abre.
+- No Windows, os agents ficam sem status nesta entrega.
 
 ## Pronto quando
 
@@ -146,12 +162,14 @@ O Codex usa esse dado para decidir quando emitir os próprios avisos.
 - `claude` e `codex` digitados em um Terminal têm o mesmo status dos abertos pelo Termo.
 - Aprovar um comando demorado não deixa a sessão presa em "precisa de você".
 - Fechar e reabrir a janela mantém status e bolinhas.
+- Duas sessões do Codex ao mesmo tempo mostram cada uma o próprio status.
+- Com o processo próprio desligado, nenhum status do Codex aparece em sessão errada.
 - Fora do Termo, os agents se comportam como antes.
 - Remover os plugins desfaz a instalação e preserva os hooks da pessoa.
 - Os testes automáticos usam agents falsos e pastas temporárias, sem tocar em `~/.claude` nem `~/.codex`.
 
 ## Questões em aberto
 
-- Um teste curto com o `claude` e o `codex` reais, feito com autorização, precisa confirmar as perguntas do Codex, a herança dos dados da sessão e a aprovação em `/hooks`.
+- Um teste curto com o `claude` e o `codex` reais, feito com autorização, precisa confirmar os hooks do Codex em execução, as perguntas dele e a aprovação em `/hooks`. Esse teste exige login.
 - Falta confirmar no GNOME se o clique na notificação traz a janela para a frente. Se não trouxer, a sessão certa ainda será aberta.
 - Falta confirmar no macOS e no Windows. Lá, as notificações dependem de assinatura e de instalador, que ainda não existem.
