@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { Locator } from '@playwright/test'
 import type { TermoApi } from '../src/shared/api'
 import { expect, PROMPT, test } from './fixtures'
 
@@ -10,6 +11,9 @@ declare const window: {
   open(url: string): unknown
   location: { href: string }
   marker?: number
+  innerWidth: number
+  innerHeight: number
+  requestAnimationFrame(callback: () => void): number
   FontFace: { prototype: { load(): Promise<unknown> } }
   releaseFonts?: () => void
 }
@@ -24,8 +28,8 @@ test('runs a shell, on screen and on disk', async ({ termo }) => {
   await termo.close()
   await termo.launch({ webgl: true })
   const { page } = termo
-  await page.getByRole('navigation').getByRole('button', { name: 'Nova sessão' }).click()
-  await page.getByRole('radio', { name: 'Shell' }).check()
+  await page.getByRole('navigation').getByRole('button', { name: 'Nova sessão', exact: true }).click()
+  await page.getByRole('radio', { name: 'Terminal' }).check()
   await page.getByRole('button', { name: 'Abrir sessão' }).click()
   await expect(page.locator('section.pane textarea')).toBeFocused()
   // What is typed before the terminal is attached is dropped, and these rows
@@ -104,15 +108,15 @@ test('reloads during output, typing nothing', async ({ termo }) => {
 
 test('holds four panes, and a fifth takes the place of the focused one', async ({ termo }) => {
   await termo.addProject()
-  await termo.newSession('Shell', 'um')
+  await termo.newSession('Terminal', 'um')
   await termo.newSession('Claude Code')
   await termo.newSession('Codex')
-  await termo.newSession('Shell', 'dois')
+  await termo.newSession('Terminal', 'dois')
   const panes = termo.page.locator('section.pane .pane-title')
   await expect(panes).toHaveText(['um', 'Claude Code', 'Codex', 'dois'])
 
   await termo.page.keyboard.press('Alt+3')
-  await termo.newSession('Shell', 'três')
+  await termo.newSession('Terminal', 'três')
   await expect(panes).toHaveText(['um', 'Claude Code', 'três', 'dois'])
   expect((await termo.state()).sessions.map(({ status }) => status)).toEqual(Array(5).fill('running'))
 
@@ -176,7 +180,7 @@ test('pastes several lines whole', async ({ termo }) => {
 
 test('pastes several lines whole after coming back to a long session', async ({ termo }) => {
   await termo.addProject()
-  const pane = await termo.newSession('Shell', 'longa')
+  const pane = await termo.newSession('Terminal', 'longa')
   // Like an agent: asks for bracketed paste once, and then writes more than the
   // engine keeps. `cat` records what it is sent. What the command prints is not
   // in its text, which is on screen from the start.
@@ -260,7 +264,7 @@ test('tells that the engine is gone, and starts another', async ({ termo }) => {
 
 test('restores the layout', async ({ termo }) => {
   await termo.addProject()
-  for (const name of ['um', 'dois', 'três']) await termo.newSession('Shell', name)
+  for (const name of ['um', 'dois', 'três']) await termo.newSession('Terminal', name)
   const { page } = termo
   await page.getByRole('button', { name: 'Trocar de lugar com dois' }).first().click()
   const splitter = page.getByRole('separator', { name: 'Largura das colunas' })
@@ -354,8 +358,8 @@ test('keeps typing in the terminal after clicks on nothing', async ({ termo }) =
 
 test('takes its shortcuts away from the program', async ({ termo }) => {
   await termo.addProject()
-  const first = await termo.newSession('Shell', 'um')
-  for (const name of ['dois', 'três', 'quatro']) await termo.newSession('Shell', name)
+  const first = await termo.newSession('Terminal', 'um')
+  for (const name of ['dois', 'três', 'quatro']) await termo.newSession('Terminal', name)
   const { page } = termo
   const panes = page.locator('section.pane')
   const focused = async (position: number) => {
@@ -399,8 +403,8 @@ test('takes its shortcuts away from the program', async ({ termo }) => {
 
 test('gives the program the size of its pane', async ({ termo }) => {
   await termo.addProject()
-  await termo.newSession('Shell', 'um')
-  await termo.newSession('Shell', 'dois')
+  await termo.newSession('Terminal', 'um')
+  await termo.newSession('Terminal', 'dois')
   await termo.page.keyboard.press('Alt+1')
   const size = async () => {
     const { cols, rows } = (await termo.state()).sessions[0]!
@@ -427,8 +431,8 @@ test('gives the program the size of its pane', async ({ termo }) => {
 
 test('renames from the side bar without touching the panes', async ({ termo }) => {
   await termo.addProject()
-  await termo.newSession('Shell', 'um')
-  await termo.newSession('Shell', 'dois')
+  await termo.newSession('Terminal', 'um')
+  await termo.newSession('Terminal', 'dois')
   const { page } = termo
   const sidebar = page.getByRole('navigation')
   await sidebar.getByRole('button', { name: 'um', exact: true }).focus()
@@ -444,8 +448,8 @@ test('renames from the side bar without touching the panes', async ({ termo }) =
 
 test('changes places with a pane dragged onto it with the mouse', async ({ termo }) => {
   await termo.addProject()
-  await termo.newSession('Shell', 'um')
-  await termo.newSession('Shell', 'dois')
+  await termo.newSession('Terminal', 'um')
+  await termo.newSession('Terminal', 'dois')
   const { page } = termo
   const bars = page.locator('section.pane .pane-bar')
   const from = (await bars.nth(0).locator('.pane-meta').boundingBox())!
@@ -456,4 +460,130 @@ test('changes places with a pane dragged onto it with the mouse', async ({ termo
   await page.mouse.up()
   await expect(page.locator('section.pane .pane-title')).toHaveText(['dois', 'um'])
   await expect(termo.pane('um').locator('textarea')).toBeFocused()
+})
+
+test('creates from the menu of a project that is not the current one', async ({ termo }) => {
+  await termo.addProject()
+  await termo.addProject('outro')
+  const { page } = termo
+  const opener = page.getByRole('button', { name: 'Nova sessão em projeto' })
+  const menu = page.getByRole('menu')
+
+  // Opening with the keyboard and leaving it is back where it was.
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  await expect(menu.getByRole('menuitem')).toHaveText(['Claude Code', 'Codex', 'Terminal'])
+  await expect(menu.getByRole('menuitem', { name: 'Claude Code' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(opener).toBeFocused()
+
+  await opener.click()
+  await menu.getByRole('menuitem', { name: 'Terminal' }).click()
+  await expect(menu).toBeHidden()
+  await expect(page.getByRole('heading', { level: 1, name: 'projeto', exact: true })).toBeVisible()
+  const pane = termo.pane('Terminal')
+  await expect.poll(() => termo.screen(pane)).toContain(PROMPT.trim())
+  await expect(pane.locator('textarea')).toBeFocused()
+  await termo.run('echo typed > menu')
+  await termo.expectFile('menu', 'typed\n')
+  expect((await termo.state()).sessions).toMatchObject([{ kind: 'shell', title: 'Terminal', cwd: termo.project }])
+
+  // A click on the terminal closes the menu, and is still a click on it.
+  await opener.click()
+  await expect(menu).toBeVisible()
+  await pane.locator('.xterm-screen').click()
+  await expect(menu).toBeHidden()
+  await termo.run('echo typed > click')
+  await termo.expectFile('click', 'typed\n')
+
+  // As does a click where nothing takes the focus.
+  await opener.click()
+  await page.locator('.brand').click()
+  await expect(menu).toBeHidden()
+  await expect(pane.locator('textarea')).toBeFocused()
+})
+
+test('renames with a right click, and from the keyboard', async ({ termo }) => {
+  await termo.addProject()
+  await termo.newSession('Terminal', 'um')
+  await termo.newSession('Terminal', 'dois')
+  const { page } = termo
+  const session = (name: string) => page.getByRole('navigation').getByRole('button', { name, exact: true })
+  const field = page.getByRole('textbox', { name: 'Nome da sessão' })
+  const item = page.getByRole('menuitem', { name: 'Renomear' })
+
+  await session('um').click({ button: 'right', position: { x: 60, y: 10 } })
+  const row = (await session('um').boundingBox())!
+  const menu = (await page.getByRole('menu').boundingBox())!
+  expect(Math.abs(menu.x - (row.x + 60))).toBeLessThan(2)
+  expect(Math.abs(menu.y - (row.y + 10))).toBeLessThan(2)
+  await item.click()
+  await expect(field).toBeFocused()
+  await page.keyboard.type('Servidor')
+  await page.keyboard.press('Enter')
+  await expect(session('Servidor')).toBeFocused()
+
+  // The rest of the key that opens the menu or chooses in it does nothing else.
+  for (const [open, choose, name] of [
+    ['Shift+F10', 'Enter', 'três'],
+    ['ContextMenu', 'Space', 'quatro']
+  ] as const) {
+    await session('dois').or(session('três')).focus()
+    await page.keyboard.press(open)
+    await expect(item).toBeFocused()
+    const row = (await session('dois').or(session('três')).boundingBox())!
+    expect((await page.getByRole('menu').boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height)
+    await page.keyboard.press(choose)
+    await expect(field).toBeFocused()
+    await page.keyboard.type(name)
+    await page.keyboard.press('Enter')
+    await expect(session(name)).toBeFocused()
+  }
+  await expect.poll(async () => (await termo.state()).sessions.map(({ title }) => title)).toEqual(['Servidor', 'quatro'])
+  await expect(page.locator('section.pane .pane-title')).toHaveText(['Servidor', 'quatro'])
+})
+
+test('keeps the menus inside a small window', async ({ termo }) => {
+  const names = Array.from({ length: 12 }, (_, i) => `projeto-${i + 1}`)
+  for (const name of names) await termo.addProject(name)
+  const { app, page } = termo
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(800, 480))
+  const size = () => page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
+  await expect.poll(size).toEqual({ width: 800, height: 480 })
+  const menu = page.getByRole('menu')
+  // The event of a scroll comes with the next frame, and would close the menu.
+  const scrollTo = async (row: Locator) => {
+    await row.scrollIntoViewIfNeeded()
+    await page.evaluate(
+      () => new Promise<void>((done) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => done())))
+    )
+  }
+
+  // In the last row the menu does not fit below.
+  const opener = page.getByRole('button', { name: 'Nova sessão em projeto-12' })
+  await scrollTo(opener)
+  await opener.click()
+  const above = (await menu.boundingBox())!
+  expect(above.y + above.height).toBeLessThanOrEqual((await opener.boundingBox())!.y)
+  // Nothing is drawn over it, and the side bar does not cut it.
+  for (const item of await menu.getByRole('menuitem').all()) await item.click({ trial: true })
+
+  await page.locator('.projects').hover({ position: { x: 5, y: 5 } })
+  await page.mouse.wheel(0, -2000)
+  await expect(menu).toBeHidden()
+  await expect(opener).toBeFocused()
+  await expect.poll(() => page.locator('.projects').evaluate((list: { scrollTop: number }) => list.scrollTop)).toBe(0)
+
+  await scrollTo(opener)
+  await opener.click()
+  await menu.getByRole('menuitem', { name: 'Terminal' }).click()
+  const session = page.getByRole('navigation').getByRole('button', { name: 'Terminal', exact: true })
+  await scrollTo(session)
+  await session.click({ button: 'right' })
+  const box = (await menu.boundingBox())!
+  expect(box.y).toBeGreaterThanOrEqual(0)
+  expect(box.y + box.height).toBeLessThanOrEqual(480)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 600))
+  await expect(menu).toBeHidden()
 })

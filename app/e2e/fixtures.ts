@@ -177,18 +177,24 @@ export class Termo {
     return result.value
   }
 
-  async addProject(): Promise<void> {
-    await this.page.getByRole('main').getByRole('button', { name: 'Adicionar projeto' }).click()
-    await expect(this.page.getByRole('heading', { level: 1, name: 'projeto' })).toBeVisible()
+  /** Adds a folder, created if needed, and makes it the current project. */
+  async addProject(name = 'projeto'): Promise<void> {
+    const folder = join(this.root, name)
+    mkdirSync(folder, { recursive: true })
+    await this.app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [folder] })) as never
+    }, folder)
+    await this.page.getByRole('navigation').getByRole('button', { name: 'Adicionar projeto' }).click()
+    await expect(this.page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible()
   }
 
   /**
    * Opens a session through the dialog, and waits until it can be typed into.
    * The engine gives every shell the same title: `name` tells them apart.
    */
-  async newSession(kind: 'Shell' | 'Claude Code' | 'Codex' = 'Shell', name?: string): Promise<Locator> {
+  async newSession(kind: 'Terminal' | 'Claude Code' | 'Codex' = 'Terminal', name?: string): Promise<Locator> {
     const before = (await this.state()).sessions.map(({ id }) => id)
-    await this.page.getByRole('navigation').getByRole('button', { name: 'Nova sessão' }).click()
+    await this.page.getByRole('navigation').getByRole('button', { name: 'Nova sessão', exact: true }).click()
     const dialog = this.page.getByRole('dialog')
     await dialog.getByRole('radio', { name: kind }).check()
     await dialog.getByRole('button', { name: 'Abrir sessão' }).click()
@@ -198,7 +204,7 @@ export class Termo {
       await this.page.evaluate(([id, name]) => window.termo.renameSession(id, name), [id, name] as const)
     }
     const pane = this.pane(name ?? title)
-    const ready = kind === 'Shell' ? PROMPT.trim() : `fake ${kind === 'Codex' ? 'codex' : 'claude'} ready`
+    const ready = kind === 'Terminal' ? PROMPT.trim() : `fake ${kind === 'Codex' ? 'codex' : 'claude'} ready`
     await expect.poll(() => this.screen(pane)).toContain(ready)
     await expect(pane.locator('textarea')).toBeFocused()
     return pane

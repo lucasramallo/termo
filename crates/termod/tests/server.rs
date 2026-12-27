@@ -575,7 +575,7 @@ fn a_change_that_cannot_be_saved_is_refused() {
 fn sessions_are_created_with_the_documented_fields() {
     let (sandbox, _engine, mut client, project) = setup();
     for (id, kind, title) in [
-        (1, "shell", "shell"),
+        (1, "shell", "Terminal"),
         (2, "claude", "Claude Code"),
         (3, "codex", "Codex"),
     ] {

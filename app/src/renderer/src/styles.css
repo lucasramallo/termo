@@ -285,6 +285,39 @@ select {
   outline: 0;
 }
 
+/* Menus. Fixed, so that the side bar does not cut them, and above what xterm.js
+   stacks in the panes. */
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 168px;
+  padding: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: #101012;
+  color: var(--ink);
+  box-shadow: 0 20px 48px rgb(0 0 0 / 70%);
+}
+.menu:focus {
+  outline: 0;
+}
+.menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+/* The mouse gives the focus too. */
+.menu button:focus {
+  background: var(--hover);
+}
+.menu .icon {
+  color: var(--ink-3);
+}
+
 /* Main area */
 main {
   display: flex;

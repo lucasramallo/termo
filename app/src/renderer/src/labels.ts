@@ -2,7 +2,10 @@
 
 import type { Project, Session, SessionKind } from '../../shared/api'
 
-export const kindNames: Record<SessionKind, string> = { claude: 'Claude Code', codex: 'Codex', shell: 'Shell' }
+export const kindNames: Record<SessionKind, string> = { claude: 'Claude Code', codex: 'Codex', shell: 'Terminal' }
+
+/** In the order they are offered. */
+export const kinds: SessionKind[] = ['claude', 'codex', 'shell']
 
 /** For a project that shares its name: the end of its path that sets it apart. */
 export function folderHint(project: Project, projects: Project[]): string | undefined {

@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
-import { exitDescription, exitLabel, folderHint } from '../labels'
+import { exitDescription, exitLabel, folderHint, kindNames, kinds } from '../labels'
 import { currentProject, focusedPane, useStore } from '../state/store'
 import { Icon, Logo } from './Icon'
+import { Menu, type MenuAnchor } from './Menu'
 import { RenameField, useRename } from './SessionTitle'
 
 export function Sidebar() {
@@ -65,14 +66,17 @@ function ProjectItem({ project }: { project: Project }) {
           {hint !== undefined && <span className="hint">{hint}</span>}
         </button>
         {state.phase === 'ready' && (
-          <button
-            className="icon-button reveal"
-            aria-label={`Remover ${fullName}`}
-            title="Remover projeto (a pasta continua)"
-            onClick={() => actions.requestRemoveProject(id)}
-          >
-            <Icon name="close" size={12} />
-          </button>
+          <>
+            <NewSessionButton projectId={id} label={`Nova sessão em ${fullName}`} />
+            <button
+              className="icon-button reveal"
+              aria-label={`Remover ${fullName}`}
+              title="Remover projeto (a pasta continua)"
+              onClick={() => actions.requestRemoveProject(id)}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </>
         )}
         <button
           className="toggle"
@@ -94,10 +98,51 @@ function ProjectItem({ project }: { project: Project }) {
   )
 }
 
+/** Creates without the dialog: the project is known, and the menu asks for the kind. */
+function NewSessionButton({ projectId, label }: { projectId: string; label: string }) {
+  const { actions } = useStore()
+  const [menu, setMenu] = useState<MenuAnchor | null>(null)
+  return (
+    <>
+      <button
+        className="icon-button reveal"
+        aria-label={label}
+        title="Nova sessão neste projeto"
+        aria-haspopup="menu"
+        aria-expanded={menu !== null}
+        onMouseDown={(event) => {
+          // Taking the focus would close the menu, and the click open it again.
+          if (menu) event.preventDefault()
+        }}
+        onClick={({ currentTarget: opener }) => {
+          const { left, top, bottom } = opener.getBoundingClientRect()
+          setMenu(menu ? null : { opener, left, top: top - 4, bottom: bottom + 4 })
+          if (menu) opener.focus()
+        }}
+      >
+        <Icon name="plus" size={14} />
+      </button>
+      {menu && (
+        <Menu
+          label={label}
+          anchor={menu}
+          items={kinds.map((kind) => ({
+            label: kindNames[kind],
+            icon: kind,
+            run: () => void actions.createSession(projectId, kind)
+          }))}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
+  )
+}
+
 function SessionItem({ session }: { session: Session }) {
   const { state, actions } = useStore()
   const { id, title, kind, status } = session
   const rename = useRename(session)
+  const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const button = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
   const exited = status === 'exited'
@@ -107,6 +152,17 @@ function SessionItem({ session }: { session: Session }) {
     if (!rename.editing && refocus.current) button.current?.focus()
     refocus.current = false
   }, [rename.editing])
+
+  const openMenu = (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault()
+    // From the keyboard there is no cursor: it goes by the row.
+    const byMouse = event.button === 2 || event.ctrlKey
+    const { left, top, bottom } = byMouse
+      ? { left: event.clientX, top: event.clientY, bottom: event.clientY }
+      : event.currentTarget.getBoundingClientRect()
+    const opener = (event.target as Element).closest('button') ?? button.current!
+    setMenu({ opener, left, top, bottom })
+  }
 
   if (rename.editing) {
     return (
@@ -124,7 +180,7 @@ function SessionItem({ session }: { session: Session }) {
     )
   }
   return (
-    <li className="row session" data-exited={exited || undefined}>
+    <li className="row session" data-exited={exited || undefined} onContextMenu={openMenu}>
       <button
         ref={button}
         className="session-name"
@@ -147,6 +203,14 @@ function SessionItem({ session }: { session: Session }) {
       >
         <Icon name="close" size={12} />
       </button>
+      {menu && (
+        <Menu
+          label={`Ações de ${title}`}
+          anchor={menu}
+          items={[{ label: 'Renomear', run: rename.start }]}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </li>
   )
 }

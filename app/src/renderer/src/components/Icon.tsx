@@ -19,8 +19,10 @@ const icons = {
   codex: { box: 16, stroke: 1.7, path: 'M8 2.200l5 2.900v5.800l-5 2.900-5-2.900V5.100z' }
 } satisfies Record<string, { box: number; stroke: number; path: string }> & Record<SessionKind, unknown>
 
+export type IconName = keyof typeof icons
+
 /** Always beside a text or inside something with a label, so it has none. */
-export function Icon({ name, size }: { name: keyof typeof icons; size: number }) {
+export function Icon({ name, size }: { name: IconName; size: number }) {
   const { box, stroke, path } = icons[name]
   return (
     <svg

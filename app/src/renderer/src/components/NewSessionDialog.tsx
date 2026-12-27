@@ -1,11 +1,9 @@
 import { useId, useState } from 'react'
 import type { SessionKind } from '../../../shared/api'
-import { folderHint, kindNames } from '../labels'
+import { folderHint, kindNames, kinds } from '../labels'
 import { useStore } from '../state/store'
 import { Modal } from './Modal'
 import { Ribs } from './Ribs'
-
-const kinds: SessionKind[] = ['claude', 'codex', 'shell']
 
 export function NewSessionDialog({ projectId: initialProject }: { projectId: string }) {
   const { state, actions } = useStore()

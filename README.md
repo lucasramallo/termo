@@ -1,6 +1,6 @@
 # Termo
 
-Terminal de desktop para trabalhar com agents de código: projetos na lateral, até quatro painéis com shell, Claude Code ou Codex, e sessões que continuam vivas quando a janela fecha. A janela é feita com Electron, React e xterm.js; o motor, `termod`, é escrito em Rust.
+Terminal de desktop para trabalhar com agents de código: projetos na lateral, até quatro painéis com terminal, Claude Code ou Codex, e sessões que continuam vivas quando a janela fecha. A janela é feita com Electron, React e xterm.js; o motor, `termod`, é escrito em Rust.
 
 ## Requisitos
 

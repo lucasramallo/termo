@@ -76,7 +76,9 @@ function useShortcuts({ api, actions, getState }: Store) {
       const run = action && shortcut(action, actions)
       if (!run) return
       event.preventDefault()
-      if (!event.repeat && !getState().dialog) run()
+      // As a dialog does, an open menu waits for an answer.
+      const inMenu = document.activeElement?.closest('[role="menu"]')
+      if (!event.repeat && !getState().dialog && !inMenu) run()
     }
     // In the capture phase, which no component can stop.
     window.addEventListener('keydown', onKeyDown, true)

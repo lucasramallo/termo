@@ -1,11 +1,15 @@
 import { expect, it } from 'vitest'
-import { exitDescription, exitLabel, folderHint } from './labels'
+import { exitDescription, exitLabel, folderHint, kindNames, kinds } from './labels'
 import { project, session } from './test-support/fake-termo'
 
 it('folderHint uses as much of the path as needed, and nothing for a unique name', () => {
   const paths = ['/a/loja/src/api', '/a/banco/src/api', '/a/web', '/api', 'C:\\x\\api']
   const projects = paths.map((path, i) => ({ ...project(String(i), path), name: path.split(/[\\/]/).at(-1)! }))
   expect(projects.map((item) => folderHint(item, projects))).toEqual(['loja/src', 'banco/src', undefined, '/api', 'x'])
+})
+
+it('calls a shell a terminal, after the agents', () => {
+  expect(kinds.map((kind) => kindNames[kind])).toEqual(['Claude Code', 'Codex', 'Terminal'])
 })
 
 it('says once that a session ended, with the code if there is one', () => {

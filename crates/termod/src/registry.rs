@@ -633,7 +633,7 @@ fn new_project(existing: &[Project], path: String) -> Project {
 
 fn initial_title(kind: SessionKind) -> &'static str {
     match kind {
-        SessionKind::Shell => "shell",
+        SessionKind::Shell => "Terminal",
         SessionKind::Claude => "Claude Code",
         SessionKind::Codex => "Codex",
     }

@@ -215,6 +215,206 @@ describe('App', () => {
     })
   })
 
+  describe('menus', () => {
+    const menu = () => screen.queryByRole('menu')
+    const item = (name: string) => screen.getByRole('menuitem', { name })
+    const rightClick = (target: Element, at = { clientX: 0, clientY: 0 }) =>
+      user.pointer({ keys: '[MouseRight]', target, coords: at })
+    const field = () => screen.queryByRole('textbox', { name: 'Nome da sessão' })
+    const terminalOf = (name: RegExp) => screen.getByRole('region', { name }).querySelector('textarea')
+
+    it('renames with a right click, only the session clicked', async () => {
+      await openWithSessions()
+      await rightClick(inSidebar(/^testes/))
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Renomear'])
+      await user.click(item('Renomear'))
+      expect(menu()).toBeNull()
+      expect(document.activeElement).toBe(field())
+      await user.keyboard('e2e{Enter}')
+      expect(termo.called('renameSession')).toEqual([[2, 'e2e']])
+      expect(document.activeElement).toBe(inSidebar(/^e2e/))
+    })
+
+    it('opens by the row from the keyboard, and at the cursor with the mouse', async () => {
+      await openWithSessions()
+      const target = inSidebar(/^testes/)
+      const row = target.closest('li')!
+      row.getBoundingClientRect = () => ({ left: 40, top: 100, bottom: 132 }) as DOMRect
+      target.focus()
+      // How the browser reports Shift+F10 and the Menu key.
+      fireEvent.contextMenu(target, { button: 0, clientX: 70, clientY: 116 })
+      expect([menu()!.style.left, menu()!.style.top]).toEqual(['40px', '132px'])
+      expect(document.activeElement).toBe(item('Renomear'))
+      await user.keyboard('{Escape}')
+      expect(document.activeElement).toBe(target)
+      await rightClick(target, { clientX: 70, clientY: 116 })
+      expect([menu()!.style.left, menu()!.style.top]).toEqual(['70px', '116px'])
+    })
+
+    it('moves to fit in the window', async () => {
+      await openWithSessions()
+      const size = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(200)
+      const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
+      try {
+        const { innerWidth, innerHeight } = window
+        await rightClick(inSidebar(/^testes/), { clientX: innerWidth - 5, clientY: innerHeight - 5 })
+        expect([menu()!.style.left, menu()!.style.top]).toEqual([`${innerWidth - 208}px`, `${innerHeight - 105}px`])
+      } finally {
+        size.mockRestore()
+        height.mockRestore()
+      }
+    })
+
+    it('creates at once in the project of the button, and shows it', async () => {
+      await openWithSessions()
+      const opener = inSidebar('Nova sessão em web')
+      expect([opener.getAttribute('aria-haspopup'), opener.getAttribute('aria-expanded')]).toEqual(['menu', 'false'])
+      await user.click(opener)
+      expect(opener.getAttribute('aria-expanded')).toBe('true')
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual([
+        'Claude Code',
+        'Codex',
+        'Terminal'
+      ])
+      await user.click(item('Terminal'))
+      expect(termo.called('createSession')).toEqual([[{ projectId: 'web', kind: 'shell', cols: 80, rows: 24 }]])
+      expect(await screen.findByRole('heading', { level: 1, name: 'web' })).toBeTruthy()
+      expect([menu(), screen.queryByRole('dialog')]).toEqual([null, null])
+      await waitFor(() => expect(document.activeElement).toBe(terminalOf(/^shell/)))
+    })
+
+    it('keeps the focus on the button when the session cannot be created', async () => {
+      await openWithSessions()
+      termo.errors.createSession = 'A pasta do projeto não existe mais.'
+      await user.click(inSidebar('Nova sessão em web'))
+      await user.click(item('Codex'))
+      await waitFor(() => expect(status()).toBe('A pasta do projeto não existe mais.'))
+      expect(document.activeElement).toBe(inSidebar('Nova sessão em web'))
+    })
+
+    it('names the button after the full name of the project, and only when connected', async () => {
+      termo.projects = [project('1', '/work/loja/api'), project('2', '/work/banco/api')]
+      await open()
+      await user.click(inSidebar('Nova sessão em api, banco'))
+      act(() => termo.crash())
+      expect(menu()).toBeNull()
+      expect(sidebar().queryByRole('button', { name: /^Nova sessão em/ })).toBeNull()
+      await user.click(button('Reiniciar motor'))
+      await waitFor(() => expect(inSidebar('Nova sessão em api, banco')).toBeTruthy())
+      expect(menu()).toBeNull()
+    })
+
+    it('goes around with the arrows, Home and End, and chooses with Enter or Space', async () => {
+      await openWithSessions()
+      const opener = inSidebar('Nova sessão em api')
+      opener.focus()
+      await user.keyboard('{Enter}')
+      const focused = () => document.activeElement?.textContent
+      expect(focused()).toBe('Claude Code')
+      for (const [key, name] of [
+        ['ArrowDown', 'Codex'],
+        ['End', 'Terminal'],
+        ['ArrowDown', 'Claude Code'],
+        ['ArrowUp', 'Terminal'],
+        ['Home', 'Claude Code']
+      ]) {
+        await user.keyboard(`{${key}}`)
+        expect(focused()).toBe(name)
+      }
+      // The key that opened it, still held down.
+      expect(fireEvent.keyDown(item('Claude Code'), { key: 'Enter', repeat: true })).toBe(false)
+      await user.keyboard('{Enter}')
+      opener.focus()
+      await user.keyboard('{Enter}{ArrowDown} ')
+      expect(termo.called('createSession').map(([params]) => (params as { kind: string }).kind)).toEqual([
+        'claude',
+        'codex'
+      ])
+    })
+
+    it('closes with Tab, going on from the button', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Nova sessão em web'))
+      await user.tab()
+      expect(menu()).toBeNull()
+      expect(document.activeElement).toBe(inSidebar('Remover web'))
+    })
+
+    it('closes when its button is clicked again', async () => {
+      await openWithSessions()
+      const opener = inSidebar('Nova sessão em web')
+      await user.click(opener)
+      await user.click(opener)
+      expect(menu()).toBeNull()
+      expect(document.activeElement).toBe(opener)
+    })
+
+    it('closes with a click outside, which still does what it does', async () => {
+      await openWithSessions()
+      await waitFor(() => expect(terminalOf(/^deploy/)).toBeTruthy())
+      await user.click(inSidebar('Nova sessão em web'))
+      await user.click(terminalOf(/^deploy/)!)
+      expect(menu()).toBeNull()
+      expect(document.activeElement).toBe(terminalOf(/^deploy/))
+      await rightClick(inSidebar(/^testes/))
+      await user.click(screen.getByText('Projetos'))
+      expect(menu()).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(terminalOf(/^deploy/)))
+    })
+
+    it('has only one open, the last', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Nova sessão em web'))
+      await rightClick(inSidebar(/^testes/))
+      expect(screen.getAllByRole('menu')).toHaveLength(1)
+      await rightClick(inSidebar(/^deploy/))
+      expect(screen.getAllByRole('menu')).toHaveLength(1)
+      await rightClick(inSidebar(/^deploy/))
+      expect(document.activeElement).toBe(item('Renomear'))
+      await user.click(item('Renomear'))
+      expect((field() as HTMLInputElement).value).toBe('deploy')
+    })
+
+    it('closes when the window loses the focus or changes size, or the side bar scrolls', async () => {
+      await openWithSessions()
+      const target = inSidebar(/^testes/)
+      for (const happen of [
+        () => fireEvent.blur(window),
+        () => fireEvent(window, new Event('resize')),
+        () => fireEvent.scroll(target.closest('.projects')!)
+      ]) {
+        await rightClick(target)
+        // The output of a terminal scrolls it all the time.
+        fireEvent.scroll(screen.getByRole('main'))
+        expect(menu()).toBeTruthy()
+        happen()
+        expect(menu()).toBeNull()
+        expect(document.activeElement).toBe(target)
+      }
+    })
+
+    it('closes when its session or project is gone, and typing goes to the terminal', async () => {
+      await openWithSessions()
+      await waitFor(() => expect(terminalOf(/^deploy/)).toBeTruthy())
+      await rightClick(inSidebar(/^testes/))
+      await act(() => termo.closeSession(2))
+      expect(menu()).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(terminalOf(/^deploy/)))
+      await user.click(inSidebar('Nova sessão em web'))
+      await act(() => termo.removeProject('web'))
+      expect(menu()).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(terminalOf(/^deploy/)))
+    })
+
+    it('holds the shortcuts of the app while open', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Nova sessão em web'))
+      await user.keyboard('{Control>}{Shift>}T{/Shift}{/Control}')
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(menu()).toBeTruthy()
+    })
+  })
+
   describe('panes', () => {
     it('takes one out without ending the session', async () => {
       await openWithSessions()
