@@ -1,0 +1,422 @@
+//! A process running in a pseudo terminal.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+use bytes::Bytes;
+use portable_pty::{CommandBuilder, PtySize};
+use tokio::sync::watch;
+
+use crate::history::History;
+use crate::protocol::{SessionKind, SessionStatus};
+
+#[cfg(unix)]
+#[path = "session/unix.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "session/windows.rs"]
+mod sys;
+
+/// Output kept per session.
+pub const HISTORY_CAP: usize = 2 * 1024 * 1024;
+
+/// Input accepted but not yet read by the process. It fits two frames of the
+/// largest size, so only a process that stopped reading ever reaches it.
+pub const INPUT_CAP: usize = 16 * 1024 * 1024;
+
+const IO_CHUNK: usize = 64 * 1024;
+
+pub type Env = BTreeMap<OsString, OsString>;
+
+/// Program to run, with its complete environment (nothing is inherited).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Env,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpawnSpec {
+    pub command: CommandSpec,
+    pub cwd: PathBuf,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("working directory does not exist: {0}")]
+    CwdMissing(PathBuf),
+    #[error("terminal error: {0:#}")]
+    Pty(anyhow::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T, E = SessionError> = std::result::Result<T, E>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WriteError {
+    #[error("the process is not reading its input and the queue is full")]
+    QueueFull,
+    #[error("the process has exited")]
+    Exited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionTick {
+    /// Offset right after the last byte of output.
+    pub end: u64,
+    pub status: SessionStatus,
+    /// `128 + signal` when a signal ended the process. `None` while running, or
+    /// if the system could not tell.
+    pub exit_code: Option<i32>,
+}
+
+/// Builds the command for `kind` from the environment of the engine.
+pub fn command_for(kind: SessionKind, env: &Env) -> CommandSpec {
+    let (program, args) = program_for(kind, env);
+    let mut env: Env = env
+        .iter()
+        .filter(|(name, _)| !is_private_var(name))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    for (name, value) in [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "termo"),
+    ] {
+        env.insert(name.into(), value.into());
+    }
+    CommandSpec {
+        program,
+        args: args.iter().map(Into::into).collect(),
+        env,
+    }
+}
+
+/// Variables about how the engine itself was started.
+fn is_private_var(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    // Variable names are case insensitive on Windows.
+    #[cfg(windows)]
+    let name = name.to_uppercase();
+    name.starts_with("TERMO_")
+        || [
+            "ELECTRON_RUN_AS_NODE",
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+        ]
+        .contains(&&*name)
+}
+
+#[cfg(unix)]
+fn program_for(kind: SessionKind, env: &Env) -> (OsString, &'static [&'static str]) {
+    let shell = env
+        .get(OsStr::new("SHELL"))
+        .filter(|shell| !shell.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "/bin/bash".into());
+    // Agents are often installed by version managers set up in the shell's
+    // interactive startup files, hence `-i`.
+    let args: &[&str] = match kind {
+        SessionKind::Shell => &["-l"],
+        SessionKind::Claude => &["-l", "-i", "-c", "exec claude"],
+        SessionKind::Codex => &["-l", "-i", "-c", "exec codex"],
+    };
+    (shell, args)
+}
+
+#[cfg(windows)]
+fn program_for(kind: SessionKind, env: &Env) -> (OsString, &'static [&'static str]) {
+    match kind {
+        SessionKind::Shell => {
+            let has_pwsh = env
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+                .is_some_and(|(_, path)| {
+                    std::env::split_paths(path).any(|dir| dir.join("pwsh.exe").is_file())
+                });
+            let shell = if has_pwsh {
+                "pwsh.exe"
+            } else {
+                "powershell.exe"
+            };
+            (shell.into(), &["-NoLogo"])
+        }
+        SessionKind::Claude => ("cmd.exe".into(), &["/c", "claude"]),
+        SessionKind::Codex => ("cmd.exe".into(), &["/c", "codex"]),
+    }
+}
+
+/// A process in a pseudo terminal. Dropping it is the same as [`kill`].
+///
+/// [`kill`]: PtySession::kill
+pub struct PtySession {
+    output: Arc<Output>,
+    input: Arc<InputQueue>,
+    pty: sys::Pty,
+}
+
+impl PtySession {
+    pub fn spawn(spec: SpawnSpec) -> Result<Arc<Self>> {
+        // portable-pty would silently use the home directory instead.
+        if !spec.cwd.is_dir() {
+            return Err(SessionError::CwdMissing(spec.cwd));
+        }
+        let mut command = CommandBuilder::new(&spec.command.program);
+        command.args(&spec.command.args);
+        command.cwd(&spec.cwd);
+        command.env_clear();
+        for (name, value) in &spec.command.env {
+            command.env(name, value);
+        }
+
+        let output = Arc::new(Output::new());
+        let input = Arc::new(InputQueue::default());
+        let pty = sys::Pty::spawn(
+            command,
+            pty_size(spec.cols, spec.rows),
+            output.clone(),
+            input.clone(),
+        )?;
+        Ok(Arc::new(Self { output, input, pty }))
+    }
+
+    /// Queues input for the process, in order, and returns immediately. Data
+    /// that would take the queue past [`INPUT_CAP`] is refused as a whole.
+    pub fn write(&self, data: Bytes) -> Result<(), WriteError> {
+        self.input.push(&data)
+    }
+
+    /// Does nothing after the process has exited.
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        self.pty.resize(pty_size(cols, rows))
+    }
+
+    /// Asks the process to end and forces it after two seconds. Returns
+    /// immediately; the end is reported through [`subscribe`].
+    ///
+    /// [`subscribe`]: PtySession::subscribe
+    pub fn kill(&self) {
+        self.pty.kill();
+    }
+
+    /// While paused the output is left in the terminal, which ends up blocking
+    /// the process. Output left when the process exits is read even if paused.
+    pub fn set_paused(&self, paused: bool) {
+        self.pty.set_paused(paused);
+    }
+
+    /// The receiver starts with the current state already seen: look at
+    /// `borrow()` before the first `changed()`. Once the status is `Exited`,
+    /// all the output is available and `end` no longer changes.
+    pub fn subscribe(&self) -> watch::Receiver<SessionTick> {
+        self.output.tick.subscribe()
+    }
+
+    /// See [`History::read_from`].
+    pub fn read_from(&self, offset: u64, max: usize) -> (u64, Bytes) {
+        lock(&self.output.history).read_from(offset, max)
+    }
+}
+
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        self.pty.kill();
+    }
+}
+
+fn pty_size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        ..PtySize::default()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn spawn_thread(name: String, body: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name).spawn(body)?;
+    Ok(())
+}
+
+/// Written only by the reader thread, so ticks are always in order.
+struct Output {
+    history: Mutex<History>,
+    tick: watch::Sender<SessionTick>,
+}
+
+impl Output {
+    fn new() -> Self {
+        Self {
+            history: Mutex::new(History::new(HISTORY_CAP)),
+            tick: watch::Sender::new(SessionTick {
+                end: 0,
+                status: SessionStatus::Running,
+                exit_code: None,
+            }),
+        }
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        let end = {
+            let mut history = lock(&self.history);
+            history.push(bytes);
+            history.end()
+        };
+        self.tick.send_modify(|tick| tick.end = end);
+    }
+
+    fn finish(&self, exit_code: Option<i32>) {
+        self.tick.send_modify(|tick| {
+            tick.status = SessionStatus::Exited;
+            tick.exit_code = exit_code;
+        });
+    }
+}
+
+/// Input waiting for the writer thread.
+#[derive(Default)]
+struct InputQueue {
+    state: Mutex<InputState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct InputState {
+    /// A single buffer, so that many tiny writes cost no more than their size.
+    data: VecDeque<u8>,
+    closed: bool,
+}
+
+impl InputQueue {
+    fn push(&self, data: &[u8]) -> Result<(), WriteError> {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return Err(WriteError::Exited);
+        }
+        if state.data.len() + data.len() > INPUT_CAP {
+            return Err(WriteError::QueueFull);
+        }
+        state.data.extend(data);
+        self.changed.notify_one();
+        Ok(())
+    }
+
+    /// Waits for input and copies the beginning of it into `chunk`. The data
+    /// stays queued until [`consume`](Self::consume). `None` means closed.
+    fn peek(&self, chunk: &mut [u8]) -> Option<usize> {
+        let mut state = lock(&self.state);
+        loop {
+            if state.closed {
+                return None;
+            }
+            if !state.data.is_empty() {
+                // Reading from a slice of `u8` cannot fail.
+                return state.data.as_slices().0.read(chunk).ok();
+            }
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn consume(&self, len: usize) {
+        let mut state = lock(&self.state);
+        // Closing discards the data, possibly while a write was in progress.
+        let len = len.min(state.data.len());
+        state.data.drain(..len);
+        if state.data.is_empty() {
+            // Give the memory of a large paste back.
+            state.data.shrink_to(IO_CHUNK);
+        }
+    }
+
+    fn close(&self) {
+        let mut state = lock(&self.state);
+        state.closed = true;
+        state.data = VecDeque::new();
+        self.changed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(vars: &[(&str, &str)]) -> Env {
+        vars.iter().map(|(k, v)| (k.into(), v.into())).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_commands_go_through_the_login_shell() {
+        let env = env(&[("SHELL", "/bin/zsh")]);
+        for (kind, args) in [
+            (SessionKind::Shell, vec!["-l"]),
+            (SessionKind::Claude, vec!["-l", "-i", "-c", "exec claude"]),
+            (SessionKind::Codex, vec!["-l", "-i", "-c", "exec codex"]),
+        ] {
+            let command = command_for(kind, &env);
+            assert_eq!(command.program, "/bin/zsh");
+            assert_eq!(command.args, args);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn falls_back_to_bash_without_a_shell_variable() {
+        for env in [env(&[]), env(&[("SHELL", "")])] {
+            assert_eq!(command_for(SessionKind::Shell, &env).program, "/bin/bash");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_commands() {
+        let shell = command_for(SessionKind::Shell, &env(&[]));
+        assert_eq!(shell.program, "powershell.exe");
+        assert_eq!(shell.args, ["-NoLogo"]);
+        let claude = command_for(SessionKind::Claude, &env(&[]));
+        assert_eq!(claude.program, "cmd.exe");
+        assert_eq!(claude.args, ["/c", "claude"]);
+        let codex = command_for(SessionKind::Codex, &env(&[]));
+        assert_eq!(codex.args, ["/c", "codex"]);
+    }
+
+    #[test]
+    fn cleans_and_completes_the_environment() {
+        let command = command_for(
+            SessionKind::Shell,
+            &env(&[
+                ("PATH", "/bin"),
+                ("TERM", "dumb"),
+                ("ELECTRON_RUN_AS_NODE", "1"),
+                ("CLAUDECODE", "1"),
+                ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+                ("CLAUDE_CONFIG_DIR", "/c"),
+                ("TERMO_RUNTIME_DIR", "/r"),
+                ("TERMO_DATA_DIR", "/d"),
+            ]),
+        );
+        assert_eq!(
+            command.env,
+            env(&[
+                ("PATH", "/bin"),
+                ("CLAUDE_CONFIG_DIR", "/c"),
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("TERM_PROGRAM", "termo"),
+            ])
+        );
+    }
+}

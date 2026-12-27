@@ -1,0 +1,337 @@
+//! Wire format shared by the engine and its clients.
+//!
+//! Every frame is `[u32 BE length of the rest][u8 type][payload]`.
+
+use std::io;
+
+use bytes::{Buf, BufMut, Bytes, BytesMut};
+use serde::{Deserialize, Serialize};
+use tokio_util::codec::{Decoder, Encoder};
+
+/// Largest value accepted in the length prefix (type byte plus payload).
+pub const MAX_FRAME_LEN: usize = 8 * 1024 * 1024;
+
+const LEN_PREFIX: usize = 4;
+const TYPE_JSON: u8 = 0;
+const TYPE_OUTPUT: u8 = 1;
+const TYPE_INPUT: u8 = 2;
+/// Session id and offset.
+const OUTPUT_HEADER: usize = 4 + 8;
+/// Session id.
+const INPUT_HEADER: usize = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Frame {
+    Json(serde_json::Value),
+    /// Terminal output; `offset` is the position of the first byte of `data`.
+    Output {
+        session: u32,
+        offset: u64,
+        data: Bytes,
+    },
+    Input {
+        session: u32,
+        data: Bytes,
+    },
+}
+
+/// Any of these leaves the stream unusable: the connection must be closed.
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    #[error("frame of {0} bytes exceeds the {MAX_FRAME_LEN} byte limit")]
+    TooLarge(usize),
+    #[error("unknown frame type {0}")]
+    UnknownType(u8),
+    #[error("malformed frame")]
+    Malformed,
+    #[error("invalid JSON frame: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FrameCodec;
+
+impl Decoder for FrameCodec {
+    type Item = Frame;
+    type Error = FrameError;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Frame>, FrameError> {
+        let Some(prefix) = src.first_chunk::<LEN_PREFIX>() else {
+            return Ok(None);
+        };
+        // Validate as soon as possible: a bad frame must not be buffered whole.
+        let len = u32::from_be_bytes(*prefix) as usize;
+        if len > MAX_FRAME_LEN {
+            return Err(FrameError::TooLarge(len));
+        }
+        if len == 0 {
+            return Err(FrameError::Malformed);
+        }
+        let Some(&kind) = src.get(LEN_PREFIX) else {
+            return Ok(None);
+        };
+        let header = match kind {
+            TYPE_JSON => 0,
+            TYPE_OUTPUT => OUTPUT_HEADER,
+            TYPE_INPUT => INPUT_HEADER,
+            other => return Err(FrameError::UnknownType(other)),
+        };
+        if len < 1 + header {
+            return Err(FrameError::Malformed);
+        }
+        let total = LEN_PREFIX + len;
+        if src.len() < total {
+            src.reserve(total - src.len());
+            return Ok(None);
+        }
+
+        let mut payload = src.split_to(total).freeze();
+        payload.advance(LEN_PREFIX + 1);
+        Ok(Some(match kind {
+            TYPE_JSON => Frame::Json(serde_json::from_slice(&payload)?),
+            TYPE_OUTPUT => Frame::Output {
+                session: payload.get_u32(),
+                offset: payload.get_u64(),
+                data: payload,
+            },
+            _ => Frame::Input {
+                session: payload.get_u32(),
+                data: payload,
+            },
+        }))
+    }
+}
+
+impl Encoder<Frame> for FrameCodec {
+    type Error = FrameError;
+
+    fn encode(&mut self, frame: Frame, dst: &mut BytesMut) -> Result<(), FrameError> {
+        match frame {
+            Frame::Json(value) => {
+                let json = serde_json::to_vec(&value)?;
+                put_header(dst, TYPE_JSON, json.len())?;
+                dst.put_slice(&json);
+            }
+            Frame::Output {
+                session,
+                offset,
+                data,
+            } => {
+                put_header(dst, TYPE_OUTPUT, OUTPUT_HEADER + data.len())?;
+                dst.put_u32(session);
+                dst.put_u64(offset);
+                dst.put_slice(&data);
+            }
+            Frame::Input { session, data } => {
+                put_header(dst, TYPE_INPUT, INPUT_HEADER + data.len())?;
+                dst.put_u32(session);
+                dst.put_slice(&data);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn put_header(dst: &mut BytesMut, kind: u8, payload: usize) -> Result<(), FrameError> {
+    let len = 1 + payload;
+    if len > MAX_FRAME_LEN {
+        return Err(FrameError::TooLarge(len));
+    }
+    dst.reserve(LEN_PREFIX + len);
+    dst.put_u32(len as u32);
+    dst.put_u8(kind);
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    Shell,
+    Claude,
+    Codex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStatus {
+    Running,
+    Exited,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: u32,
+    pub project_id: String,
+    pub kind: SessionKind,
+    pub title: String,
+    pub cwd: String,
+    pub status: SessionStatus,
+    pub exit_code: Option<i32>,
+    pub cols: u16,
+    pub rows: u16,
+    /// Milliseconds since the Unix epoch.
+    pub created_at: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn samples() -> Vec<Frame> {
+        vec![
+            Frame::Json(json!({"id": 1, "method": "hello", "params": {"protocol": 1}})),
+            Frame::Output {
+                session: 7,
+                offset: u64::from(u32::MAX) + 5,
+                data: Bytes::from_static(b"ol\xc3"),
+            },
+            Frame::Input {
+                session: 9,
+                data: Bytes::from_static(b"\x03\r\n"),
+            },
+        ]
+    }
+
+    fn encode_all(frames: &[Frame]) -> BytesMut {
+        let mut wire = BytesMut::new();
+        for frame in frames {
+            FrameCodec.encode(frame.clone(), &mut wire).unwrap();
+        }
+        wire
+    }
+
+    fn header(len: usize, kind: u8) -> BytesMut {
+        let mut wire = BytesMut::new();
+        wire.put_u32(len as u32);
+        wire.put_u8(kind);
+        wire
+    }
+
+    #[test]
+    fn round_trips_every_frame_type() {
+        let mut wire = encode_all(&samples());
+        for expected in samples() {
+            assert_eq!(FrameCodec.decode(&mut wire).unwrap(), Some(expected));
+        }
+        assert_eq!(FrameCodec.decode(&mut wire).unwrap(), None);
+    }
+
+    #[test]
+    fn output_frame_has_the_documented_layout() {
+        let wire = encode_all(&[Frame::Output {
+            session: 1,
+            offset: 2,
+            data: Bytes::from_static(b"hi"),
+        }]);
+        assert_eq!(
+            &wire[..],
+            b"\0\0\0\x0f\x01\0\0\0\x01\0\0\0\0\0\0\0\x02hi".as_slice()
+        );
+    }
+
+    #[test]
+    fn decodes_frames_received_byte_by_byte() {
+        let wire = encode_all(&samples());
+        let mut buf = BytesMut::new();
+        let mut decoded = Vec::new();
+        for byte in wire {
+            buf.put_u8(byte);
+            decoded.extend(FrameCodec.decode(&mut buf).unwrap());
+        }
+        assert_eq!(decoded, samples());
+    }
+
+    #[test]
+    fn rejects_frames_above_the_limit() {
+        // Only the prefix is there: the payload must not be buffered first.
+        let mut wire = BytesMut::new();
+        wire.put_u32(MAX_FRAME_LEN as u32 + 1);
+        assert!(matches!(
+            FrameCodec.decode(&mut wire),
+            Err(FrameError::TooLarge(_))
+        ));
+
+        let input = |len| Frame::Input {
+            session: 1,
+            data: Bytes::from(vec![0; len]),
+        };
+        let mut wire = BytesMut::new();
+        assert!(matches!(
+            FrameCodec.encode(input(MAX_FRAME_LEN - 4), &mut wire),
+            Err(FrameError::TooLarge(_))
+        ));
+        assert!(wire.is_empty(), "a rejected frame must not be half written");
+
+        FrameCodec
+            .encode(input(MAX_FRAME_LEN - 5), &mut wire)
+            .unwrap();
+        assert!(FrameCodec.decode(&mut wire).unwrap().is_some());
+    }
+
+    #[test]
+    fn rejects_unknown_types_before_the_payload_arrives() {
+        assert!(matches!(
+            FrameCodec.decode(&mut header(1000, 3)),
+            Err(FrameError::UnknownType(3))
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_frames() {
+        let mut empty = BytesMut::from(&[0u8; 4][..]);
+        assert!(matches!(
+            FrameCodec.decode(&mut empty),
+            Err(FrameError::Malformed)
+        ));
+
+        let mut short_output = header(5, TYPE_OUTPUT);
+        short_output.put_u32(1);
+        assert!(matches!(
+            FrameCodec.decode(&mut short_output),
+            Err(FrameError::Malformed)
+        ));
+
+        let mut bad_json = header(2, TYPE_JSON);
+        bad_json.put_u8(b'{');
+        assert!(matches!(
+            FrameCodec.decode(&mut bad_json),
+            Err(FrameError::Json(_))
+        ));
+    }
+
+    #[test]
+    fn session_uses_the_documented_json_names() {
+        let session = Session {
+            id: 1,
+            project_id: "p".into(),
+            kind: SessionKind::Claude,
+            title: "t".into(),
+            cwd: "/".into(),
+            status: SessionStatus::Running,
+            exit_code: None,
+            cols: 80,
+            rows: 24,
+            created_at: 5,
+        };
+        assert_eq!(
+            serde_json::to_value(session).unwrap(),
+            json!({
+                "id": 1, "projectId": "p", "kind": "claude", "title": "t", "cwd": "/",
+                "status": "running", "exitCode": null, "cols": 80, "rows": 24, "createdAt": 5
+            })
+        );
+    }
+}
