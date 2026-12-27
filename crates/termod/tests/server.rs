@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -77,7 +78,11 @@ impl Sandbox {
     }
 
     fn start_with(&self, envs: &[(&str, &str)]) -> Engine {
-        let mut child = self.command(envs).spawn().unwrap();
+        self.start_command(self.command(envs))
+    }
+
+    fn start_command(&self, mut command: Command) -> Engine {
+        let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -991,6 +996,27 @@ fn two_clients_have_their_own_offsets() {
 }
 
 // Life of the engine
+
+#[test]
+fn inherited_descriptors_are_closed() {
+    let sandbox = Sandbox::new();
+    let (mut ours, inherited) = UnixStream::pair().unwrap();
+    let mut command = sandbox.command(&[]);
+    // SAFETY: only makes a system call, which is allowed between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            rustix::io::fcntl_setfd(&inherited, rustix::io::FdFlags::empty())?;
+            Ok(())
+        });
+    }
+    // This also drops the copy of this process, inside `command`.
+    let mut engine = sandbox.start_command(command);
+
+    ours.set_read_timeout(Some(DEADLINE)).unwrap();
+    assert_eq!(ours.read(&mut [0]).expect("still open in the engine"), 0);
+    assert!(engine.is_running());
+    sandbox.client();
+}
 
 #[test]
 fn second_daemon_exits() {

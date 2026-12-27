@@ -244,10 +244,25 @@ mod sys {
             let accepted = listener.accept().await.unwrap();
             assert!(listener.retire().await.unwrap().is_none());
             drop((first, second, waiting, accepted));
-            assert!(ClientOptions::new().open(&path).is_err());
-
+            eventually("the pipe to be gone", || {
+                ClientOptions::new().open(&path).is_err()
+            })
+            .await;
             // Nothing is left of it, so the name can be claimed again.
-            Listener::bind(&path).unwrap();
+            eventually("the name to be free", || Listener::bind(&path).is_ok()).await;
+        }
+
+        /// The runtime closes a dropped pipe only after it has processed the
+        /// cancellation of its pending operations, so it has to run meanwhile.
+        async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+            let start = std::time::Instant::now();
+            while !check() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "timed out waiting for {what}"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
         }
     }
 }

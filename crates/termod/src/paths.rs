@@ -19,12 +19,21 @@ pub fn runtime_dir() -> PathBuf {
             Some(dir) => PathBuf::from(dir).join("termo"),
             None => {
                 let uid = rustix::process::geteuid().as_raw();
-                std::env::temp_dir().join(format!("termo-{uid}"))
+                shared_runtime_dir(std::env::temp_dir(), uid)
             }
         }
     }
     #[cfg(windows)]
     std::env::temp_dir().join(format!("termo-{}", user_name()))
+}
+
+/// `temp` is empty if `TMPDIR` is.
+#[cfg(unix)]
+fn shared_runtime_dir(mut temp: PathBuf, uid: u32) -> PathBuf {
+    if temp.as_os_str().is_empty() {
+        temp = "/tmp".into();
+    }
+    temp.join(format!("termo-{uid}"))
 }
 
 /// Path of the Unix socket.
@@ -112,6 +121,14 @@ pub fn create_private_dir(dir: &std::path::Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_temporary_directory_counts_as_unset() {
+        for (temp, expected) in [("", "/tmp/termo-7"), ("/x", "/x/termo-7")] {
+            assert_eq!(shared_runtime_dir(temp.into(), 7), PathBuf::from(expected));
+        }
+    }
 
     #[test]
     fn pipe_names_are_the_documented_ones() {
