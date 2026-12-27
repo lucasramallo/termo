@@ -24,6 +24,8 @@ export interface SessionTerminalOptions {
   kind: SessionKind
   /** Where it is drawn. Without a size, as in a hidden pane, it waits. */
   container: HTMLElement
+  /** Called when it attaches: whether no terminal ever attached to the session. */
+  claimUnseen: () => boolean
   /** It is on the page and can take the focus. */
   onOpen: () => void
   /** Something to tell the person. */
@@ -230,10 +232,11 @@ export class SessionTerminal {
       })
     ]
     this.stopOutput = () => stops.forEach((stop) => stop())
+    const unseen = this.options.claimUnseen()
     const result = await api.attach(id)
     if (this.disposed) return
     if (result.ok) {
-      this.stream.start(result.value)
+      this.stream.start(result.value, unseen)
       return
     }
     // The next fit tries again, without repeating the message.

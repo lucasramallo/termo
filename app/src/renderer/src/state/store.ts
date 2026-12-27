@@ -66,6 +66,7 @@ export function focusedPane(state: State): number | null {
 
 /** The terminals take care of what was skipped. */
 type StateEvent = Exclude<DaemonEvent, { event: 'session.skipped' }>
+
 /** Taking the same event twice changes nothing. */
 function applyEvent({ projects, sessions }: EngineState, { event, data }: StateEvent): EngineState {
   const upsert = <T extends { id: unknown }>(list: T[], item: T) =>
@@ -102,6 +103,9 @@ export function createStore(api: TermoApi) {
   /** The load under way, and the events that arrived during it. */
   let loading: Promise<void> | undefined
   let early: StateEvent[] = []
+
+  /** Sessions created here that no terminal attached to yet. */
+  const unseen = new Set<number>()
 
   let layoutLoaded = false
   /** The saved panes hold ids of an engine that is gone. */
@@ -179,6 +183,8 @@ export function createStore(api: TermoApi) {
   function lose(): void {
     loading = undefined
     panesAreStale = true
+    // The next engine uses the same ids.
+    unseen.clear()
     set({
       phase: 'lost',
       sessions: [],
@@ -283,7 +289,9 @@ export function createStore(api: TermoApi) {
     async createSession(projectId: string, kind: SessionKind): Promise<void> {
       set({ dialog: null })
       const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE }))
-      if (created) actions.showSession(created.value.id)
+      if (!created) return
+      unseen.add(created.value.id)
+      actions.showSession(created.value.id)
     },
 
     async renameSession(id: number, title: string): Promise<void> {
@@ -356,6 +364,8 @@ export function createStore(api: TermoApi) {
   return {
     api,
     getState: () => state,
+    /** True only once, and only for a session that this window created. */
+    claimUnseen: (id: number): boolean => unseen.delete(id),
     subscribe(listener: () => void): () => void {
       listeners.add(listener)
       return () => void listeners.delete(listener)

@@ -282,6 +282,40 @@ describe('terminals', () => {
       ])
     })
 
+    it('answers a program from its start in a session created here, but only at first', async () => {
+      await open()
+      termo.replay = { replayStart: 0, replayEnd: 3 }
+      await act(() => store.actions.createSession('api', 'codex'))
+      await waitFor(() => expect(termo.called('attach').at(-1)).toEqual([4]))
+      await act(async () => {})
+      const created = terminal(2)
+      termo.output(4, 0, 'abc')
+      created.say('\x1b[?1;2c')
+      expect(termo.called('input')).toEqual([[4, '\x1b[?1;2c']])
+
+      // Hidden and shown again, its history has been answered.
+      act(() => store.actions.hidePane(4))
+      act(() => store.actions.showSession(4))
+      await waitFor(() => expect(termo.called('attach').filter(([id]) => id === 4)).toHaveLength(2))
+      await act(async () => {})
+      termo.output(4, 0, 'abc')
+      FakeTerminal.live.at(-1)!.say('\x1b[?1;2c')
+      expect(termo.called('input')).toHaveLength(1)
+    })
+
+    it('does not answer the history of a session created elsewhere', async () => {
+      await open()
+      termo.replay = { replayStart: 0, replayEnd: 3 }
+      const other = session(9, 'api')
+      termo.sessions.push(other)
+      act(() => termo.emit({ event: 'session.created', data: other }))
+      act(() => store.actions.showSession(9))
+      await waitFor(() => expect(termo.called('attach').at(-1)).toEqual([9]))
+      await act(async () => {})
+      FakeTerminal.live.at(-1)!.say('\x1b[?1;2c')
+      expect(termo.called('input')).toEqual([])
+    })
+
     it('has nobody to go to after the session ends, which the pane tells', async () => {
       await open()
       act(() => void termo.update(1, { status: 'exited', exitCode: 127 }))

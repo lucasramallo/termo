@@ -13,7 +13,7 @@ interface Props {
 export const TerminalView = memo(function TerminalView({ session, focused }: Props) {
   const { id, kind } = session
   const exited = session.status === 'exited'
-  const { api, actions, getState } = useStoreContext()
+  const { api, actions, getState, claimUnseen } = useStoreContext()
   const focusRequest = useSelector((state) => state.focusRequest)
   const container = useRef<HTMLDivElement>(null)
   const terminal = useRef<SessionTerminal>(null)
@@ -36,6 +36,7 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
       id,
       kind,
       container: container.current!,
+      claimUnseen: () => claimUnseen(id),
       onOpen: () => takeFocus(false),
       onError: actions.notify
     })
@@ -44,7 +45,7 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
       terminal.current = null
       opened.dispose()
     }
-  }, [api, actions, id, kind])
+  }, [api, actions, claimUnseen, id, kind])
 
   useEffect(() => terminal.current?.update({ focused, exited }), [id, focused, exited])
 
