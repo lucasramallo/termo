@@ -68,6 +68,29 @@ Com esse modo ligado, o terminal conta ao programa quando ganha ou perde o foco.
 
 O Warp também usa hooks, entregues por plugins oficiais para o Claude Code e o Codex. A pessoa instala com um clique. O hook manda o aviso pelo próprio terminal, e a aba mostra o estado. A bolinha marca o que não foi lido e some quando a aba é aberta.
 
+## Prova com os agents reais
+
+Feita em 27/12/2026 com Claude Code 2.1.358 e Codex 0.179.0, em pastas temporárias e sem login. A configuração real não mudou.
+
+| Ponto | Claude Code | Codex |
+|---|---|---|
+| Instalar, listar e remover o plugin de uma pasta local | Confirmado | Confirmado |
+| Hooks que já existiam continuam | Confirmado | Confirmado |
+| Eventos planejados aceitos | Confirmado | Confirmado |
+| O hook recebe os dados da sessão | Confirmado em `SessionStart` e `SessionEnd` | **Não, no modo padrão** (código e documentação) |
+| Atualizar o plugin mantém a aprovação | Não se aplica | **Não**: qualquer arquivo ou versão diferente pede nova aprovação |
+| Atualizar o `termod` mantém a aprovação | Não se aplica | Sim (código) |
+
+**Servidor compartilhado do Codex.** Por padrão, o Codex executa os hooks em um servidor em segundo plano, usado por todos os terminais. Ele tem o ambiente de quem o iniciou, não o da sessão atual. O aviso pode chegar sem os dados da sessão ou com os de outra. A opção `--no-daemon` desliga isso para uma execução. Não encontrei configuração ou variável própria para o mesmo fim.
+
+**Outros fatos:**
+- O `SessionStart` do Codex só sai no primeiro pedido, não ao abrir (código).
+- O Claude Code lê o plugin direto da pasta de origem. O Codex usa uma cópia, renovada com `codex plugin add`.
+- `codex app-server`, com `hooks/list`, informa se os hooks foram aprovados.
+- No bash, uma função recebida pelo ambiente continua valendo depois dos arquivos de inicialização. Serve para acrescentar `--no-daemon` ao `codex` digitado.
+
+**Falta confirmar, porque exige login:** os demais eventos do Claude Code e qualquer hook do Codex em execução.
+
 ## Limites conhecidos
 
 - **Permissão aceita:** nenhum dos dois documenta um evento para o momento em que a pessoa aprova. O próximo aviso vem quando a ferramenta termina. Sem cuidado, uma sessão com comando demorado continuaria em "precisa de você".
