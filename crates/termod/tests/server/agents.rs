@@ -636,6 +636,16 @@ fn codex_runs_in_a_process_of_its_own() {
         ("codex mcp list", &["mcp", "list"]),
         ("codex hello", &["hello"]),
         ("codex resume --no-daemon", &["resume", "--no-daemon"]),
+        ("codex -c a=b queue x", &["-c", "a=b", "queue", "x"]),
+        (
+            "codex --enable f remote-control stop",
+            &["--enable", "f", "remote-control", "stop"],
+        ),
+        ("codex -m x exec y", &["-m", "x", "exec", "y"]),
+        (
+            "codex -m x -- exec",
+            &["--no-daemon", "-m", "x", "--", "exec"],
+        ),
         ("codex --remote x", &["--remote", "x"]),
         ("codex --remote=x", &["--remote=x"]),
         // Inherited by other shells, where `exec` does not see it.

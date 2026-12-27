@@ -87,7 +87,8 @@ const CODEX_FUNCTION_VAR: &str = "BASH_FUNC_codex%%";
 
 /// Runs Codex without the server that all the terminals share, whose hooks do
 /// not know the session. Only for what opens its interface, and only if this
-/// version of Codex has the option. A prompt of one word looks like a command.
+/// version of Codex has the option. A prompt of one word looks like a command,
+/// and so does the value of an option: that only costs the status.
 #[cfg(unix)]
 const CODEX_FUNCTION: &str = r#"() {
   local arg
@@ -98,7 +99,8 @@ const CODEX_FUNCTION: &str = r#"() {
   for arg in "$@"; do
     case "$arg" in
       --) break ;;
-      --no-daemon | --remote | --remote=*) command codex "$@"; return ;;
+      --no-daemon | --remote | --remote=* | \
+        queue | remote-control | exec | mcp | app-server) command codex "$@"; return ;;
     esac
   done
   if type -P codex >/dev/null; then

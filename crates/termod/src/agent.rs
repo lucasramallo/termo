@@ -119,8 +119,9 @@ pub fn one_line(text: &str) -> Option<String> {
 }
 
 fn is_invisible(c: char) -> bool {
-    matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{e0000}'..='\u{e007f}')
 }
 
 /// Whether what was typed is a key that answers a permission.
@@ -193,6 +194,8 @@ impl Request {
 pub struct Activity {
     name: AgentName,
     conversation: String,
+    /// The one before, whose last events may still come.
+    previous: Option<String>,
     /// The conversation is over, and the process may start another.
     ended: bool,
     /// What it would be doing without the requests.
@@ -211,8 +214,9 @@ impl Activity {
         event.introduces().then(|| Self {
             name,
             conversation: event.conversation.clone(),
+            previous: None,
             ended: false,
-            status: AgentStatus::Idle,
+            status: AgentStatus::Working,
             detail: None,
             detail_of: None,
             requests: Vec::new(),
@@ -248,6 +252,11 @@ impl Activity {
             "PreToolUse" => return self.tool_started(event),
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" | "ElicitationResult" => {
                 self.requests.retain(|request| !request.matches(event));
+                // Hooks run at the same time, so this may come after the end of
+                // the turn. In another turn, the start of the tool came before.
+                if self.status != AgentStatus::Working && event.subagent.is_none() {
+                    return false;
+                }
                 // Other tools may still be running.
                 let detail = self.detail.take();
                 let detail =
@@ -263,6 +272,7 @@ impl Activity {
                         && request.subagent == event.subagent
                         && request.tool == event.tool
                 });
+                self.status = AgentStatus::Working;
                 return !noticed && self.ask(Request::new(Kind::Question, event));
             }
             "PermissionRequest" => {
@@ -295,15 +305,15 @@ impl Activity {
         false
     }
 
-    /// The person typed something, which may answer the oldest permission.
+    /// The person typed something, which may answer what the agent has on
+    /// screen, if that is a permission: the questions tell when it happens.
     /// Agents do not tell when that happens, only when the tool is done.
     pub fn answer(&mut self, input: &[u8]) {
         if !is_answer(self.name, input) {
             return;
         }
-        let permission =
-            |request: &&mut Request| request.kind == Kind::Permission && !request.answered;
-        if let Some(request) = self.requests.iter_mut().find(permission) {
+        let oldest = self.requests.iter_mut().find(|request| !request.answered);
+        if let Some(request) = oldest.filter(|request| request.kind == Kind::Permission) {
             request.answered = true;
             self.set(AgentStatus::Working, Some("Respondido"));
         }
@@ -312,19 +322,21 @@ impl Activity {
     /// Whether the event is of the current conversation, which may have changed
     /// without the process doing so.
     fn follows(&mut self, event: &AgentEvent) -> bool {
+        // Something of a conversation that is over may come late.
+        let resumes = matches!(event.name.as_str(), "SessionStart" | "UserPromptSubmit");
         if self.conversation == event.conversation {
-            // Something of a conversation that is over may come late.
-            let resumes = matches!(event.name.as_str(), "SessionStart" | "UserPromptSubmit");
             if self.ended && !resumes {
                 return false;
             }
         } else {
-            // The end of the old one may come after the start of the new one.
-            if !event.introduces() {
+            let left = self.previous.as_ref() == Some(&event.conversation);
+            if !event.introduces() || (left && !resumes) {
                 return false;
             }
-            self.conversation.clone_from(&event.conversation);
+            let old = std::mem::replace(&mut self.conversation, event.conversation.clone());
+            self.previous = Some(old);
             self.requests.clear();
+            self.set(AgentStatus::Working, None);
         }
         self.ended = false;
         true
@@ -775,6 +787,7 @@ mod tests {
             (" \n\t\u{7} \u{200b}", None),
             ("  a\r\n\tb\u{1b}[31m  c ", Some("a b [31m c")),
             ("ls \u{202e}fdp.exe", Some("ls fdp.exe")),
+            ("a\u{61c}b\u{ad}c\u{180e}d\u{e0041}", Some("abcd")),
             ("ação", Some("ação")),
         ] {
             assert_eq!(one_line(text).as_deref(), expected, "{text:?}");
@@ -814,5 +827,52 @@ mod tests {
                 assert_eq!(answers, agent == AgentName::Codex, "{letter:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_outcome_that_comes_late_does_not_start_the_turn_again() {
+        for (end, status) in [("Interrupt", Idle), ("Stop", Done), ("StopFailure", Failed)] {
+            let mut activity = working();
+            activity.apply(&event("PreToolUse", &["tool=Bash", "use=1"]));
+            activity.apply(&event(end, &[]));
+            for late in ["PostToolUse", "PostToolUseFailure", "PermissionDenied"] {
+                activity.apply(&event(late, &["tool=Bash", "use=1"]));
+                shows(&activity, status, None);
+            }
+            activity.apply(&event("PreToolUse", &["tool=Bash", "use=2"]));
+            shows(&activity, Working, None);
+        }
+    }
+
+    #[test]
+    fn the_previous_conversation_does_not_come_back_by_itself() {
+        let mut activity = working();
+        activity.apply(&event("SessionEnd", &[]));
+        activity.apply(&event("SessionStart", &["conversation=d"]));
+        for late in ["PostToolUse", "PermissionRequest", "Stop"] {
+            assert!(!activity.apply(&event(late, &["tool=Bash"])));
+            shows(&activity, Idle, None);
+        }
+        // Unless the person resumes it.
+        activity.apply(&event("SessionStart", &[]));
+        activity.apply(&event("PreToolUse", &["tool=Bash"]));
+        shows(&activity, Working, None);
+        // One whose start was lost is followed all the same.
+        activity.apply(&event("Stop", &[]));
+        activity.apply(&event("PostToolUse", &["conversation=e", "tool=Bash"]));
+        shows(&activity, Working, None);
+    }
+
+    #[test]
+    fn a_key_for_a_question_does_not_answer_a_permission_behind_it() {
+        let mut activity = working();
+        let question = ["tool=AskUserQuestion", "use=1", "detail=Qual?"];
+        activity.apply(&event("PreToolUse", &question));
+        permission(&mut activity, "a", "one");
+        activity.answer(b"1");
+        activity.apply(&event("PostToolUse", &question));
+        shows(&activity, Needs, "one");
+        activity.answer(b"1");
+        shows(&activity, Working, "Respondido");
     }
 }

@@ -49,7 +49,7 @@ export function AgentSetup() {
     return (
       <p className="setup-note">
         O motor em uso é de antes da atualização do Termo. Para ver o status dos agents, encerre as sessões, feche o
-        Termo e abra de novo.
+        Termo, espere um minuto e abra de novo.
       </p>
     )
   }

@@ -32,7 +32,7 @@ export function SettingsDialog() {
         {!state.canSaveSettings && (
           <p className="settings-note engine-note">
             O motor em uso é de antes da atualização do Termo. Para ativar os avisos e mudar as opções do Codex, encerre
-            as sessões, feche o Termo e abra de novo.
+            as sessões, feche o Termo, espere um minuto e abra de novo.
           </p>
         )}
         <section aria-labelledby={`${id}-plugins`}>

@@ -3,7 +3,8 @@
 //! Every change, its events and its reply are queued under one lock. Clients
 //! therefore see them in the order they happened, and the reply to `state` is
 //! never older than an event that came before it. Nothing under that lock
-//! waits for a disk, a process or a client.
+//! waits for a disk, a process or a client. The system may be asked whether one
+//! process still runs, which is quick.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
