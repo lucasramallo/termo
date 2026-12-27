@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { Session } from '../../../shared/api'
-import { exitLabel, kindNames } from '../labels'
+import { exitDescription, kindNames } from '../labels'
 import { useStore } from '../state/store'
 import { Icon } from './Icon'
 import { RenameField, useRename } from './SessionTitle'
@@ -33,7 +33,7 @@ export function PaneFrame(props: Props) {
   const kindName = kindNames[kind]
   const meta = [
     title.toLowerCase() === kindName.toLowerCase() ? '' : kindName,
-    status === 'exited' ? `Encerrada, ${exitLabel(session)}` : ''
+    status === 'exited' ? exitDescription(session) : ''
   ]
   const maximizeLabel = state.maximized ? 'Voltar à grade' : 'Focar em uma'
 
@@ -59,6 +59,7 @@ export function PaneFrame(props: Props) {
         draggable={!alone && !state.maximized && !rename.editing}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = 'move'
+          event.dataTransfer.setData('application/x-termo-pane', String(id))
           props.onDragStart()
         }}
         onDragEnd={props.onDragEnd}

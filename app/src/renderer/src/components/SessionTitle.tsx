@@ -53,7 +53,11 @@ export function RenameField({ title, onFinish }: { title: string; onFinish: (tit
       onKeyDown={(event) => {
         // Enter also accepts what an input method suggests.
         if (event.nativeEvent.isComposing) return
-        if (event.key === 'Enter') finish(event.currentTarget.value)
+        if (event.key === 'Enter') {
+          // The rest of the key would click the button that takes the focus.
+          event.preventDefault()
+          finish(event.currentTarget.value)
+        }
         if (event.key === 'Escape') finish(null)
       }}
     />

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { Project, Session } from '../../../shared/api'
-import { exitLabel, folderHint } from '../labels'
+import { exitDescription, exitLabel, folderHint } from '../labels'
 import { currentProject, focusedPane, useStore } from '../state/store'
 import { Icon, Logo } from './Icon'
 import { RenameField, useRename } from './SessionTitle'
@@ -128,7 +128,7 @@ function SessionItem({ session }: { session: Session }) {
       <button
         ref={button}
         className="session-name"
-        title={`${title}${exited ? ` (encerrada, ${exitLabel(session)})` : ''}\nClique duas vezes ou F2 para renomear`}
+        title={`${title}${exited ? ` (${exitDescription(session).toLowerCase()})` : ''}\nClique duas vezes ou F2 para renomear`}
         aria-current={(currentProject(state)?.id === session.projectId && focusedPane(state) === id) || undefined}
         aria-keyshortcuts="F2"
         onClick={() => actions.showSession(id)}

@@ -16,6 +16,11 @@ export function folderHint(project: Project, projects: Project[]): string | unde
   return hint(own) || project.path
 }
 
+/** Short, for the list. */
 export function exitLabel({ exitCode }: Session): string {
   return exitCode === null ? 'encerrada' : `código ${exitCode}`
+}
+
+export function exitDescription({ exitCode }: Session): string {
+  return exitCode === null ? 'Encerrada' : `Encerrada, código ${exitCode}`
 }

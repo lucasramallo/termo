@@ -1,9 +1,15 @@
 import { expect, it } from 'vitest'
-import { folderHint } from './labels'
-import { project } from './test-support/fake-termo'
+import { exitDescription, exitLabel, folderHint } from './labels'
+import { project, session } from './test-support/fake-termo'
 
 it('folderHint uses as much of the path as needed, and nothing for a unique name', () => {
   const paths = ['/a/loja/src/api', '/a/banco/src/api', '/a/web', '/api', 'C:\\x\\api']
   const projects = paths.map((path, i) => ({ ...project(String(i), path), name: path.split(/[\\/]/).at(-1)! }))
   expect(projects.map((item) => folderHint(item, projects))).toEqual(['loja/src', 'banco/src', undefined, '/api', 'x'])
+})
+
+it('says once that a session ended, with the code if there is one', () => {
+  const ended = (exitCode: number | null) => session(1, 'p', { status: 'exited', exitCode })
+  expect([exitLabel(ended(0)), exitDescription(ended(0))]).toEqual(['código 0', 'Encerrada, código 0'])
+  expect([exitLabel(ended(null)), exitDescription(ended(null))]).toEqual(['encerrada', 'Encerrada'])
 })

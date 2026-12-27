@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 import { createStore, type Store } from './state/store'
 import { FakeTermo, project, session } from './test-support/fake-termo'
@@ -164,6 +164,21 @@ describe('App', () => {
       expect(termo.called('renameSession')).toEqual([[2, 'outro']])
     })
 
+    it('renames a session outside the grid without showing it', async () => {
+      await openWithSessions()
+      inSidebar(/^build/).focus()
+      await user.keyboard('{F2}outro')
+      const input = screen.getByRole('textbox', { name: 'Nome da sessão' })
+      // While an input method is composing, Enter belongs to it.
+      expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+      expect(input.isConnected).toBe(true)
+      // Prevented, or the browser would send the rest of the key to the button
+      // that takes the place of the field, and click it.
+      expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false)
+      expect(termo.called('renameSession')).toEqual([[3, 'outro']])
+      expect(panes()).toEqual(['deploy, painel 1 de 2', 'testes, painel 2 de 2'])
+    })
+
     it('renames from the title of a pane', async () => {
       await openWithSessions()
       const pane = within(screen.getByRole('region', { name: /^deploy/ }))
@@ -212,7 +227,9 @@ describe('App', () => {
       const [first, second] = screen.getAllByRole('region') as [HTMLElement, HTMLElement]
       // Something else dragged over a pane is not taken.
       expect(fireEvent.dragOver(second)).toBe(true)
-      fireEvent.dragStart(first.querySelector('.pane-bar')!, { dataTransfer: {} })
+      const setData = vi.fn()
+      fireEvent.dragStart(first.querySelector('.pane-bar')!, { dataTransfer: { setData } })
+      expect(setData).toHaveBeenCalledWith('application/x-termo-pane', '1')
       expect(fireEvent.dragOver(second)).toBe(false)
       fireEvent.drop(second)
       expect(panes()).toEqual(['testes, painel 1 de 2', 'deploy, painel 2 de 2'])
