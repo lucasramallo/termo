@@ -4,7 +4,9 @@ import { ConfirmDialog } from './components/ConfirmDialog'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { EmptyState } from './components/EmptyState'
 import { NewSessionDialog } from './components/NewSessionDialog'
+import { Now, NowBar } from './components/Now'
 import { PaneGrid } from './components/PaneGrid'
+import { SettingsDialog } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
@@ -46,19 +48,24 @@ function Main() {
         </div>
       )
     case 'lost':
-      return <TopBar />
+      return state.view === 'now' ? <NowBar /> : <TopBar />
     case 'ready':
-      if (state.projects.length === 0) {
-        return (
-          <EmptyState action="Adicionar projeto" onAction={() => void actions.addProject()}>
-            Adicione uma pasta para começar.
-          </EmptyState>
-        )
-      }
       return (
         <>
-          <TopBar />
-          <PaneGrid renderTerminal={renderTerminal} />
+          {state.view === 'now' && <Now />}
+          {/* Hidden and not gone, so that the terminals stay attached. */}
+          <div className="project-view" hidden={state.view === 'now'}>
+            {state.projects.length === 0 ? (
+              <EmptyState action="Adicionar projeto" onAction={() => void actions.addProject()}>
+                Adicione uma pasta para começar.
+              </EmptyState>
+            ) : (
+              <>
+                <TopBar />
+                <PaneGrid renderTerminal={renderTerminal} />
+              </>
+            )}
+          </div>
         </>
       )
   }
@@ -78,7 +85,10 @@ function useShortcuts({ api, actions, getState }: Store) {
       event.preventDefault()
       // As a dialog does, an open menu waits for an answer.
       const inMenu = document.activeElement?.closest('[role="menu"]')
-      if (!event.repeat && !getState().dialog && !inMenu) run()
+      const { dialog, view } = getState()
+      // The others are for the panes, which `now` hides.
+      const applies = action.type === 'new-session' || view === 'project'
+      if (!event.repeat && !dialog && !inMenu && applies) run()
     }
     // In the capture phase, which no component can stop.
     window.addEventListener('keydown', onKeyDown, true)
@@ -86,7 +96,7 @@ function useShortcuts({ api, actions, getState }: Store) {
   }, [api, actions, getState])
 }
 
-/** After a click where nothing takes the focus, typing goes on in the terminal. */
+/** After a click where nothing takes the focus, typing goes on in the terminal, or in what is in its place. */
 function useKeptFocus({ actions, getState }: Store) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -150,6 +160,8 @@ function Dialogs() {
         />
       )
     }
+    case 'settings':
+      return <SettingsDialog />
     default:
       return null
   }

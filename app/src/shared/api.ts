@@ -17,6 +17,19 @@ export type { Agent, AgentName, AgentStatus, DaemonEvent, EngineSnapshot, Projec
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string }
 
+/**
+ * Of the plugin that makes an agent tell its status:
+ *
+ * - `absent`: there is no such agent, or no support for it on this system
+ * - `available`: can be installed; also when the person disabled the plugin
+ * - `installed`: no notice has come from it yet
+ * - `needs-approval`: Codex will not run the hooks before a review in `/hooks`
+ * - `outdated`: not the version that Termo brings; installing again updates it
+ * - `active`: it works, since a notice has come
+ */
+export type PluginState = 'absent' | 'available' | 'installed' | 'needs-approval' | 'outdated' | 'active'
+export type PluginStates = Record<AgentName, PluginState>
+
 /** What an attach will send before what is new. Offsets count from the start of the session. */
 export interface Replay {
   replayStart: number
@@ -61,6 +74,12 @@ export interface TermoApi {
   createSession(p: { projectId: string; kind: SessionKind; cols: number; rows: number }): Promise<Result<Session>>
   renameSession(id: number, title: string): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
+  setSettings(settings: Settings): Promise<Result<Settings>>
+  /** Runs commands of both agents, each in a login shell: not to be called all the time. */
+  pluginStates(): Promise<Result<PluginStates>>
+  /** Also updates it. */
+  installPlugin(agent: AgentName): Promise<Result<void>>
+  removePlugin(agent: AgentName): Promise<Result<void>>
   /** The person is looking at the session. */
   seen(id: number): void
   resize(id: number, cols: number, rows: number): void
@@ -77,6 +96,8 @@ export interface TermoApi {
   onEvent(cb: (e: DaemonEvent) => void): () => void
   onOutput(cb: (id: number, offset: number, data: Uint8Array) => void): () => void
   onConnection(cb: (s: ConnectionStatus) => void): () => void
+  /** The first notice from the plugin of an agent, since its state was last asked for. */
+  onPluginActive(cb: (agent: AgentName) => void): () => void
   /** A click on a notification, even one from before the page was there. */
   onOpenSession(cb: (id: number) => void): () => void
 }
@@ -95,6 +116,10 @@ export const channels = {
   restartDaemon: 'termo:restart-daemon',
   connectionStatus: 'termo:connection-status',
   requestedSession: 'termo:requested-session',
+  setSettings: 'termo:set-settings',
+  pluginStates: 'termo:plugin-states',
+  installPlugin: 'termo:install-plugin',
+  removePlugin: 'termo:remove-plugin',
   // Fire and forget.
   seen: 'termo:seen',
   resize: 'termo:resize',
@@ -108,6 +133,7 @@ export const channels = {
   event: 'termo:event',
   output: 'termo:output',
   connection: 'termo:connection',
+  pluginActive: 'termo:plugin-active',
   /** Without the id, which the page asks for: one that is loading would miss it. */
   openSession: 'termo:open-session'
 } as const

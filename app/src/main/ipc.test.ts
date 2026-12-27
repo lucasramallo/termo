@@ -16,6 +16,7 @@ describe('ipc', () => {
   let clipboard: { readText(): Promise<string>; writeText(text: string): Promise<void> }
   let currentLink: { pid: number | undefined }
 
+  const states = { claude: 'active', codex: 'absent' }
   const mainFrame = {}
   const webContents = { mainFrame }
   const window = { webContents }
@@ -55,6 +56,7 @@ describe('ipc', () => {
       window: () => window,
       link: currentLink as DaemonLink,
       notifications: { takeRequested: record('takeRequested', 7) },
+      plugins: { states: record('states', states), install: record('install', ok), remove: record('remove', ok) },
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
       shell: { openExternal: async (url: string) => void calls.push(['open', url]) },
@@ -101,7 +103,14 @@ describe('ipc', () => {
     [channels.createSession, [{ projectId: 'p', kind: 'shell', cols: 0, rows: 24 }]],
     [channels.renameSession, [1, 2]],
     [channels.closeSession, ['1']],
-    [channels.attach, [-1]]
+    [channels.attach, [-1]],
+    [channels.setSettings, [null]],
+    [channels.setSettings, [{}]],
+    [channels.setSettings, [{ codexOwnProcess: 1 }]],
+    [channels.installPlugin, []],
+    [channels.installPlugin, ['shell']],
+    [channels.removePlugin, ['Claude']],
+    [channels.removePlugin, [['codex']]]
   ])('answers invalid_params to %s with %j', async (channel, args) => {
     await expect(Promise.resolve(invoke(channel, ...args))).resolves.toMatchObject({ ok: false, code: 'invalid_params' })
     expect(calls).toEqual([])
@@ -141,6 +150,19 @@ describe('ipc', () => {
     invoke(channels.seen, 3)
     expect(invoke(channels.requestedSession)).toBe(7)
     expect(calls).toEqual([['seen', 3], ['takeRequested']])
+  })
+
+  it('forwards what is for the agents and the settings, and nothing else with it', async () => {
+    await expect(invoke(channels.pluginStates)).resolves.toEqual({ ok: true, value: states })
+    await invoke(channels.installPlugin, 'claude', 'x')
+    await invoke(channels.removePlugin, 'codex')
+    await invoke(channels.setSettings, { codexOwnProcess: false, extra: 1 })
+    expect(calls).toEqual([
+      ['states'],
+      ['install', 'claude'],
+      ['remove', 'codex'],
+      ['request', 'settings.set', { codexOwnProcess: false }]
+    ])
   })
 
   it('copies, pastes and keeps the layout', async () => {

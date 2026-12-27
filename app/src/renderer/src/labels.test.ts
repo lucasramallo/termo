@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind } from './labels'
+import type { AgentStatus } from '../../shared/api'
+import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, shownKind } from './labels'
 import { project, session, withAgent } from './test-support/fake-termo'
 
 it('folderHint uses as much of the path as needed, and nothing for a unique name', () => {
@@ -22,4 +23,45 @@ it('says once that a session ended, with the code if there is one', () => {
   const ended = (exitCode: number | null) => session(1, 'p', { status: 'exited', exitCode })
   expect([exitLabel(ended(0)), exitDescription(ended(0))]).toEqual(['código 0', 'Encerrada, código 0'])
   expect([exitLabel(ended(null)), exitDescription(ended(null))]).toEqual(['encerrada', 'Encerrada'])
+})
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+it.each([
+  [-5, 'agora'],
+  [MINUTE - 1, 'agora'],
+  [MINUTE, '1 min'],
+  [HOUR - 1, '59 min'],
+  [HOUR, '1 h'],
+  [24 * HOUR - 1, '23 h'],
+  [72 * HOUR, '3 d']
+])('tells %i ms as %s', (time, text) => expect(elapsed(1000, 1000 + time)).toBe(text))
+
+const agents = (...statuses: (AgentStatus | null)[]) =>
+  statuses.map((status, id) => session(id, 'p', { kind: 'claude', ...(status && withAgent(status)) }))
+
+it.each<[string, (AgentStatus | null)[]]>([
+  ['Uma sessão espera você', ['needs', 'working']],
+  ['Duas sessões esperam você', ['needs', 'needs']],
+  ['Seis sessões esperam você', Array(6).fill('needs')],
+  ['7 sessões esperam você', Array(7).fill('needs')],
+  ['Nada espera você. Os agents seguem trabalhando.', ['working', 'working', null]],
+  ['Nada espera você. Um agent segue trabalhando.', ['working', 'done']],
+  ['Nada espera você. Nenhum agent está trabalhando.', ['done', 'idle']],
+  ['Nada espera você.', ['done', null]],
+  ['Ainda não há status dos agents abertos.', [null]],
+  ['Nenhum agent aberto.', []]
+])('says "%s"', (text, statuses) => expect(headline(agents(...statuses))).toBe(text))
+
+it('sums up a project', () => {
+  const cases = [['working', 'working', 'needs'], ['needs', 'failed'], ['failed', 'done'], ['done', 'done'], ['idle'], []]
+  expect(cases.map((statuses) => activity(agents(...(statuses as AgentStatus[]))))).toEqual([
+    '2 agents trabalhando',
+    'Esperando você',
+    'Falhou',
+    '2 para revisar',
+    '1 agent aberto',
+    'Sem agents'
+  ])
 })

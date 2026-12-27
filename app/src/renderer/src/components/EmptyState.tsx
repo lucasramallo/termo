@@ -14,7 +14,8 @@ export function EmptyState({ children, action, onAction }: Props) {
 
   // The last terminal is gone, and the focus with it.
   useEffect(() => {
-    if (focusRequest > 0 && document.activeElement === document.body) button.current?.focus()
+    if (focusRequest === 0 || document.activeElement !== document.body) return
+    if (!button.current?.closest('[hidden]')) button.current?.focus()
   }, [focusRequest])
 
   return (

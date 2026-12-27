@@ -2,7 +2,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, she
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { channels } from '../shared/api'
-import { type AgentPlugins, createAgentPlugins, reportingAgent } from './agent-plugins'
+import { AgentActivation } from './agent-activation'
+import { createAgentPlugins } from './agent-plugins'
 import { DaemonLink } from './daemon-link'
 import { daemonPath, ensureDaemon } from './daemon-process'
 import { registerIpc } from './ipc'
@@ -10,7 +11,7 @@ import { Notifications } from './notifications'
 import { isAllowedNavigation, windowOptions } from './window'
 
 let mainWindow: BrowserWindow | undefined
-let agentPlugins: AgentPlugins | undefined
+let activation: AgentActivation | undefined
 
 function send(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args)
@@ -48,16 +49,21 @@ const link = new DaemonLink({
       handlers
     }),
   onStatus: (status) => {
-    if (status === 'lost') notifications.forget()
+    if (status === 'lost') {
+      notifications.forget()
+      activation?.forget()
+    }
     send(channels.connection, status)
   },
   onEvent: (event) => {
     send(channels.event, event)
     notifications.receive(event)
-    const agent = reportingAgent(event)
-    if (agent) agentPlugins?.markActive(agent)
+    activation?.receive(event)
   },
-  onState: (state) => notifications.learn(state),
+  onState: (state) => {
+    notifications.learn(state)
+    activation?.learn(state)
+  },
   // A copy: the data is a view of a larger buffer, which would be sent whole.
   onOutput: (id, offset, data) => send(channels.output, id, offset, new Uint8Array(data))
 })
@@ -96,12 +102,16 @@ function start(): void {
     // macOS keeps it, since copy, paste and quit depend on it there.
     if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
 
-    agentPlugins = createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env })
+    activation = new AgentActivation({
+      plugins: createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env }),
+      onActive: (agent) => send(channels.pluginActive, agent)
+    })
     registerIpc({
       ipcMain,
       window: () => mainWindow,
       link,
       notifications,
+      plugins: activation,
       dataDir: app.getPath('userData'),
       dialog,
       shell,

@@ -9,13 +9,22 @@ import { join } from 'node:path'
 import { _electron, type ElectronApplication, expect, type Locator, type Page, test as base } from '@playwright/test'
 import { DaemonClient } from '../src/main/daemon-client'
 import { endpointPath } from '../src/main/daemon-process'
-import type { AgentStatus, Session, TermoApi } from '../src/shared/api'
+import { FAKE_AGENT } from '../src/main/test-support/fake-agent'
+import type { AgentName, AgentStatus, Session, TermoApi } from '../src/shared/api'
 
 declare const window: { termo: TermoApi }
 
 export const appDir = join(import.meta.dirname, '..')
 
 export const PROMPT = 'ready$ '
+
+/** What the stand-ins do for the app and the engine, before anything else. */
+const COMMANDS = [
+  'case "$1" in',
+  '  plugin|app-server) exec "$HOME/plugin-commands/${0##*/}" "$@" ;;',
+  '  --help) echo "  --no-daemon"; exit ;;',
+  'esac'
+].join('\n')
 
 export interface Options {
   /** The packaged executable. Without it, the build in `out`. */
@@ -38,10 +47,15 @@ export class Termo {
     mkdirSync(bin, { recursive: true })
     mkdirSync(this.project)
     // Stand-ins for the agents: the real ones are never started.
+    const commands = join(this.home, 'plugin-commands')
+    mkdirSync(commands)
     for (const agent of ['claude', 'codex']) {
-      writeFileSync(join(bin, agent), `#!/bin/sh\necho "fake ${agent} ready"\nstty raw -echo\nexec cat -v > "$HOME/${agent}-input"\n`)
-      chmodSync(join(bin, agent), 0o755)
+      const script = `echo "fake ${agent} ready $*"\nstty raw -echo\nexec cat -v > "$HOME/${agent}-input"`
+      writeFileSync(join(bin, agent), `#!/bin/sh\n${COMMANDS}\n${script}\n`)
+      writeFileSync(join(commands, agent), FAKE_AGENT)
+      for (const folder of [bin, commands]) chmodSync(join(folder, agent), 0o755)
     }
+    this.behave({})
     // After /etc/profile, which changes PATH and the prompt.
     writeFileSync(
       join(this.home, '.bash_profile'),
@@ -166,6 +180,19 @@ export class Termo {
     await expect.poll(() => isAlive(pid), { message: `engine ${pid} to stop` }).toBe(false)
   }
 
+  /** Changes what the commands about plugins do. */
+  behave(behavior: { trust?: 'trusted' | 'untrusted'; fail?: Record<string, string> }): void {
+    writeFileSync(join(this.home, 'behave'), JSON.stringify(behavior))
+  }
+
+  /** The commands about plugins that an agent was given. */
+  pluginCalls(agent: AgentName): string[] {
+    const path = join(this.home, 'calls')
+    if (!existsSync(path)) return []
+    const calls = readFileSync(path, 'utf8').trim().split('\n')
+    return calls.map((call) => JSON.parse(call)).filter((call) => call.agent === agent).map(({ args }) => args.join(' '))
+  }
+
   /**
    * From now on `claude` runs its hooks when told by `report`. The engine takes
    * it for an agent and not for a shell: a script has its own name on Linux.
@@ -173,6 +200,7 @@ export class Termo {
   installReportingClaude(): void {
     const script = [
       '#!/bin/sh',
+      COMMANDS,
       'events="$HOME/claude-$TERMO_SESSION"',
       'mkfifo "$events"',
       // For reading and writing, so that it never ends.

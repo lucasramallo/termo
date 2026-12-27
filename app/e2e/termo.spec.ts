@@ -661,3 +661,142 @@ test('notifies out of the window, and a click opens the session', async ({ termo
   await expect(termo.page.getByRole('heading', { level: 1, name: 'api' })).toBeVisible()
   await expect(termo.pane('deploy')).toBeVisible()
 })
+
+test('activates the notices of the agents from a card, and removes them', async ({ termo }) => {
+  termo.installReportingClaude()
+  termo.behave({ trust: 'untrusted' })
+  const { page } = termo
+  const now = page.getByRole('button', { name: /^Agora/ })
+  const card = (name: string) => page.getByRole('article', { name: `Avisos do ${name}` })
+  const settings = page.getByRole('dialog', { name: 'Configurações' })
+  const plugins = join(termo.root, 'data', 'agent-plugins')
+
+  // Without a project or an agent. Nothing was asked or changed before.
+  await expect(now).toBeVisible()
+  expect(termo.pluginCalls('claude')).toEqual([])
+  await now.click()
+  await expect(page.getByText('Nenhum agent aberto.')).toBeVisible()
+  await expect(card('Claude Code')).toContainText('~/.claude')
+  expect(existsSync(plugins)).toBe(false)
+
+  await card('Claude Code').getByRole('button', { name: 'Ativar' }).click()
+  await expect(card('Claude Code')).toContainText('Abra uma sessão nova do Claude Code')
+  expect(existsSync(join(plugins, 'claude/termo-status/hooks/hooks.json'))).toBe(true)
+  expect(termo.pluginCalls('claude')).toContain('plugin install termo-status@termo')
+  await card('Codex').getByRole('button', { name: 'Ativar' }).click()
+  await expect(card('Codex')).toContainText('Falta aprovar, uma única vez.')
+  expect(existsSync(join(plugins, 'codex/termo-status/hooks/hooks.json'))).toBe(true)
+  termo.behave({ trust: 'trusted' })
+  await card('Codex').getByRole('button', { name: 'Verificar de novo' }).click()
+  await expect(card('Codex')).toContainText('Se já aprovou, o status começa no próximo pedido.')
+
+  // The first notice is enough for the card to go.
+  await termo.addProject()
+  await termo.newSession('Claude Code', 'deploy')
+  const [agent] = (await termo.state()).sessions
+  const asked = termo.pluginCalls('claude').length
+  await termo.report(agent!.id, { hook_event_name: 'UserPromptSubmit', prompt: 'limpe' }, 'working')
+  await now.click()
+  await expect(page.getByText('Nada espera você. Um agent segue trabalhando.')).toBeVisible()
+  await expect(card('Codex')).toBeVisible()
+  await expect(card('Claude Code')).toBeHidden()
+  expect(termo.pluginCalls('claude')).toHaveLength(asked)
+
+  await page.getByRole('button', { name: 'Configurações' }).click()
+  await expect(settings.getByText('Ativos.')).toBeVisible()
+  await settings.getByRole('button', { name: 'Remover: Claude Code' }).click()
+  await page.getByRole('dialog', { name: /^Remover os avisos/ }).getByRole('button', { name: 'Remover' }).click()
+  await expect(settings.getByRole('button', { name: 'Ativar: Claude Code' })).toBeFocused()
+  expect(termo.pluginCalls('claude')).toContain('plugin uninstall termo-status@termo')
+  // The session goes on with the hooks it started with.
+  await termo.report(agent!.id, { hook_event_name: 'Stop', stop_hook_active: false }, 'done')
+  await expect(page.getByText('Nada espera você. Nenhum agent está trabalhando.')).toBeVisible()
+  await expect(settings.getByRole('button', { name: 'Ativar: Claude Code' })).toBeVisible()
+  expect(readFileSync(join(termo.root, 'data', 'agents.json'), 'utf8')).not.toContain('claude')
+})
+
+test('opens from Agora a session of another project, with the focus in its terminal', async ({ termo }) => {
+  termo.installReportingClaude()
+  await termo.addProject('api')
+  await termo.newSession('Claude Code', 'deploy')
+  const [agent] = (await termo.state()).sessions
+  await termo.addProject('web')
+  await termo.newSession('Terminal', 'testes')
+  await termo.report(agent!.id, PERMISSION, 'needs')
+
+  const { page } = termo
+  await page.getByRole('button', { name: 'Agora, 1 sessão precisa de você' }).click()
+  await expect(page.getByText('Uma sessão espera você', { exact: true })).toBeVisible()
+  // What is typed goes to no terminal, and Tab reaches none.
+  await page.locator('.brand').click()
+  await expect(page.locator('.now')).toBeFocused()
+  await termo.run('echo typed > hidden')
+  for (let i = 0; i < 25; i += 1) {
+    await page.keyboard.press('Tab')
+    await expect(page.locator('textarea:focus')).toHaveCount(0)
+  }
+
+  const row = page.getByRole('article', { name: 'deploy' })
+  await expect(row).toContainText('rm -rf node_modules')
+  // A row that goes to another group keeps the focus.
+  const title = row.getByRole('button', { name: 'deploy', exact: true })
+  await title.focus()
+  await termo.report(agent!.id, { hook_event_name: 'Stop', stop_hook_active: false }, 'done')
+  await expect(page.getByRole('heading', { name: 'Pronto para revisar 1' })).toBeVisible()
+  await expect(title).toBeFocused()
+
+  await termo.report(agent!.id, PERMISSION, 'needs')
+  await row.getByRole('button', { name: 'Abrir para responder' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'api' })).toBeVisible()
+  await expect(termo.pane('deploy').locator('textarea')).toBeFocused()
+  await expect.poll(() => termo.screen(termo.pane('deploy'))).toContain('fake claude ready')
+  // Back in the other project, its terminal takes what is typed, and got nothing before.
+  await page.getByRole('navigation').getByRole('button', { name: 'web', exact: true }).click()
+  await expect(termo.pane('testes').locator('textarea')).toBeFocused()
+  await termo.run('echo typed > shown')
+  await termo.expectFile('../web/shown', 'typed\n')
+  expect(termo.read('../web/hidden')).toBeUndefined()
+})
+
+test('gives a new Codex a process of its own, unless it is turned off', async ({ termo }) => {
+  await termo.addProject()
+  const { page } = termo
+  const own = await termo.newSession('Codex', 'próprio')
+  expect(await termo.screen(own)).toContain('fake codex ready --no-daemon')
+
+  const option = page.getByRole('switch', { name: 'Usar um processo próprio para o Codex' })
+  await page.getByRole('button', { name: 'Configurações' }).click()
+  await expect(option).toBeChecked()
+  await option.click()
+  await expect(option).not.toBeChecked()
+  await expect.poll(() => page.evaluate(() => window.termo.state())).toMatchObject({
+    value: { settings: { codexOwnProcess: false } }
+  })
+  await page.keyboard.press('Escape')
+  const shared = await termo.newSession('Codex', 'compartilhado')
+  expect(await termo.screen(shared)).not.toContain('--no-daemon')
+
+  // Kept from one window to the next.
+  await termo.close()
+  await termo.launch()
+  await termo.page.getByRole('button', { name: 'Configurações' }).click()
+  await expect(termo.page.getByRole('switch')).not.toBeChecked()
+})
+
+test('leaves the room in a narrow pane to the title', async ({ termo }) => {
+  termo.installReportingClaude()
+  await termo.addProject()
+  await termo.newSession('Claude Code', 'deploy')
+  const [agent] = (await termo.state()).sessions
+  await termo.report(agent!.id, { hook_event_name: 'Stop', stop_hook_active: false }, 'done')
+  const status = termo.pane('deploy').locator('.pane-status-name')
+  const width = async () => (await status.boundingBox())!.width
+  expect(await width()).toBeGreaterThan(50)
+  await termo.newSession('Terminal', 'testes')
+  await termo.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(800, 480))
+  await expect.poll(width).toBe(1)
+  await expect(status).toHaveText('Pronto para revisar')
+  await expect(termo.pane('deploy').locator('.status-glyph')).toBeVisible()
+  const title = termo.pane('deploy').locator('.pane-title')
+  expect(await title.evaluate((element: { scrollWidth: number; clientWidth: number }) => element.scrollWidth <= element.clientWidth)).toBe(true)
+})

@@ -1,7 +1,7 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
-import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames } from '../labels'
-import { showsUnread } from '../state/attention'
+import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames, waitingLabel } from '../labels'
+import { showsUnread, waitingCount } from '../state/attention'
 import { currentProject, focusedPane, useStore, viewedSession } from '../state/store'
 import { Icon, Logo } from './Icon'
 import { Menu, type MenuAnchor } from './Menu'
@@ -19,6 +19,7 @@ export function Sidebar() {
       </div>
       {phase === 'ready' && (
         <div className="sidebar-actions">
+          <NowButton />
           {projects.length > 0 && (
             <button className="row" onClick={actions.openNewSession}>
               <Icon name="plus" size={16} />
@@ -41,7 +42,32 @@ export function Sidebar() {
           </ul>
         </>
       )}
+      {phase === 'ready' && (
+        <div className="sidebar-actions sidebar-end">
+          <button className="row" aria-haspopup="dialog" onClick={actions.openSettings}>
+            <Icon name="settings" size={16} />
+            Configurações
+          </button>
+        </div>
+      )}
     </nav>
+  )
+}
+
+function NowButton() {
+  const { state, actions } = useStore()
+  const waiting = waitingCount(state.sessions)
+  return (
+    <button
+      className="row now-button"
+      aria-label={waiting > 0 ? `Agora, ${waitingLabel(waiting)}` : 'Agora'}
+      aria-current={state.view === 'now' ? 'page' : undefined}
+      onClick={actions.openNow}
+    >
+      <Icon name="now" size={16} />
+      <span className="name">Agora</span>
+      {waiting > 0 && <span className="badge">{waiting}</span>}
+    </button>
   )
 }
 
@@ -62,7 +88,7 @@ function ProjectItem({ project }: { project: Project }) {
           className="project-name"
           title={path}
           aria-label={unread ? `${fullName}, sessão não lida` : fullName}
-          aria-current={currentProject(state)?.id === id || undefined}
+          aria-current={(state.view === 'project' && currentProject(state)?.id === id) || undefined}
           onClick={() => actions.selectProject(id)}
         >
           <span className="swatch" style={{ color }} />
@@ -148,6 +174,8 @@ function SessionItem({ session }: { session: Session }) {
   const { id, title, status, agent } = session
   const kind = shownKind(session)
   const rename = useRename(session)
+  const current =
+    state.view === 'project' && currentProject(state)?.id === session.projectId && focusedPane(state) === id
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const button = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
@@ -197,7 +225,7 @@ function SessionItem({ session }: { session: Session }) {
         ref={button}
         className="session-name"
         title={`${title}${notes.length > 0 ? ` (${notes.join(', ').toLowerCase()})` : ''}\nClique duas vezes ou F2 para renomear`}
-        aria-current={(currentProject(state)?.id === session.projectId && focusedPane(state) === id) || undefined}
+        aria-current={current || undefined}
         aria-keyshortcuts="F2"
         onClick={() => actions.showSession(id)}
         onDoubleClick={rename.start}

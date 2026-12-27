@@ -10,7 +10,10 @@ const GAP = 10
 const MARGIN = 12
 
 export interface PaneGridProps {
-  /** The content of a pane. It stays mounted while the session is in the grid, even if hidden. */
+  /**
+   * The content of a pane. It stays mounted while the session is in the grid,
+   * even if hidden. `focused` is false in all of them while the grid is hidden.
+   */
   renderTerminal: (session: Session, focused: boolean) => ReactNode
 }
 
@@ -74,7 +77,7 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
               if (dragged.current !== null && dragged.current !== id) actions.swapPanes(dragged.current, id)
             }}
           >
-            {renderTerminal(session, isFocused)}
+            {renderTerminal(session, isFocused && state.view === 'project')}
           </PaneFrame>
         )
       })}

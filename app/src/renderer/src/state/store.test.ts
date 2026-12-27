@@ -247,6 +247,15 @@ describe('store', () => {
       expect(termo.called('seen')).toEqual([[2], [4]])
     })
 
+    it('waits for the project to be back on screen', async () => {
+      await start()
+      actions.openNow()
+      termo.update(1, needs)
+      expect([viewedSession(getState()), termo.called('seen')]).toEqual([null, []])
+      actions.selectProject('a')
+      expect(termo.called('seen')).toEqual([[1]])
+    })
+
     it('waits for the window to have the focus and be visible', async () => {
       await start()
       focusWindow(false)
@@ -314,6 +323,16 @@ describe('store', () => {
       termo.openSession(4)
       expect(getState()).toMatchObject({ dialog: null, layout: { projectId: 'b', panes: { b: [4] } } })
       expect(focusedPane(getState())).toBe(4)
+    })
+
+    it('leaves the screen of all the agents, as a new session does', async () => {
+      await start()
+      actions.openNow()
+      termo.openSession(4)
+      expect(getState().view).toBe('project')
+      actions.openNow()
+      await actions.createSession('a', 'shell')
+      expect(getState()).toMatchObject({ view: 'project', layout: { projectId: 'a' } })
     })
 
     it('waits for the state', async () => {

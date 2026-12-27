@@ -3,9 +3,11 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type {
+  AgentName,
   DaemonEvent,
   EngineSnapshot,
   Layout,
+  PluginStates,
   Project,
   Result,
   Session,
@@ -24,6 +26,20 @@ export type DialogState =
   | { type: 'new-session'; projectId: string }
   | { type: 'close-session'; id: number }
   | { type: 'remove-project'; id: string }
+  | { type: 'settings' }
+
+/** The plugins that make the agents tell their status. */
+export interface Plugins {
+  /** Null until asked for. */
+  states: PluginStates | null
+  checking: boolean
+  /** Why the states are not known. */
+  failure: string | null
+  /** What is being done with each agent, until its new state is known. */
+  running: Partial<Record<AgentName, 'install' | 'remove'>>
+  /** What went wrong the last time, for each agent. */
+  errors: Partial<Record<AgentName, { action: 'install' | 'remove'; message: string }>>
+}
 
 interface EngineState {
   projects: Project[]
@@ -37,6 +53,14 @@ export interface State extends EngineState {
   /** Why, in `failed`. */
   failure: string
   restarting: boolean
+  /** `now` is the screen with the agents of every project. */
+  view: 'project' | 'now'
+  nowGroup: 'status' | 'project'
+  /** False for an engine from before the settings. */
+  canSaveSettings: boolean
+  /** Why the last change was not saved. */
+  settingsFailure: string | null
+  plugins: Plugins
   layout: Layout
   /** Read it through `focusedPane`: it may not be in the current project. */
   focusedId: number | null
@@ -57,6 +81,11 @@ const initial: State = {
   phase: 'connecting',
   failure: '',
   restarting: false,
+  view: 'project',
+  nowGroup: 'status',
+  canSaveSettings: false,
+  settingsFailure: null,
+  plugins: { states: null, checking: false, failure: null, running: {}, errors: {} },
   projects: [],
   sessions: [],
   settings: defaultSettings,
@@ -84,7 +113,7 @@ export function focusedPane(state: State): number | null {
 
 /** The session in front of the person, whose news they see as they happen. */
 export function viewedSession(state: State): number | null {
-  return state.windowActive && state.phase === 'ready' ? focusedPane(state) : null
+  return state.windowActive && state.phase === 'ready' && state.view === 'project' ? focusedPane(state) : null
 }
 
 /** Taking the same event twice changes nothing. */
@@ -115,6 +144,7 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
 }
 
 function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
+  if (dialog.type === 'settings') return true
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
@@ -146,6 +176,12 @@ export function createStore(api: TermoApi) {
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let toasts = 0
+
+  /** The last question about the plugins: the answers to others are old. */
+  let check: Promise<void> | undefined
+  let savingSettings = false
+  /** Agents that gave a notice since then. */
+  const noticed = new Set<AgentName>()
 
   function set(change: Partial<State>): void {
     const before = state
@@ -222,7 +258,8 @@ export function createStore(api: TermoApi) {
     if (panesAreStale) layout = { ...layout, panes: {} }
     panesAreStale = false
     layoutLoaded = true
-    set({ ...engine, layout: pruneLayout(layout, engine), phase: 'ready', failure: '' })
+    const canSaveSettings = result.value.settings !== undefined
+    set({ ...engine, canSaveSettings, layout: pruneLayout(layout, engine), phase: 'ready', failure: '' })
     if (requested !== undefined) openRequested(requested)
   }
 
@@ -272,6 +309,52 @@ export function createStore(api: TermoApi) {
     set(change)
   }
 
+  const setPlugins = (change: Partial<Plugins>) => set({ plugins: { ...state.plugins, ...change } })
+
+  /** An agent that gave a notice works, unless something else is to be done with its plugin. */
+  function withNotices(states: PluginStates): PluginStates {
+    const waiting = (agent: AgentName) => ['installed', 'needs-approval'].includes(states[agent])
+    const active = [...noticed].filter(waiting).map((agent) => [agent, 'active'])
+    return active.length > 0 ? { ...states, ...Object.fromEntries(active) } : states
+  }
+
+  function markActive(agent: AgentName): void {
+    noticed.add(agent)
+    const { states } = state.plugins
+    if (!states) return
+    const known = withNotices(states)
+    if (known !== states) setPlugins({ states: known })
+  }
+
+  /** Done when the last question is answered, even if it is not this one. */
+  function checkPlugins(): Promise<void> {
+    noticed.clear()
+    setPlugins({ checking: true, failure: null })
+    const run: Promise<void> = api.pluginStates().then((result) => (run === check ? learnStates(result) : check))
+    check = run
+    return run
+  }
+
+  function learnStates(result: Result<PluginStates>): void {
+    if (result.ok) setPlugins({ checking: false, states: withNotices(result.value) })
+    else setPlugins({ checking: false, failure: result.message })
+  }
+
+  async function changePlugin(action: 'install' | 'remove', agent: AgentName): Promise<void> {
+    if (state.plugins.running[agent]) return
+    const { [agent]: _, ...others } = state.plugins.errors
+    setPlugins({ running: { ...state.plugins.running, [agent]: action }, errors: others })
+    const result = await (action === 'install' ? api.installPlugin(agent) : api.removePlugin(agent))
+    await checkPlugins()
+    const { states, errors } = state.plugins
+    const { [agent]: __, ...running } = state.plugins.running
+    // It may have worked in the end, after the time was over for example.
+    const now = states?.[agent] ?? 'available'
+    const worked = action === 'install' && ['installed', 'needs-approval', 'active'].includes(now)
+    if (result.ok || worked) setPlugins({ running })
+    else setPlugins({ running, errors: { ...errors, [agent]: { action, message: result.message } } })
+  }
+
   function setPanes(panes: number[], change: Partial<State> = {}): void {
     const { layout } = state
     if (layout.projectId === null) return
@@ -319,9 +402,52 @@ export function createStore(api: TermoApi) {
       const { layout } = state
       const changed = id !== layout.projectId
       set({
+        view: 'project',
         layout: { ...layout, projectId: id, open: withOpen(layout.open, id) },
         ...(changed && { focusedId: null, maximized: false })
       })
+    },
+
+    openNow(): void {
+      if (state.phase !== 'ready') return
+      set({ view: 'now' })
+      actions.learnPlugins()
+    },
+
+    groupNow(nowGroup: State['nowGroup']): void {
+      set({ nowGroup })
+    },
+
+    openSettings(): void {
+      if (state.phase !== 'ready') return
+      set({ dialog: { type: 'settings' }, settingsFailure: null })
+      actions.learnPlugins()
+    },
+
+    /** Only the first time: each question starts a login shell for each agent. */
+    learnPlugins(): void {
+      if (!state.plugins.states && !state.plugins.checking) void checkPlugins()
+    },
+
+    checkPlugins(): void {
+      if (!state.plugins.checking) void checkPlugins()
+    },
+
+    installPlugin: (agent: AgentName) => changePlugin('install', agent),
+    removePlugin: (agent: AgentName) => changePlugin('remove', agent),
+
+    /** Shown at once, and undone if the engine does not save it. */
+    async setCodexOwnProcess(codexOwnProcess: boolean): Promise<void> {
+      if (!state.canSaveSettings || savingSettings) return
+      savingSettings = true
+      const before = state.settings
+      const settings: Settings = { ...before, codexOwnProcess }
+      set({ settings, settingsFailure: null })
+      const result = await api.setSettings(settings)
+      savingSettings = false
+      if (result.ok) return
+      // Unless there is something newer.
+      set({ settingsFailure: result.message, ...(state.settings === settings && { settings: before }) })
     },
 
     toggleProject(id: string): void {
@@ -451,6 +577,7 @@ export function createStore(api: TermoApi) {
         // Before asking for the state, so that nothing is missed in between.
         api.onEvent(receive),
         api.onOpenSession(openRequested),
+        api.onPluginActive(markActive),
         api.onConnection((status) => {
           if (status === 'lost') lose()
           else if (status === 'connected') void ensureLoaded()

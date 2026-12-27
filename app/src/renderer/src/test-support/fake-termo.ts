@@ -3,11 +3,13 @@
 
 import type {
   Agent,
+  AgentName,
   AgentStatus,
   ConnectionStatus,
   DaemonEvent,
   EngineSnapshot,
   Layout,
+  PluginStates,
   Project,
   Replay,
   Result,
@@ -52,6 +54,8 @@ export class FakeTermo implements TermoApi {
   layout: Layout | null = null
   /** Without them, it is an engine from before the update. */
   settings: Settings | undefined
+  /** What asking for them answers. */
+  plugins: PluginStates = { claude: 'absent', codex: 'absent' }
   status: ConnectionStatus = 'connected'
   /** What the folder picker gives. */
   picked: Project | null = null
@@ -67,6 +71,7 @@ export class FakeTermo implements TermoApi {
   private readonly eventListeners = new Set<(e: DaemonEvent) => void>()
   readonly outputListeners = new Set<(id: number, offset: number, data: Uint8Array) => void>()
   private readonly openListeners = new Set<(id: number) => void>()
+  private readonly activeListeners = new Set<(agent: AgentName) => void>()
   private readonly statusListeners = new Set<(s: ConnectionStatus) => void>()
 
   called(name: keyof TermoApi): unknown[][] {
@@ -142,6 +147,40 @@ export class FakeTermo implements TermoApi {
 
   closeSession(id: number) {
     return this.answer('closeSession', [id], () => this.drop(id))
+  }
+
+  setSettings(settings: Settings) {
+    return this.answer('setSettings', [settings], () => {
+      this.settings = settings
+      this.emit({ event: 'settings.updated', data: settings })
+      return settings
+    })
+  }
+
+  pluginStates() {
+    return this.answer('pluginStates', [], () => this.plugins)
+  }
+
+  installPlugin(agent: AgentName) {
+    return this.answer('installPlugin', [agent], () => {
+      this.plugins = { ...this.plugins, [agent]: agent === 'codex' ? 'needs-approval' : 'installed' }
+    })
+  }
+
+  removePlugin(agent: AgentName) {
+    return this.answer('removePlugin', [agent], () => {
+      this.plugins = { ...this.plugins, [agent]: 'available' }
+    })
+  }
+
+  onPluginActive(callback: (agent: AgentName) => void) {
+    this.activeListeners.add(callback)
+    return () => void this.activeListeners.delete(callback)
+  }
+
+  /** As the first notice of an agent does. */
+  activate(agent: AgentName): void {
+    for (const listener of this.activeListeners) listener(agent)
   }
 
   update(id: number, change: Partial<Session>): Session {

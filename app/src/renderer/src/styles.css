@@ -48,6 +48,7 @@ body {
 }
 h1,
 h2,
+h3,
 p,
 ul,
 fieldset {
@@ -171,6 +172,27 @@ select {
   border-radius: 9px;
   color: var(--ink-3);
 }
+.secondary {
+  min-width: 96px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: #222225;
+  color: var(--ink);
+  text-align: center;
+  white-space: nowrap;
+}
+.secondary:hover {
+  background: var(--line-strong);
+}
+button[aria-disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+.error {
+  color: var(--failed);
+  overflow-wrap: anywhere;
+}
 .quiet:hover,
 .icon-button:hover {
   background: var(--hover);
@@ -214,6 +236,29 @@ select {
   gap: 11px;
   padding: 0 10px;
   color: #b9b9be;
+}
+.sidebar-actions .row[aria-current] {
+  background: var(--selected);
+  color: var(--ink);
+}
+.now-button .name {
+  flex: 1;
+}
+.badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 7px;
+  background: #2b2010;
+  color: var(--needs);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+}
+.sidebar-end {
+  margin-top: auto;
+  padding-top: 8px;
+  padding-bottom: 12px;
 }
 .sidebar h2 {
   padding: 24px 24px 8px;
@@ -460,7 +505,307 @@ main {
   flex: 1;
 }
 
+/* Agora */
+.now {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 36px 56px 24px;
+  overflow-y: auto;
+}
+.now:focus {
+  outline: 0;
+}
+.now-page {
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.headline {
+  margin-bottom: 22px;
+  font-size: 30px;
+  letter-spacing: -0.025em;
+  line-height: 38px;
+  text-wrap: balance;
+}
+.no-agents {
+  margin-bottom: 32px;
+  color: var(--ink-3);
+}
+.no-agents button {
+  margin-top: 16px;
+}
+.lights {
+  display: grid;
+  grid-auto-columns: minmax(126px, 1fr);
+  grid-auto-flow: column;
+  gap: 10px;
+  /* Room for the outline of the focus, which the scroll would cut. */
+  margin: -4px;
+  padding: 4px;
+  overflow-x: auto;
+}
+.light {
+  position: relative;
+  height: 196px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #0b0b0d;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.light:hover {
+  box-shadow: inset 0 0 0 1px var(--line-focused);
+}
+.glow {
+  position: absolute;
+  right: -20%;
+  bottom: -35%;
+  left: -20%;
+  background: radial-gradient(50% 50% at 50% 50%, currentColor, transparent);
+}
+.light-name {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  left: 14px;
+  color: var(--ink);
+  font-weight: 500;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.light-name span {
+  display: block;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.light-sign {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: rgb(5 5 6 / 72%);
+}
+.lights-note {
+  margin: 10px 2px 0;
+  color: var(--ink-4);
+  font-size: 12px;
+}
+.now-groups {
+  display: flex;
+  gap: 2px;
+  width: max-content;
+  margin: 14px 0 -36px auto;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--pane);
+}
+.now-groups button {
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 9px;
+  color: var(--ink-3);
+}
+.now-groups button:hover {
+  color: #fff;
+}
+.now-groups button[aria-pressed='true'] {
+  background: #222225;
+  color: var(--ink);
+}
+.now h2 {
+  padding: 0 2px 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+.now h2 span {
+  color: var(--ink-4);
+  font-weight: 400;
+}
+/* In the line of the buttons that group the sessions. */
+.now-list h2:first-child {
+  padding: 8px 2px 18px;
+}
+.now-row + h2 {
+  padding-top: 30px;
+}
+/* Each group is drawn as one box, though its rows are all siblings. */
+.now-row {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-width: 0 1px;
+  background: #0f0f11;
+}
+.now-row[data-first] {
+  border-top-width: 1px;
+  border-radius: 16px 16px 0 0;
+}
+.now-row[data-last] {
+  border-bottom-width: 1px;
+  border-radius: 0 0 16px 16px;
+}
+.now-row[data-first][data-last] {
+  border-radius: 16px;
+}
+.now-row:not([data-first])::before {
+  display: block;
+  margin: -6px 0 5px 10px;
+  border-top: 1px solid var(--line);
+  content: '';
+}
+.now-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+.now-line:hover {
+  background: var(--hover);
+}
+.no-glyph {
+  flex: none;
+  width: 15px;
+}
+.now-title {
+  flex: 0 1 auto;
+  min-width: 60px;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* All of the line opens the session. */
+.now-title::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  content: '';
+}
+.now-title:focus-visible {
+  outline: 0;
+}
+.now-title:focus-visible::after {
+  outline: 2px solid var(--ink-2);
+}
+.now-project {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 7px;
+  min-width: 60px;
+  color: var(--ink-3);
+}
+.now-project .swatch {
+  width: 13px;
+  height: 13px;
+}
+.now-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-4);
+  font: 12px / 18px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.now-line time {
+  color: var(--ink-4);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ask {
+  margin: 6px 2px 4px 27px;
+  padding: 13px 14px 14px 16px;
+  border: 1px solid #30281b;
+  border-radius: 13px;
+  background: radial-gradient(120% 130% at 0% 0%, rgb(245 170 60 / 17%), rgb(245 170 60 / 0%) 58%), var(--raised);
+}
+.ask p {
+  font-weight: 500;
+}
+.ask code {
+  display: block;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: #08080a;
+  font: 12px / 18px var(--mono);
+  overflow-wrap: anywhere;
+}
+.ask button {
+  height: 34px;
+  margin-top: 13px;
+}
+.setup,
+.setup-note {
+  margin-top: 34px;
+}
+.setup-note {
+  color: var(--ink-3);
+}
+.setup-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+}
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #0f0f11;
+  color: var(--ink-3);
+}
+.setup-card h3,
+.plugin-name {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+}
+.setup-card button {
+  height: 34px;
+  margin-top: auto;
+}
+.setup-card p:last-of-type {
+  margin-bottom: 8px;
+}
+:is(.setup-card, .settings) code {
+  color: var(--ink-2);
+  font: 12px / 18px var(--mono);
+}
+@media (max-width: 1000px), (max-height: 700px) {
+  .now {
+    padding: 4px 20px 32px 6px;
+  }
+  .headline {
+    margin-bottom: 16px;
+    font-size: 24px;
+    line-height: 32px;
+  }
+  .light {
+    height: 120px;
+  }
+}
+
 /* Panes */
+.project-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 .panes {
   position: relative;
   display: grid;
@@ -489,6 +834,7 @@ main {
 }
 .pane-bar {
   position: relative;
+  container: pane-bar / inline-size;
   display: flex;
   flex: none;
   align-items: center;
@@ -527,6 +873,16 @@ main {
   color: var(--ink-3);
   font-size: 12px;
   white-space: nowrap;
+}
+/* The title needs the room more. The name is still there for screen readers. */
+@container pane-bar (max-width: 400px) {
+  .pane-status-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 /* Over the end of the title, so that narrow panes still show it. */
 .pane-actions {
@@ -619,6 +975,102 @@ dialog::backdrop {
   font-size: 14px;
   line-height: 22px;
   overflow-wrap: anywhere;
+}
+.settings {
+  width: 560px;
+  max-width: 100%;
+  padding: 20px 24px 26px;
+}
+.settings header,
+.settings-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.settings header {
+  margin-right: -8px;
+}
+.settings h2 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  line-height: 28px;
+}
+.settings h3 {
+  font-size: 14px;
+  font-weight: 500;
+}
+.settings section {
+  margin-top: 20px;
+}
+.settings section + section {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.settings-title .quiet {
+  margin-right: -12px;
+}
+.settings-note {
+  color: var(--ink-3);
+}
+.settings ul {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--raised);
+}
+.settings li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 68px;
+  padding: 12px 14px;
+}
+.settings li + li {
+  border-top: 1px solid var(--line);
+}
+.plugin-text {
+  flex: 1;
+  min-width: 0;
+}
+.settings button {
+  flex: none;
+}
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 10px 0 4px;
+}
+.switch input {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  border: 1px solid #6c6c73;
+  border-radius: 11px;
+  appearance: none;
+  cursor: pointer;
+}
+.switch input::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  content: '';
+}
+.switch input:checked {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+.switch input:checked::after {
+  left: 19px;
+  background: var(--on-ink);
 }
 .new-session {
   display: grid;

@@ -25,7 +25,7 @@ export class Notifications {
   private readonly projects = new Map<string, string>()
   private readonly sessions = new Map<number, Session>()
   /** By session. The reference also keeps their events coming. */
-  private readonly shown = new Map<number, Notification>()
+  private readonly shown = new Map<number, { notification: Notification; status: AgentStatus }>()
   private requested: number | undefined
   private readonly options: NotificationsOptions
 
@@ -50,7 +50,10 @@ export class Notifications {
       case 'session.created':
       case 'session.updated':
         this.sessions.set(data.id, data)
-        if (!data.unread) this.close(data.id)
+        // Seen; or answered, even if nobody looked at it here.
+        if (!data.unread || (this.shown.get(data.id)?.status === 'needs' && data.agent?.status !== 'needs')) {
+          this.close(data.id)
+        }
         break
       case 'session.closed':
         this.sessions.delete(data.id)
@@ -96,7 +99,7 @@ export class Notifications {
     })
     const release = () => {
       // By then there may be a newer one.
-      if (this.shown.get(id) === notification) this.shown.delete(id)
+      if (this.shown.get(id)?.notification === notification) this.shown.delete(id)
     }
     notification.on('close', release)
     notification.on('failed', (_, error) => {
@@ -108,13 +111,13 @@ export class Notifications {
       this.requested = id
       this.options.onRequest()
     })
-    this.shown.set(id, notification)
+    this.shown.set(id, { notification, status })
     notification.show()
   }
 
   private close(id: number): void {
-    const notification = this.shown.get(id)
+    const entry = this.shown.get(id)
     this.shown.delete(id)
-    notification?.close()
+    entry?.notification.close()
   }
 }

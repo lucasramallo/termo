@@ -123,7 +123,7 @@ describe('Notifications', () => {
   })
 
   it('stays while unread, and goes when seen, closed or without an engine', () => {
-    attention(1, 'needs')
+    attention(1, 'done')
     update(session(1, 'working'))
     expect(states()).toEqual(['shown'])
     update(session(1, 'working', { unread: false }))
@@ -132,6 +132,15 @@ describe('Notifications', () => {
     attention(3, 'needs')
     notifications.forget()
     expect(states()).toEqual(['closed', 'closed', 'closed'])
+  })
+
+  it.each(['working', 'idle', null] as const)('takes back the call for the person once it is %s', (status) => {
+    attention(1, 'needs')
+    // Another request, or another name, of one that still waits.
+    update(session(1, 'needs', { title: 'nova' }))
+    expect(states()).toEqual(['shown'])
+    update(session(1, status, { unread: true }))
+    expect(states()).toEqual(['closed'])
   })
 
   it('asks once for the session clicked', () => {

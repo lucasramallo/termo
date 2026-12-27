@@ -100,7 +100,7 @@ export function PaneFrame(props: Props) {
         {agent && (
           <span className="pane-status">
             <StatusGlyph status={agent.status} size={14} decorative />
-            {statusNames[agent.status]}
+            <span className="pane-status-name">{statusNames[agent.status]}</span>
           </span>
         )}
         <span className="pane-meta">{meta.filter(Boolean).join(' · ')}</span>

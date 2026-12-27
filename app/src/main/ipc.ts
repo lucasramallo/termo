@@ -3,7 +3,8 @@
 
 import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron'
 import { channels, type Result } from '../shared/api'
-import type { Project, SessionKind } from '../shared/protocol'
+import type { AgentName, Project, SessionKind, Settings } from '../shared/protocol'
+import type { AgentActivation } from './agent-activation'
 import { connectionLost } from './daemon-client'
 import type { DaemonLink } from './daemon-link'
 import { isLayout, loadLayout, saveLayout } from './layout-store'
@@ -14,6 +15,7 @@ export interface IpcDependencies {
   window(): BrowserWindow | undefined
   link: DaemonLink
   notifications: Pick<Notifications, 'takeRequested'>
+  plugins: Pick<AgentActivation, 'states' | 'install' | 'remove'>
   /** Where the layout is kept. */
   dataDir: string
   dialog: Pick<Dialog, 'showOpenDialog'>
@@ -29,6 +31,7 @@ const isId = (value: unknown) => isInteger(value, 0, 0xffff_ffff)
 const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isKind = (value: unknown): value is SessionKind => value === 'shell' || value === 'claude' || value === 'codex'
+const isAgent = (value: unknown): value is AgentName => value === 'claude' || value === 'codex'
 
 const voided = async (result: Promise<Result<unknown>>): Promise<Result<void>> => {
   const answer = await result
@@ -83,6 +86,13 @@ export function registerIpc(deps: IpcDependencies): void {
     isId(id) && isString(title) ? link.request('session.rename', { id, title }) : invalid
   )
   handle(channels.closeSession, invalid, (id) => (isId(id) ? voided(link.request('session.close', { id })) : invalid))
+  handle(channels.setSettings, invalid, (settings) => {
+    const { codexOwnProcess } = (settings ?? {}) as Record<string, unknown>
+    return typeof codexOwnProcess === 'boolean' ? link.request<Settings>('settings.set', { codexOwnProcess }) : invalid
+  })
+  handle(channels.pluginStates, invalid, async () => ({ ok: true, value: await deps.plugins.states() }))
+  handle(channels.installPlugin, invalid, (agent) => (isAgent(agent) ? deps.plugins.install(agent) : invalid))
+  handle(channels.removePlugin, invalid, (agent) => (isAgent(agent) ? deps.plugins.remove(agent) : invalid))
   handle(channels.attach, invalid, (id) => (isId(id) ? link.attach(id) : invalid))
 
   on(channels.detach, (id) => {

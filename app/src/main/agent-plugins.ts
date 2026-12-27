@@ -8,27 +8,17 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import type { Result } from '../shared/api'
+import type { PluginState, PluginStates, Result } from '../shared/api'
 import type { AgentName, DaemonEvent } from '../shared/protocol'
 
 export type Agent = AgentName
 
-/**
- * - `absent`: there is no such agent, or no support for it on this system
- * - `available`: can be installed; also when the person disabled the plugin
- * - `installed`: no notice has come from it yet
- * - `needs-approval`: Codex will not run the hooks before a review in `/hooks`
- * - `outdated`: not the version that Termo brings; installing again updates it
- * - `active`: it works, since a notice has come
- */
-export type PluginState = 'absent' | 'available' | 'installed' | 'needs-approval' | 'outdated' | 'active'
-
 export interface AgentPlugins {
-  states(): Promise<Record<Agent, PluginState>>
+  states(): Promise<PluginStates>
   /** Also updates it, and enables it if it was disabled. */
   install(agent: Agent): Promise<Result<void>>
   remove(agent: Agent): Promise<Result<void>>
-  /** To be called on the first notice of each agent. */
+  /** To be called on the notices of each agent. */
   markActive(agent: Agent): void
 }
 
