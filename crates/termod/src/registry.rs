@@ -16,7 +16,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use crate::agent::is_answer;
 #[cfg(unix)]
 use crate::agent::{Activity, AgentEvent};
 use crate::client::{Client, ClientId, Terminal, encode};
@@ -219,17 +218,17 @@ impl State {
         self.call_attention(id, attention);
     }
 
-    /// A key that may answer the agent was sent to it.
-    fn answer_agent(&mut self, id: u32) {
+    /// Something short was typed to the agent, which may answer it.
+    fn answer_agent(&mut self, id: u32, input: &[u8]) {
         #[cfg(unix)]
         if let Some(entry) = self.sessions.get_mut(&id)
             && let Some(owner) = &mut entry.owner
         {
-            owner.activity.answer();
+            owner.activity.answer(input);
             self.refresh_agent(id, false);
         }
         #[cfg(windows)]
-        let _ = id;
+        let _ = (id, input);
     }
 
     fn call_attention(&self, id: u32, status: Option<AgentStatus>) {
@@ -393,7 +392,6 @@ impl Registry {
         session: u32,
         data: bytes::Bytes,
     ) -> Result<(), InputError> {
-        let answer = is_answer(&data);
         let pty = {
             let mut state = lock(&self.state);
             if !state.clients.contains_key(&client.id) {
@@ -401,10 +399,11 @@ impl Registry {
             }
             let entry = state.sessions.get(&session);
             let pty = entry.ok_or(InputError::NotFound)?.terminal.pty.clone();
-            if answer {
+            // An answer is a single key.
+            if data.len() == 1 {
                 // Before the agent can react to it, and report that.
-                pty.write(data)?;
-                state.answer_agent(session);
+                pty.write(data.clone())?;
+                state.answer_agent(session, &data);
                 return Ok(());
             }
             pty

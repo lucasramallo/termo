@@ -124,8 +124,13 @@ fn is_invisible(c: char) -> bool {
 }
 
 /// Whether what was typed is a key that answers a permission.
-pub fn is_answer(input: &[u8]) -> bool {
-    matches!(input, [b'\r' | 0x1b | b'0'..=b'9'])
+fn is_answer(agent: AgentName, input: &[u8]) -> bool {
+    match input {
+        [b'\r' | 0x1b | b'0'..=b'9'] => true,
+        // The shortcuts of its options, unless the person changed them.
+        [b'y' | b'a' | b'p' | b'd' | b'n' | b'c' | b'r'] => agent == AgentName::Codex,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +173,10 @@ impl Request {
         match self.kind {
             // The request does not say which use of the tool it is about.
             Kind::Permission => same_tool && self.input == event.input,
-            Kind::Question => self.tool_use == event.tool_use,
+            // Without an id if only its permission was noticed.
+            Kind::Question => {
+                same_tool && (self.tool_use == event.tool_use || self.tool_use.is_none())
+            }
             // Only some have an id.
             Kind::Elicitation => {
                 same_tool
@@ -248,8 +256,15 @@ impl Activity {
                 self.set(AgentStatus::Working, detail.as_deref());
                 self.detail_of = detail_of;
             }
-            // The question itself was already noticed.
-            "PermissionRequest" if event.is_question() => {}
+            // The question itself was already noticed, unless that was lost.
+            "PermissionRequest" if event.is_question() => {
+                let noticed = self.requests.iter().any(|request| {
+                    request.kind == Kind::Question
+                        && request.subagent == event.subagent
+                        && request.tool == event.tool
+                });
+                return !noticed && self.ask(Request::new(Kind::Question, event));
+            }
             "PermissionRequest" => {
                 self.status = AgentStatus::Working;
                 return self.ask(Request::new(Kind::Permission, event));
@@ -280,9 +295,12 @@ impl Activity {
         false
     }
 
-    /// The person pressed a key that may answer the oldest permission. Agents
-    /// do not tell when that happens, only when the tool is done.
-    pub fn answer(&mut self) {
+    /// The person typed something, which may answer the oldest permission.
+    /// Agents do not tell when that happens, only when the tool is done.
+    pub fn answer(&mut self, input: &[u8]) {
+        if !is_answer(self.name, input) {
+            return;
+        }
         let permission =
             |request: &&mut Request| request.kind == Kind::Permission && !request.answered;
         if let Some(request) = self.requests.iter_mut().find(permission) {
@@ -609,7 +627,7 @@ mod tests {
             shows(&activity, Needs, "Qual?");
 
             // Keys do not answer it, nor do other tools.
-            activity.answer();
+            activity.answer(b"\r");
             activity.apply(&event("PostToolUse", &["tool=Bash", "use=2"]));
             shows(&activity, Needs, "Qual?");
             activity.apply(&event("PostToolUse", &[tool, "use=1"]));
@@ -635,7 +653,7 @@ mod tests {
         let mut activity = working();
         activity.apply(&event("Elicitation", &["tool=a", "detail=Nome?"]));
         activity.apply(&event("Elicitation", &["tool=b", "use=1", "detail=Entre"]));
-        activity.answer();
+        activity.answer(b"\r");
         activity.apply(&event("ElicitationResult", &["tool=b", "use=2"]));
         assert_eq!(activity.requests.len(), 2);
         activity.apply(&event("ElicitationResult", &["tool=a", "use=9"]));
@@ -647,13 +665,13 @@ mod tests {
     #[test]
     fn keys_answer_the_oldest_permission() {
         let mut activity = working();
-        activity.answer();
+        activity.answer(b"\r");
         shows(&activity, Working, None);
         permission(&mut activity, "a", "one");
         permission(&mut activity, "b", "two");
-        activity.answer();
+        activity.answer(b"\r");
         shows(&activity, Needs, "two");
-        activity.answer();
+        activity.answer(b"\r");
         shows(&activity, Working, "Respondido");
         activity.apply(&event("PreToolUse", &["tool=Read", "detail=Ler x"]));
         shows(&activity, Working, "Ler x");
@@ -666,20 +684,20 @@ mod tests {
         permission(&mut activity, "", "one");
         assert!(!activity.apply(&waiting), "already open");
         permission(&mut activity, "", "two");
-        activity.answer();
-        activity.answer();
+        activity.answer(b"\r");
+        activity.answer(b"\r");
         assert!(activity.apply(&waiting));
         shows(&activity, Needs, "two");
 
         // Asked again after an answer.
-        activity.answer();
+        activity.answer(b"\r");
         assert!(permission(&mut activity, "", "two"));
 
         // One that had no other notice.
         let mut activity = working();
         assert!(activity.apply(&waiting));
         shows(&activity, Needs, "Pedido de permissão");
-        activity.answer();
+        activity.answer(b"\r");
         shows(&activity, Working, "Respondido");
     }
 
@@ -768,12 +786,33 @@ mod tests {
     }
 
     #[test]
+    fn a_question_shows_even_if_its_first_notice_was_lost() {
+        let mut activity = working();
+        let tool = "tool=AskUserQuestion";
+        let request = event("PermissionRequest", &[tool, "detail=Qual?"]);
+        assert!(activity.apply(&request));
+        assert!(!activity.apply(&request));
+        activity.answer(b"\r");
+        shows(&activity, Needs, "Qual?");
+        activity.apply(&event("PostToolUse", &["tool=Bash", "use=2"]));
+        shows(&activity, Needs, "Qual?");
+        activity.apply(&event("PostToolUse", &[tool, "use=1"]));
+        shows(&activity, Working, None);
+    }
+
+    #[test]
     fn only_single_keys_are_answers() {
-        for input in ["\r", "\x1b", "1", "9"] {
-            assert!(is_answer(input.as_bytes()), "{input:?}");
-        }
-        for input in ["", "\n", "y", "12", "\x1b[A", "\x1b[<0;1;1M", "1\r"] {
-            assert!(!is_answer(input.as_bytes()), "{input:?}");
+        for agent in [AgentName::Claude, AgentName::Codex] {
+            for input in ["\r", "\x1b", "1", "9"] {
+                assert!(is_answer(agent, input.as_bytes()), "{input:?}");
+            }
+            for input in ["", "\n", "x", "12", "yy", "\x1b[A", "\x1b[<0;1;1M", "1\r"] {
+                assert!(!is_answer(agent, input.as_bytes()), "{input:?}");
+            }
+            for letter in ["y", "a", "p", "d", "n", "c", "r"] {
+                let answers = is_answer(agent, letter.as_bytes());
+                assert_eq!(answers, agent == AgentName::Codex, "{letter:?}");
+            }
         }
     }
 }
