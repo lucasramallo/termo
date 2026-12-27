@@ -1,7 +1,8 @@
 ---
 id: rtqvh7wa
 title: "Design da entrega 1"
-status: em-revisao
+status: aprovado
+approved_hash: 06aad5c4dbe1c23aff4c9701e67b873f80ec21e50d0a4d7555eff7ae0ff2734f
 ---
 
 # Design da entrega 1
