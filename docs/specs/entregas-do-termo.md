@@ -15,7 +15,7 @@ Levar o Termo do protótipo ao uso diário em 5 entregas. Cada uma terá design 
 |---|---|---|
 | 1. Terminal do dia a dia | Trabalhar em todos os projetos dentro do Termo | Implementada, em teste no uso diário: [design](design-da-entrega-1.md) e [plano](../plans/plano-da-entrega-1.md) |
 | 2. Atenção | Saber qual agent precisa de você | Implementada, em teste no uso diário: [design](design-da-entrega-2.md) e [plano](../plans/plano-da-entrega-2.md) |
-| 3. Organização e atalhos | Separar os projetos por área e fazer o dia a dia pelo teclado | Em design: [design](design-da-entrega-3.md) |
+| 3. Organização e atalhos | Separar os projetos por área e fazer o dia a dia pelo teclado | Planejada: [design](design-da-entrega-3.md) e [plano](../plans/plano-da-entrega-3.md) |
 | 4. Trabalho em paralelo | Tocar várias tarefas sem misturar mudanças | Não iniciada |
 | 5. Operação | Acompanhar serviços e máquinas | Não iniciada |
 
