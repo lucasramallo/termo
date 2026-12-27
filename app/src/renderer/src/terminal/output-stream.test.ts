@@ -80,6 +80,12 @@ describe('OutputStream', () => {
     expect(waiting()).toEqual(['abc', '<reset>', 'fgh', 'i'])
     process()
     expect(stream.acceptsInput).toBe(true)
+    vi.runAllTimers()
+    expect(acks).toEqual([9])
+    // Counted from the offsets of the engine, lost bytes included.
+    stream.receive(9, new Uint8Array(128 * KIB))
+    process()
+    expect(acks).toEqual([9, 9 + 128 * KIB])
   })
 
   it('ends the replay in a gap that goes past it, before what follows', () => {

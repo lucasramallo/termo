@@ -16,7 +16,9 @@ export function windowOptions(): BrowserWindowConstructorOptions {
       sandbox: true,
       nodeIntegration: false,
       // A minimized window would take minutes to process what its terminals
-      // receive, and the engine stops the programs that wait for it.
+      // receive, and the engine stops the programs that wait for it. The page
+      // also stays visible then, so the layout is only saved 300 ms after a
+      // change and on `pagehide`.
       backgroundThrottling: false
     }
   }

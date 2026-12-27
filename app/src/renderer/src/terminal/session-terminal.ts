@@ -55,7 +55,8 @@ export class SessionTerminal {
   private webgl: WebglAddon | undefined
   private fitTimer: ReturnType<typeof setTimeout> | undefined
   private stopOutput: (() => void) | undefined
-  /** The history ended with the pane hidden: the repaint waits for it to be back. */
+  private attachFailed = false
+  /** With the pane hidden, the repaint waits for it to be back. */
   private repaintPending = false
   /** Of the screen when it was last fitted. */
   private scale = 0
@@ -94,12 +95,14 @@ export class SessionTerminal {
     this.stream = new OutputStream({
       write: (data, done) => terminal.write(data, done),
       // `terminal.reset()` would go ahead of what is waiting to be processed.
-      reset: (done) => terminal.write(RESET, done),
+      reset: (done) =>
+        terminal.write(RESET, () => {
+          done()
+          // The modes of a full-screen program are gone too.
+          this.requestRepaint()
+        }),
       ack: (offset) => api.ack(id, offset),
-      onReplayed: () => {
-        this.repaintPending = true
-        this.repaint()
-      }
+      onReplayed: () => this.requestRepaint()
     })
     terminal.onData((data) => {
       if (this.stream.acceptsInput) api.input(id, data)
@@ -203,8 +206,13 @@ export class SessionTerminal {
     this.repaint()
   }
 
+  private requestRepaint(): void {
+    this.repaintPending = true
+    this.repaint()
+  }
+
   private repaint(): void {
-    if (!this.repaintPending || !this.visible) return
+    if (this.disposed || !this.repaintPending || !this.visible) return
     this.repaintPending = false
     this.size.repaint()
   }
@@ -216,8 +224,15 @@ export class SessionTerminal {
     })
     const result = await api.attach(id)
     if (this.disposed) return
-    if (result.ok) this.stream.start(result.value)
-    else onError(result.message)
+    if (result.ok) {
+      this.stream.start(result.value)
+      return
+    }
+    // The next fit tries again, without repeating the message.
+    this.stopOutput()
+    this.stopOutput = undefined
+    if (!this.attachFailed) onError(result.message)
+    this.attachFailed = true
   }
 
   /** Whether xterm.js should go on with the key. Called for every event of it. */

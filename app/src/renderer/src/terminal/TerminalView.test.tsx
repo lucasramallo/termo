@@ -101,7 +101,48 @@ describe('terminals', () => {
     it('says why it could not attach', async () => {
       termo.errors.attach = 'A sessão não existe mais.'
       await open()
-      expect(screen.getByRole('status', { name: 'Avisos' }).textContent).toBe('A sessão não existe mais.')
+      const notice = () => screen.getByRole('status', { name: 'Avisos' }).textContent
+      expect(notice()).toBe('A sessão não existe mais.')
+      vi.useFakeTimers()
+      act(() => store.actions.notify('outro aviso'))
+      const attaches = () => termo.called('attach').filter(([id]) => id === 1).length
+      // Not again by itself, but with the next fit, and in silence.
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(attaches()).toBe(1)
+      notifyResize()
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(attaches()).toBe(2)
+      expect(notice()).toBe('outro aviso')
+      delete termo.errors.attach
+      notifyResize()
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      notifyResize()
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(attaches()).toBe(3)
+      termo.output(1, 0, 'olá')
+      expect(terminal().written).toBe('olá')
+    })
+
+    it('drops the reply to an attach of a pane that left meanwhile', async () => {
+      const replies: (() => void)[] = []
+      const attach = termo.attach.bind(termo)
+      termo.attach = async (id) => {
+        const reply = await attach(id)
+        await new Promise<void>((resolve) => replies.push(resolve))
+        return reply
+      }
+      termo.replay = { replayStart: 0, replayEnd: 3 }
+      await open()
+      await waitFor(() => expect(replies).toHaveLength(2))
+      const left = terminal()
+      act(() => store.actions.hidePane(1))
+      expect(termo.called('detach')).toEqual([[1]])
+      termo.calls.length = 0
+      await act(async () => replies.forEach((reply) => reply()))
+      termo.output(1, 0, 'abc')
+      left.process()
+      expect(left.written).toBe('')
+      expect(termo.calls.filter(([, id]) => id === 1)).toEqual([])
     })
 
     it('shows the output of its own session, and tells what was processed', async () => {
@@ -149,6 +190,20 @@ describe('terminals', () => {
       notifyResize()
       vi.runAllTimers()
       expect(termo.called('resize')).toHaveLength(2)
+    })
+
+    it('makes the program repaint after a gap, once the reset is processed', async () => {
+      await open()
+      termo.output(1, 0, 'abc')
+      terminal().process()
+      termo.calls.length = 0
+      vi.useFakeTimers()
+      termo.output(1, 9, 'def')
+      expect(termo.called('resize')).toEqual([])
+      terminal().process()
+      expect(termo.called('resize')).toEqual([[1, 100, 29]])
+      vi.runAllTimers()
+      expect(termo.called('resize').at(-1)).toEqual([1, 100, 30])
     })
 
     it('fits again when the scale of the screen changes', async () => {
@@ -369,6 +424,33 @@ describe('terminals', () => {
         await user.click(pane(name).querySelector('.pane-bar')!)
         expect([focusIn(), terminalHasFocus()]).toEqual([expect.stringMatching(name), true])
       }
+    })
+
+    it.each([
+      ['the title of the project', () => screen.getByRole('heading', { level: 1 })],
+      ['the blank part of the sidebar', () => screen.getByRole('navigation', { name: 'Projetos e sessões' })],
+      ['the margin of the grid', () => document.querySelector('.panes')!]
+    ])('comes back after a click on %s', async (_, blank) => {
+      await open()
+      await user.click(blank())
+      await waitFor(() => expect([focusIn(), terminalHasFocus()]).toEqual(['deploy, painel 1 de 2', true]))
+    })
+
+    it('comes back after a click outside a dialog', async () => {
+      await open()
+      await user.click(inSidebar('Nova sessão'))
+      await user.click(screen.getByRole('dialog'))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      await waitFor(() => expect([focusIn(), terminalHasFocus()]).toEqual(['deploy, painel 1 de 2', true]))
+    })
+
+    it('comes back after a click outside that ends a renaming', async () => {
+      await open()
+      await user.dblClick(inPane(/^testes/).getByText('testes'))
+      await user.keyboard('novo')
+      await user.click(screen.getByRole('heading', { level: 1 }))
+      expect(termo.called('renameSession')).toEqual([[2, 'novo']])
+      await waitFor(() => expect([focusIn(), terminalHasFocus()]).toEqual(['novo, painel 2 de 2', true]))
     })
 
     it('stays in an open dialog', async () => {

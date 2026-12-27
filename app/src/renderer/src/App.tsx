@@ -14,6 +14,7 @@ import { TerminalView } from './terminal/TerminalView'
 
 export function App({ store }: { store: Store }) {
   useShortcuts(store)
+  useKeptFocus(store)
   return (
     <StoreContext value={store}>
       <Sidebar />
@@ -81,6 +82,27 @@ function useShortcuts({ api, actions, getState }: Store) {
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [api, actions, getState])
+}
+
+/** After a click where nothing takes the focus, typing goes on in the terminal. */
+function useKeptFocus({ actions, getState }: Store) {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget) return
+      clearTimeout(timer)
+      // Once the browser is done with the click. When the window loses the
+      // focus, the active element is still the same.
+      timer = setTimeout(() => {
+        if (document.activeElement === document.body && !getState().dialog) actions.focusTerminal()
+      })
+    }
+    document.addEventListener('focusout', onFocusOut)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('focusout', onFocusOut)
+    }
+  }, [actions, getState])
 }
 
 function shortcut(action: Action, actions: Store['actions']): (() => void) | undefined {

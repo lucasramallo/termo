@@ -230,7 +230,10 @@ export function createStore(api: TermoApi) {
 
     async addProject(): Promise<void> {
       const added = await ask(api.addProject())
-      if (added?.value) actions.selectProject(added.value.id)
+      if (!added?.value) return
+      actions.selectProject(added.value.id)
+      // The button of the empty state is gone, if it was the one clicked.
+      actions.focusTerminal()
     },
 
     /** Asks first if there are ended sessions to lose. With some running, the engine refuses. */

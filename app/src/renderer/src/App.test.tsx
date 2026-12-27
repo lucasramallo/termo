@@ -57,6 +57,9 @@ describe('App', () => {
       expect(await screen.findByRole('heading', { level: 1, name: 'api' })).toBeTruthy()
       expect(inSidebar('api').getAttribute('aria-current')).toBe('true')
       expect(screen.getByText('Nenhuma sessão no painel. Clique em uma na lateral ou abra outra.')).toBeTruthy()
+      // The button that was clicked is gone.
+      const next = within(screen.getByRole('main')).getByRole('button', { name: 'Nova sessão' })
+      await waitFor(() => expect(document.activeElement).toBe(next))
     })
 
     it('does nothing when the folder picker is cancelled', async () => {
