@@ -133,6 +133,8 @@ O pedido também tem `environmentChange` (`new`, `changed`, `same` ou nulo), e c
 
 A autorização vale para um agent que usa `termod service`. Ela não é uma barreira contra um programa hostil do mesmo usuário, que pode se conectar ao socket como uma janela, e não cobre o conteúdo dos arquivos que o comando executa.
 
+O pedido também traz `others`, o que mais inicia por já estar no ambiente, e `revision`, que muda com qualquer coisa mostrada.
+
 Um pedido some se a sessão do agent terminar ou a configuração for desativada. Um por sessão: o novo substitui o anterior. Enquanto houver um, o agent fica em `needs`.
 
 ### Detecção
@@ -143,7 +145,7 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 - Um programa é detectado se tem `TERMO_SESSION` no ambiente, está fora da sessão de sistema do terminal, não é de um serviço e abre uma porta. Só no Linux; no macOS, só com os descendentes.
 - `detected.stop {id}` e `detected.adopt {id, name, command, folder, port}`, que para o original, cadastra e inicia. Campo `detected` de `state` e evento `detected.updated`.
-- `Detected` também tem `agent` e `stopping`. `detected.adopt` pode falhar com `stop_failed` (nada foi cadastrado) ou `port_in_use` (o original parou, e nada foi cadastrado).
+- `Detected` também tem `title`, só para mostrar, `agent` e `stopping`. `command` é nulo quando não se sabe o comando exato, como em um programa iniciado pelo npm. `detected.adopt` pode falhar com `stop_failed` (nada foi cadastrado) ou `port_in_use` (o original parou, e nada foi cadastrado).
 - `Stop` com tarefas em segundo plano: se todas têm um servidor detectado, o status é `done`. Reavaliado quando uma porta abre ou fecha.
 
 ## Tarefa 1: contêineres e configuração no motor
@@ -193,8 +195,8 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 8: ponta a ponta, revisão, documentação e pacote
 
-- [ ] Cenário completo com agent e Docker falsos: pedido, autorização, ordem, logs, sessão fechada e parar tudo.
+- [x] Cenário completo com agent e Docker falsos: pedido, autorização, ordem, logs, sessão fechada e parar tudo.
 - [ ] Um teste com o Docker real, opcional.
-- [ ] Revisão independente do diff inteiro e correção do que ela encontrar.
+- [x] Revisão independente do diff inteiro e correção do que ela encontrar.
 - [ ] README, situação da entrega e `lokke check`.
 - [ ] Gerar o pacote e instalar, sem reiniciar pela pessoa.
