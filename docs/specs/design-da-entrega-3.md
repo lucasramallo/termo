@@ -59,7 +59,7 @@ Tudo que o Termo pega deixa de chegar ao programa do terminal. Por isso, os atal
 
 Um programa que use uma das combinações novas, como um editor com Ctrl+Shift+setas, deixa de recebê-la dentro do Termo.
 
-As teclas padrão do Codex não estão confirmadas em fonte oficial. A implementação começa por essa conferência, e uma tecla em conflito será trocada antes de entrar.
+As teclas foram conferidas na documentação do Claude Code e no código-fonte do Codex, e nenhuma precisou mudar. A única em comum é Ctrl+Shift+A, que no Codex repete o Ctrl+A. O Ctrl+A continua chegando a ele.
 
 ### Dicionário de atalhos
 

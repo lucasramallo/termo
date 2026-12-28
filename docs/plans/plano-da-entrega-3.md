@@ -15,7 +15,7 @@ status: rascunho
 ## Ponto de partida
 
 - Branch `entrega-3`, criada a partir da `entrega-2`. Só commits locais, sem push e sem merge.
-- A implementação ainda não começou. Ela começa em outra sessão, depois de a pessoa aprovar o design e este plano no Lokke.
+- A implementação começou em 27/12/2026, a pedido da pessoa, com o design e este plano ainda em rascunho no Lokke.
 - A entrega 2 está em teste no uso diário. Uma correção dela que surgir no caminho vai em commit próprio.
 
 ## Execução
@@ -119,9 +119,18 @@ areaProjects?: Record<string, string>     // último projeto usado em cada área
 
 Confirma que as teclas novas não são usadas pelos agents.
 
-- [ ] Ler as teclas padrão do Claude Code na documentação oficial e as do Codex no código-fonte ou na documentação oficial, sem executar nenhum dos dois.
-- [ ] Conferir se o xterm.js entrega Ctrl+Tab, Ctrl+Shift+PageUp e Ctrl+Shift+setas ao `keymap` antes de tratá-las, no Electron em uso.
-- [ ] Registrar aqui a fonte e o resultado. Havendo conflito, trocar a tecla no design e avisar a pessoa antes da tarefa 3.
+- [x] Ler as teclas padrão do Claude Code na documentação oficial e as do Codex no código-fonte ou na documentação oficial, sem executar nenhum dos dois.
+- [x] Conferir se o xterm.js entrega Ctrl+Tab, Ctrl+Shift+PageUp e Ctrl+Shift+setas ao `keymap` antes de tratá-las, no Electron em uso.
+- [x] Registrar aqui a fonte e o resultado. Havendo conflito, trocar a tecla no design e avisar a pessoa antes da tarefa 3.
+
+**Resultado, em 27/12/2026:** nenhuma tecla do design muda.
+
+- **Claude Code:** nenhuma combinação nova aparece nas páginas [keybindings](https://code.claude.com/docs/en/keybindings) e [interactive mode](https://code.claude.com/docs/en/interactive-mode).
+- **Codex:** lido no [código-fonte](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/tui/src), versão 0.180.0, sem executar.
+  - Ctrl+Shift+A é um segundo atalho para abrir a aprovação em tela cheia. O principal, Ctrl+A, continua chegando ao Codex, e o xterm.js já não enviava nada com Ctrl+Shift+A. Por isso a tecla fica.
+  - Ctrl+Shift+PageUp e PageDown são só a última alternativa para paginar perguntas, usada se as outras teclas estiverem ocupadas.
+- **Entrega ao `keymap`:** no Electron 45.8.2 com xterm.js 6.0.0, no Linux, todas chegam antes de o xterm.js tratá-las. O teste usou teclas simuladas. Falta conferir teclado físico ABNT2, Windows e macOS.
+- **macOS:** o menu padrão do Electron usa Cmd+Shift+R para recarregar a janela. A tarefa 3 tira esse item do menu.
 
 ## Tarefa 2: áreas no motor
 
@@ -131,8 +140,8 @@ Confirma que as teclas novas não são usadas pelos agents.
 - `area.set` usa a trava `saving`, como os projetos: grava primeiro, depois troca na memória, avisa e responde.
 - O `projects.json` continua no formato 1. Um motor antigo que o leia ignora a área, e a perde se gravar de novo.
 
-- [ ] Testes: arquivo antigo; criar, renomear, trocar projetos e excluir; mover de uma área para outra; nome repetido, vazio e longo demais; projeto inexistente; falha ao gravar; um só evento por mudança; áreas mantidas depois de reiniciar o motor.
-- [ ] `project.add` com área em projeto novo, e em um que já existe, que mantém a dele.
+- [x] Testes: arquivo antigo; criar, renomear, trocar projetos e excluir; mover de uma área para outra; nome repetido, vazio e longo demais; projeto inexistente; falha ao gravar; um só evento por mudança; áreas mantidas depois de reiniciar o motor.
+- [x] `project.add` com área em projeto novo, e em um que já existe, que mantém a dele.
 
 ## Tarefa 3: lista única e atalhos novos
 
@@ -171,6 +180,7 @@ Confirma que as teclas novas não são usadas pelos agents.
 - `state/areas.ts`, sem interface: lista de áreas em ordem alfabética com a contagem, projetos visíveis e sessões que esperam fora da área.
 - O seletor toma o lugar do nome "Termo" quando há projetos e o motor conhece áreas. Segue o protótipo, e fica fora da região que arrasta a janela.
 - `AreaDialog` cria e edita: nome, projetos com caixas de marcar e, ao lado, a área de onde cada um sai. Erros do motor aparecem na janela, sem fechar.
+- Criar uma área com o nome de outra é recusado na própria janela, sem diferenciar maiúsculas. Sem `previous`, o motor trata um nome idêntico como edição e trocaria os projetos da área que já existe.
 - Excluir pede confirmação, dizendo que os projetos continuam.
 - O botão direito em um projeto abre "Mover para área", com as áreas, "Nenhuma" e "Nova área", que já traz o projeto marcado.
 - `selectProject` troca o seletor quando o projeto é de fora, para a área dele ou para "Todas as áreas". É o caminho comum da busca, dos avisos, das notificações e do Ctrl+Shift+J.
