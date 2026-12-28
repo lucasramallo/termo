@@ -80,6 +80,8 @@ interface Container {
 | `container.logs` | `{id, cols, rows}`; responde uma sessão do tipo `logs`, só de leitura, que não aparece na lateral e termina quando ninguém a vê |
 
 - `monitor.sample` ganha `containers: {id, cpu, memory}[]`.
+- `container.logs`: a janela se liga à sessão em até 10 s, e ela fecha quando a última janela sai. Não vai em `state.sessions` nem gera `session.created`. Os logs terminam quando o contêiner para.
+- Sem Docker, a lista fica vazia e volta com ele.
 - O motor acompanha `docker events` só com uma janela conectada, e só se a configuração estiver ativada ou houver contêiner em um ambiente. Se o Docker cair, tenta de novo com espera crescente.
 
 ### Serviços
@@ -139,11 +141,11 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 1: contêineres e configuração no motor
 
-- [ ] `autoServices` em Configurações do motor.
-- [ ] Leitura do Docker, projeto de cada contêiner, eventos, iniciar, parar, reiniciar e logs.
-- [ ] CPU e memória pelo cgroup, e por `docker stats` onde não houver.
-- [ ] A troca do motor leva os contêineres conhecidos.
-- [ ] Testes: Docker ausente, parado, lento e com erro; contêiner recriado; pasta com link simbólico; configuração desativada não executa `docker`.
+- [x] `autoServices` em Configurações do motor.
+- [x] Leitura do Docker, projeto de cada contêiner, eventos, iniciar, parar, reiniciar e logs.
+- [x] CPU e memória pelo cgroup, e por `docker stats` onde não houver.
+- [x] A troca do motor leva os contêineres conhecidos.
+- [x] Testes: Docker ausente, parado, lento e com erro; contêiner recriado; pasta com link simbólico; configuração desativada não executa `docker`.
 
 ## Tarefa 2: skill e plugins
 
