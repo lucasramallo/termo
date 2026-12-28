@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useEffectEvent, useRef } from 'react'
+import { type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
 import type { Session } from '../../../shared/api'
 import { exitDescription, kindNames, shownKind, statusNames } from '../labels'
 import { hintProps, keysOf } from '../state/shortcuts'
@@ -46,7 +46,8 @@ export function PaneFrame(props: Props) {
   const answerRename = useEffectEvent(() => {
     if (focused) rename.start()
   })
-  useEffect(() => {
+  // Before anything else is typed, which would go to the terminal.
+  useLayoutEffect(() => {
     if (renameRequest !== seenRequest.current) answerRename()
     seenRequest.current = renameRequest
   }, [renameRequest])

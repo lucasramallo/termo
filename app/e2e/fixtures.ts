@@ -9,7 +9,7 @@ import { _electron, type ElectronApplication, expect, type Locator, type Page, t
 import { DaemonClient } from '../src/main/daemon-client'
 import { endpointPath } from '../src/main/daemon-process'
 import { FAKE_AGENT, FAKE_SESSION } from '../src/main/test-support/fake-agent'
-import type { AgentName, AgentStatus, Session, TermoApi } from '../src/shared/api'
+import type { AgentName, AgentStatus, EngineSnapshot, Session, TermoApi } from '../src/shared/api'
 
 declare const window: { termo: TermoApi }
 
@@ -274,7 +274,7 @@ export class Termo {
     await expect.poll(() => this.read(name), { timeout }).toBe(content)
   }
 
-  async state(): Promise<{ sessions: Session[] }> {
+  async state(): Promise<EngineSnapshot> {
     const result = await this.page.evaluate(() => window.termo.state())
     if (!result.ok) throw new Error(result.message)
     return result.value
@@ -321,6 +321,33 @@ export class Termo {
   async screen(pane: Locator = this.page.locator('section.pane').first()): Promise<string> {
     const rows = await pane.locator('.xterm-rows > div').allTextContents()
     return rows.map((row) => row.replaceAll('\u00a0', ' ').trimEnd()).join('\n')
+  }
+
+  /**
+   * Ctrl+Shift with a letter and then other keys, all of them sent before the
+   * page takes the first one: as from somebody who types fast.
+   */
+  async pressAtOnce(letter: string, keys: string[]): Promise<void> {
+    // Longer than it takes to send them. Nothing waits for it to pass but the page.
+    const busy = this.page.evaluate(() => {
+      const end = Date.now() + 300
+      while (Date.now() < end);
+    })
+    await this.app.evaluate(
+      ({ BrowserWindow }, { letter, keys }) => {
+        const { webContents } = BrowserWindow.getAllWindows()[0]!
+        const modifiers: ('control' | 'shift')[] = ['control', 'shift']
+        webContents.sendInputEvent({ type: 'keyDown', keyCode: letter, modifiers })
+        webContents.sendInputEvent({ type: 'keyUp', keyCode: letter, modifiers })
+        for (const keyCode of keys) {
+          webContents.sendInputEvent({ type: 'keyDown', keyCode })
+          if (keyCode.length === 1 || keyCode === 'Enter') webContents.sendInputEvent({ type: 'char', keyCode })
+          webContents.sendInputEvent({ type: 'keyUp', keyCode })
+        }
+      },
+      { letter, keys }
+    )
+    await busy
   }
 
   /** Types a command in the focused terminal and runs it. */

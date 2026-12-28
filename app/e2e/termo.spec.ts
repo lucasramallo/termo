@@ -16,6 +16,8 @@ declare const window: {
   requestAnimationFrame(callback: () => void): number
   FontFace: { prototype: { load(): Promise<unknown> } }
   releaseFonts?: () => void
+  clicks?: number
+  addEventListener(event: 'pointerdown', listener: () => void, capture: boolean): void
 }
 declare const document: { querySelector(selector: string): unknown }
 
@@ -354,6 +356,12 @@ test('keeps typing in the terminal after clicks on nothing', async ({ termo }) =
   await termo.run('echo dialog > dialog')
   await termo.expectFile('dialog', 'dialog\n')
 })
+
+/** In the focused terminal, a program that gets every key, even those the tty would take, and writes them to `keys`. */
+async function recordKeys(termo: Termo): Promise<void> {
+  await termo.run(`stty raw -echo; echo re''cording; cat -v > keys`)
+  await expect.poll(() => termo.screen(termo.page.locator('section.pane').last())).toContain('recording')
+}
 
 test('takes its shortcuts away from the program', async ({ termo }) => {
   await termo.addProject()
@@ -1205,4 +1213,285 @@ test('tells a program about the focus after a reload, typing nothing', async ({ 
   await termo.expectFile('clean', 'clean\n')
   await expect.poll(() => termo.screen(pane)).toContain('$ echo clean > clean\n')
   expect(await termo.screen(pane)).not.toMatch(/\^\[|\[[IO]/)
+})
+
+/** Whether the project is on screen, with the focus in the terminal of that session. */
+async function expectOn(termo: Termo, project: string, title: string): Promise<void> {
+  await expect(termo.page.getByRole('heading', { level: 1, name: project, exact: true })).toBeVisible()
+  await expect(termo.pane(title).locator('textarea')).toBeFocused()
+}
+
+test('opens, visits, renames and closes sessions with the keyboard alone', async ({ termo }) => {
+  await termo.activateClaude()
+  await termo.addProject('api')
+  writeDeploy(termo, 'api')
+  await termo.addProject('web')
+  const { page } = termo
+  const press = (key: string) => page.keyboard.press(`Control+Shift+${key}`)
+  const rename = async (name: string) => {
+    await press('R')
+    await expect(page.getByRole('textbox', { name: 'Nome da sessão' })).toBeFocused()
+    await page.keyboard.type(name)
+    await page.keyboard.press('Enter')
+  }
+  // From here on, no mouse.
+  await page.evaluate(() => {
+    window.clicks = 0
+    window.addEventListener('pointerdown', () => void (window.clicks! += 1), true)
+  })
+
+  await press('PageUp')
+  await expect(page.getByRole('heading', { level: 1, name: 'api', exact: true })).toBeVisible()
+  await press('Digit2')
+  await expectOn(termo, 'api', 'Claude Code')
+  await expect.poll(() => termo.screen(termo.pane('Claude Code'))).toContain('fake claude ready')
+  await rename('deploy')
+  await expectOn(termo, 'api', 'deploy')
+  const agent = (await termo.state()).sessions[0]!.id
+  await termo.prompt(agent)
+
+  await press('Digit1')
+  await expectOn(termo, 'api', 'Terminal')
+  await rename('testes')
+  await expectOn(termo, 'api', 'testes')
+  await page.keyboard.press('Control+Tab')
+  await expectOn(termo, 'api', 'deploy')
+  await press('Tab')
+  await expectOn(termo, 'api', 'testes')
+  await press('ArrowLeft')
+  await expectOn(termo, 'api', 'deploy')
+  await press('ArrowRight')
+  await expectOn(termo, 'api', 'testes')
+
+  await press('PageDown')
+  await expect(page.getByRole('heading', { level: 1, name: 'web', exact: true })).toBeVisible()
+  await press('Digit1')
+  await expectOn(termo, 'web', 'Terminal')
+  await rename('servidor')
+  await expectOn(termo, 'web', 'servidor')
+
+  // To the agent that waits, and back.
+  termo.cue(agent, DEPLOY)
+  await expect(page.getByRole('button', { name: 'Agora, 1 sessão precisa de você' })).toBeVisible()
+  await press('J')
+  await expectOn(termo, 'api', 'deploy')
+  await expect.poll(() => termo.screen(termo.pane('deploy'))).toContain('allow sh deploy.sh?')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => termo.agentOf(agent)).toMatchObject({ status: 'working', detail: 'Respondido' })
+  await press('O')
+  await expectOn(termo, 'web', 'servidor')
+  await expect.poll(() => termo.screen(termo.pane('servidor'))).toContain(PROMPT.trim())
+  await termo.run('echo typed > back')
+  await termo.expectFile('../web/back', 'typed\n')
+
+  const confirmation = page.getByRole('dialog', { name: 'Encerrar servidor? O processo será finalizado.' })
+  const titles = async () => (await termo.state()).sessions.map(({ title }) => title)
+  await press('Q')
+  // Enter alone does not end it.
+  await expect(confirmation.getByRole('button', { name: 'Cancelar' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(confirmation).toBeHidden()
+  await expectOn(termo, 'web', 'servidor')
+  expect(await titles()).toEqual(['deploy', 'testes', 'servidor'])
+  await press('Q')
+  await expect(confirmation.getByRole('button', { name: 'Cancelar' })).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(confirmation.getByRole('button', { name: 'Encerrar' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(titles).toEqual(['deploy', 'testes'])
+  await expect(page.locator('section.pane')).toHaveCount(0)
+  // With no pane left, the keys still work.
+  await press('O')
+  await expectOn(termo, 'api', 'deploy')
+  expect(await page.evaluate(() => window.clicks)).toBe(0)
+})
+
+test('separates the projects by area, hides no agent, and keeps the areas with a new engine', async ({ termo }) => {
+  const agent = await leaveAgentWorking(termo)
+  const selector = (area: string) => termo.page.getByRole('button', { name: `Área: ${area}`, exact: true })
+  const menu = () => termo.page.getByRole('menu', { name: 'Áreas' })
+  const shown = () => termo.page.locator('.projects .project-name .name')
+  const create = async (name: string, project: string) => {
+    const { page } = termo
+    await page.keyboard.press('Control+Shift+S')
+    await menu().getByRole('menuitem', { name: 'Nova área' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Nova área' })
+    await expect(dialog.getByRole('textbox', { name: 'Nome' })).toBeFocused()
+    await page.keyboard.type(name)
+    await dialog.getByRole('checkbox', { name: project }).check()
+    await dialog.getByRole('button', { name: 'Criar área' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(selector(name)).toBeVisible()
+    await expect(shown()).toHaveText([project])
+  }
+  await expect(selector('Todas as áreas')).toBeVisible()
+  await create('Trabalho', 'api')
+  await expectOn(termo, 'api', 'deploy')
+  await create('Pessoal', 'web')
+  await expectOn(termo, 'web', 'testes')
+
+  // The agent is in the area that is not on screen.
+  termo.cue(agent, DEPLOY)
+  const { page } = termo
+  const alerts = page.getByRole('list', { name: 'Notificações' }).getByRole('listitem')
+  await expect(alerts).toHaveText(['Claude Code precisa de vocêapi · deploysh deploy.sh'])
+  await expect(shown()).toHaveText(['web'])
+  await page.getByRole('button', { name: 'Agora, 1 sessão precisa de você' }).click()
+  await expect(page.getByText('1 sessão espera você em outra área')).toBeVisible()
+  await expect(page.getByRole('article', { name: 'deploy' })).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+A')
+  await alerts.getByRole('button', { name: /^Claude Code precisa de você/ }).click()
+  await expectOn(termo, 'api', 'deploy')
+  await expect(selector('Trabalho')).toBeVisible()
+  await expect(shown()).toHaveText(['api'])
+
+  const { projects } = await termo.state()
+  expect(projects.map(({ name, area }) => [name, area])).toEqual([
+    ['api', 'Trabalho'],
+    ['web', 'Pessoal']
+  ])
+  const engine = await termo.enginePid()
+  await termo.stopEngine()
+  const banner = page.getByRole('alert').filter({ hasText: 'O motor parou' })
+  await banner.getByRole('button', { name: 'Reiniciar motor' }).click()
+  await expect(banner).toBeHidden()
+  expect(await termo.enginePid()).not.toBe(engine)
+  const expectTheSame = async () => {
+    await expect(selector('Trabalho')).toBeVisible()
+    await expect(shown()).toHaveText(['api'])
+    await expect(termo.page.getByRole('heading', { level: 1, name: 'api', exact: true })).toBeVisible()
+    expect((await termo.state()).projects).toEqual(projects)
+  }
+  await expectTheSame()
+
+  // Nor does it depend on the window that was open.
+  await termo.close()
+  await termo.stopEngine()
+  await termo.launch()
+  await expectTheSame()
+  await termo.page.keyboard.press('Control+Shift+S')
+  await expect(menu().getByRole('menuitemradio')).toHaveText(['Todas as áreas2', 'Pessoal1', 'Trabalho1'])
+  await expect(menu().getByRole('menuitemradio', { checked: true })).toHaveText('Trabalho1')
+  await menu().getByRole('menuitemradio', { name: 'Pessoal, 1 projeto' }).click()
+  await expect(shown()).toHaveText(['web'])
+  await expect(termo.page.getByRole('heading', { level: 1, name: 'web', exact: true })).toBeVisible()
+  await termo.page.keyboard.press('Control+Shift+S')
+  await menu().getByRole('menuitemradio', { name: 'Todas as áreas, 2 projetos' }).click()
+  await expect(shown()).toHaveText(['api', 'web'])
+})
+
+test('types nothing with the new shortcuts, and leaves the keys without Shift to the program', async ({ termo }) => {
+  await termo.addProject('outro')
+  await termo.addProject()
+  await termo.newSession('Terminal', 'um')
+  await recordKeys(termo)
+  const { page } = termo
+  const press = (key: string) => page.keyboard.press(`Control+Shift+${key}`)
+  const on = (title: string) => expectOn(termo, 'projeto', title)
+
+  // Each is seen to do something, and then left.
+  const opened = {
+    Slash: page.getByRole('dialog', { name: 'Atalhos', exact: true }),
+    Comma: page.getByRole('dialog', { name: 'Configurações' }),
+    Q: page.getByRole('dialog', { name: /^Encerrar um\?/ }),
+    S: page.getByRole('menu', { name: 'Áreas' }),
+    R: page.getByRole('textbox', { name: 'Nome da sessão' })
+  }
+  for (const [key, place] of Object.entries(opened)) {
+    await press(key)
+    await expect(place, key).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(place, key).toBeHidden()
+    await on('um')
+  }
+  await press('A')
+  await expect(page.locator('.now')).toBeVisible()
+  await press('A')
+  await on('um')
+  await press('PageUp')
+  await expect(page.getByRole('heading', { level: 1, name: 'outro', exact: true })).toBeVisible()
+  await press('PageDown')
+  await on('um')
+
+  // Input is dropped until the terminal is attached again.
+  await expect
+    .poll(async () => {
+      await page.keyboard.type('.')
+      return termo.read('keys')
+    })
+    .toMatch(/\.$/)
+
+  await press('Digit2')
+  await on('Claude Code')
+  await expect.poll(() => termo.screen(termo.pane('Claude Code'))).toContain('fake claude ready')
+  await press('Digit3')
+  await on('Codex')
+  await expect.poll(() => termo.screen(termo.pane('Codex'))).toContain('fake codex ready')
+  await press('Digit1')
+  await on('Terminal')
+  await expect.poll(() => termo.screen(termo.pane('Terminal'))).toContain(PROMPT.trim())
+  // Around the four panes, in every direction, and then around the sessions.
+  for (const [key, title] of [
+    ['Control+Shift+ArrowUp', 'Claude Code'],
+    ['Control+Shift+ArrowLeft', 'um'],
+    ['Control+Shift+ArrowDown', 'Codex'],
+    ['Control+Shift+ArrowRight', 'Terminal'],
+    ['Control+Tab', 'um'],
+    ['Control+Shift+Tab', 'Terminal'],
+    ['Control+Shift+Tab', 'Codex'],
+    ['Control+Shift+Tab', 'Claude Code'],
+    ['Control+Shift+Tab', 'um'],
+    ['Control+Shift+O', 'Claude Code'],
+    ['Control+Shift+O', 'um']
+  ] as const) {
+    await page.keyboard.press(key)
+    await on(title)
+  }
+  // Without a pane on that side, not even then.
+  await press('ArrowUp')
+  await press('ArrowLeft')
+  await on('um')
+  for (const key of ['q', 'r', 'o', 'a', 's']) await page.keyboard.press(`Control+${key}`)
+  await expect.poll(() => termo.read('keys')).toMatch(/\^S$/)
+  expect(termo.read('keys')).toMatch(/^\.+\^Q\^R\^O\^A\^S$/)
+  // Nor did the others get anything before this.
+  for (const [position, agent] of [
+    [2, 'claude'],
+    [3, 'codex']
+  ] as const) {
+    await page.keyboard.press(`Alt+${position}`)
+    await on(position === 2 ? 'Claude Code' : 'Codex')
+    await page.keyboard.type('.')
+    await expect.poll(() => readFileSync(join(termo.home, `${agent}-input`), 'utf8')).toBe('.')
+  }
+  await page.keyboard.press('Alt+4')
+  await on('Terminal')
+  // Short, for a narrow pane not to break the line.
+  await termo.run('echo ok > ok')
+  await termo.expectFile('ok', 'ok\n')
+  await expect.poll(() => termo.screen(termo.pane('Terminal'))).toMatch(/^ready\$ echo ok > ok\nready\$\n*$/)
+})
+
+test('gives what is typed right after a shortcut to what it opens', async ({ termo }) => {
+  await termo.addProject()
+  const pane = await termo.newSession('Terminal', 'um')
+  await recordKeys(termo)
+  const { page } = termo
+  const terminal = pane.locator('textarea')
+
+  await termo.pressAtOnce('S', ['Down', 'Enter'])
+  const dialog = page.getByRole('dialog', { name: 'Nova área' })
+  await expect(dialog.getByRole('textbox', { name: 'Nome' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(terminal).toBeFocused()
+
+  await termo.pressAtOnce('R', [...'servidor', 'Enter'])
+  await expect(page.locator('section.pane .pane-title')).toHaveText('servidor')
+  await expect(termo.pane('servidor').locator('textarea')).toBeFocused()
+
+  // The terminal takes the keys again, and had none of the others.
+  await page.keyboard.type('.')
+  await expect.poll(() => termo.read('keys')).toMatch(/\.$/)
+  expect(termo.read('keys')).toBe('.')
 })
