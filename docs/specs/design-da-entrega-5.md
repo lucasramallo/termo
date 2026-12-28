@@ -49,8 +49,10 @@ O Compose marca em cada contêiner a pasta de onde ele subiu. Com isso, e com os
 
 - **O que aparece:** nome do serviço no Compose, estado, saúde, portas publicadas, CPU, memória e logs.
 - **Onde:** no Painel do projeto cuja pasta contém a do Compose, e no Monitor. Contêineres de pastas fora do Termo não aparecem.
+- **Parados:** só aparecem os que estão em um ambiente ou que pararam com o Termo aberto. Uma máquina pode ter dezenas de contêineres antigos.
 - **Ações:** iniciar, parar, reiniciar e ver os logs. Parar nunca apaga o contêiner nem os dados.
 - **Sem Docker, ou com ele parado:** nada muda na tela. O aviso só aparece se um ambiente precisar dele.
+- **Erro do Docker**, como porta em uso ou falta de rede livre: o Termo mostra a mensagem dele.
 
 O Termo usa o programa `docker` da pessoa, com o contexto que ela já configurou. As medidas são lidas só com o Painel ou o Monitor à vista.
 
@@ -104,11 +106,12 @@ Claude Code quer criar o ambiente Revenue
 
 - A sessão fica em "Precisa de você" até a resposta. Recusar devolve o motivo ao agent.
 - A autorização vale para aqueles comandos. Mudar um deles pede de novo.
+- Ela não cobre o conteúdo dos arquivos: se o agent mudar o `Makefile` ou o Compose, `make api` continua autorizado e passa a fazer outra coisa. O pedido avisa disso.
 - Não há "permitir sempre": um projeto pode ter instruções escritas por outra pessoa, e o agent as segue.
 - O Termo só aceita pastas de projetos já adicionados. Se o IAM não estiver no Termo, o pedido oferece adicioná-lo.
 - Senhas não entram no comando. A skill orienta o agent a deixá-las no `.env` do projeto.
 
-Exige atualizar o plugin e abrir uma sessão nova. No Codex, pode ser preciso aprovar o plugin de novo.
+No Claude Code, exige atualizar o plugin e abrir uma sessão nova. No Codex, a skill é um segundo plugin, instalado pela pessoa em Configurações.
 
 ### Detecção do que o agent deixou rodando
 
@@ -120,14 +123,17 @@ Só com os serviços automáticos ativados. O agent pode esquecer de usar o Term
 - **Ferramentas do próprio agent**, como servidores MCP, ficam de fora.
 - **Status do agent:** se tudo que ele deixou em segundo plano são servidores detectados, a sessão fica em "Pronto para revisar", e não em "Trabalhando".
 
-### O que precisa de protótipo antes do plano
+### O que os protótipos mostraram
 
-| Dúvida | Se não der certo |
+Feitos em 28/12/2026, com o Claude Code 2.1.358 e o Docker 29.10 reais, no Linux:
+
+| Dúvida | Resultado |
 |---|---|
-| O comando do Termo funciona dentro do isolamento do Codex? | No Codex, o agent pede a permissão dele para rodar o comando |
-| Uma mudança no plugin do Codex obriga a aprovar os hooks de novo? | A skill vai em um plugin separado |
-| Dá para separar o que o agent iniciou das ferramentas dele, sem erro? | A detecção mostra só tarefas em segundo plano informadas pelo Claude Code |
-| Quanto custa medir contêineres a cada poucos segundos? | A medida deles fica mais espaçada |
+| O agent usa a skill sozinho? | Sim. Mandou os dois serviços do teste em um pedido só. Com a opção desativada, trabalhou como hoje |
+| Dá para separar o que o agent iniciou das ferramentas dele? | Sim. Os comandos dele rodam em uma sessão própria do sistema, e os servidores MCP, não. Cada programa carrega o número da sessão do Termo, mesmo depois de se soltar do agent |
+| Quanto custa medir contêineres? | 2 ms, lendo do Linux. O `docker stats` leva mais de 1 segundo e fica só para onde não houver outro jeito |
+
+**O Codex não foi testado**, porque a conta é da empresa. Por precaução, a skill dele vai em um plugin separado, para não mexer no plugin dos avisos, e orienta a pedir permissão se o isolamento barrar o comando. Isso só será conferido por quem puder usá-lo.
 
 ### Alternativas descartadas
 
