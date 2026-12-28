@@ -159,8 +159,8 @@ function start(): void {
     activation = new AgentActivation({
       plugins,
       onActive: (agent) => send(channels.pluginActive, agent),
-      onChange: (agent, change, worked) => {
-        if (agent === 'codex') codexLimits?.pluginChanged(change, worked)
+      onChange: (name, change, worked) => {
+        if (name === 'codex') codexLimits?.pluginChanged(change, worked)
       }
     })
     codexLimits = new CodexLimitsReader({

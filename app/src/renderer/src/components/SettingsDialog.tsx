@@ -1,5 +1,5 @@
 import { type ReactNode, useId, useState } from 'react'
-import type { AgentName, PluginState } from '../../../shared/api'
+import type { AgentName, PluginName, PluginState } from '../../../shared/api'
 import { kindNames } from '../labels'
 import { useStore } from '../state/store'
 import { agentNames, approval, BusyButton, folders } from './AgentSetup'
@@ -10,7 +10,7 @@ import { Modal } from './Modal'
 export function SettingsDialog() {
   const { state, actions } = useStore()
   const { states, checking, failure } = state.plugins
-  const [removing, setRemoving] = useState<AgentName | null>(null)
+  const [removing, setRemoving] = useState<PluginName | null>(null)
   const id = useId()
 
   return (
@@ -50,7 +50,7 @@ export function SettingsDialog() {
           )}
           <ul>
             {agentNames.map((agent) => (
-              <PluginRow key={agent} agent={agent} state={states?.[agent]} onRemove={() => setRemoving(agent)} />
+              <PluginRow key={agent} plugin={agent} state={states?.[agent]} onRemove={() => setRemoving(agent)} />
             ))}
           </ul>
         </section>
@@ -59,12 +59,19 @@ export function SettingsDialog() {
           <section aria-labelledby={`${id}-codex`}>
             <h3 id={`${id}-codex`}>Codex</h3>
             <OwnProcess />
+            <ul>
+              <PluginRow
+                plugin="codex-services"
+                state={states?.['codex-services']}
+                onRemove={() => setRemoving('codex-services')}
+              />
+            </ul>
           </section>
         )}
       </Modal>
       {removing && (
         <ConfirmDialog
-          message={`Remover os avisos do ${kindNames[removing]}? O Termo tira o plugin dele da pasta ${folders[removing]} e deixa de mostrar o status nas sessões novas. Seus outros plugins e hooks continuam.`}
+          message={removalMessage(removing)}
           confirm="Remover"
           onConfirm={() => {
             setRemoving(null)
@@ -77,23 +84,36 @@ export function SettingsDialog() {
   )
 }
 
+function removalMessage(plugin: PluginName): string {
+  if (plugin === 'codex-services') {
+    return `Remover os serviços pelo Codex? O Termo tira só esse plugin da pasta ${folders.codex}. Os avisos do Codex e os serviços já criados continuam.`
+  }
+  return `Remover os avisos do ${kindNames[plugin]}? O Termo tira o plugin dele da pasta ${folders[plugin]} e deixa de mostrar o status nas sessões novas. Seus outros plugins e hooks continuam.`
+}
+
 interface RowProps {
-  agent: AgentName
+  plugin: PluginName
   /** Undefined until it is known. */
   state: PluginState | undefined
   onRemove: () => void
 }
 
-function PluginRow({ agent, state, onRemove }: RowProps) {
+function PluginRow({ plugin, state, onRemove }: RowProps) {
   const { state: app, actions } = useStore()
-  const running = app.plugins.running[agent]
-  const error = app.plugins.errors[agent]
+  const running = app.plugins.running[plugin]
+  const error = app.plugins.errors[plugin]
+  const { checking } = app.plugins
+  const agent = plugin === 'codex-services' ? 'codex' : plugin
   const mute = agent === 'codex' && !app.settings.codexOwnProcess
   const installed = state !== undefined && ['installed', 'needs-approval', 'active'].includes(state)
   const old = !app.canSaveSettings
   const installable = !old && (state === 'outdated' || (state === 'available' && !mute))
-  const install = () => void actions.installPlugin(agent)
-  const name = kindNames[agent]
+  const install = () => void actions.installPlugin(plugin)
+  const name = plugin === 'codex-services' ? 'Serviços pelo Codex' : kindNames[plugin]
+  const describePlugin = () => {
+    if (plugin === 'codex-services') return describeServices(state, mute, checking)
+    return old ? describeOld(state, checking) : describe(plugin, state, mute, checking)
+  }
   const action = installed ? 'Remover' : state === 'outdated' ? 'Atualizar' : 'Ativar'
   const label = running === 'install' ? 'Instalando…' : running === 'remove' ? 'Removendo…' : action
   return (
@@ -103,7 +123,7 @@ function PluginRow({ agent, state, onRemove }: RowProps) {
           <Icon name={agent} size={14} />
           {name}
         </p>
-        <p className="settings-note">{old ? describeOld(state, app.plugins.checking) : describe(agent, state, mute, app.plugins.checking)}</p>
+        <p className="settings-note">{describePlugin()}</p>
         {error && (
           <p className="error" role="alert">
             {error.message}
@@ -151,6 +171,27 @@ function describe(agent: AgentName, state: PluginState | undefined, mute: boolea
   if (state === 'active') return 'Ativos.'
   if (agent === 'claude') return 'Instalados. Abra uma sessão nova do Claude Code para começar.'
   return <>Falta aprovar, uma única vez. {approval}</>
+}
+
+function describeServices(state: PluginState | undefined, mute: boolean, checking: boolean): ReactNode {
+  const folder = <code>{folders.codex}</code>
+  switch (state) {
+    case undefined:
+    case 'absent':
+      return describe('codex', state, mute, checking)
+    case 'available':
+      if (mute) return 'Opcional e separado dos avisos. Precisa do processo próprio.'
+      return (
+        <>
+          Opcional e separado dos avisos. Um plugin ensina o Codex a criar serviços no Termo, com a sua autorização.
+          Ativar altera a pasta {folder}.
+        </>
+      )
+    case 'outdated':
+      return <>Há uma versão nova. Atualizar altera a pasta {folder}, sem mudar os avisos.</>
+  }
+  if (mute) return 'Instalado, mas sem efeito enquanto o processo próprio estiver desligado.'
+  return 'Instalado. Vale para sessões novas do Codex.'
 }
 
 /** With an engine from before the update, whatever is installed waits for the next one. */

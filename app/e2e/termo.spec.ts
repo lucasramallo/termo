@@ -784,6 +784,32 @@ test('activates the notices of the agents from a card, and removes them', async 
   expect(readFileSync(join(termo.root, 'data', 'agents.json'), 'utf8')).not.toContain('claude')
 })
 
+test('installs the services of Codex apart, and keeps the approval of its notices', async ({ termo }) => {
+  await termo.activateCodex()
+  await termo.addProject()
+  const review = await termo.newSession('Codex', 'revisão')
+  await termo.run('/hooks')
+  await expect.poll(() => termo.screen(review)).toContain('hooks approved')
+
+  const { page } = termo
+  const settings = page.getByRole('dialog', { name: 'Configurações' })
+  await page.getByRole('button', { name: 'Configurações' }).click()
+  await settings.getByRole('button', { name: 'Ativar: Serviços pelo Codex' }).click()
+  await expect(settings.getByText('Instalado. Vale para sessões novas do Codex.')).toBeVisible()
+  expect(termo.pluginCalls('codex')).toContain('plugin add termo-services@termo-services')
+  await page.keyboard.press('Escape')
+
+  await termo.newSession('Codex', 'deploy')
+  const agent = (await termo.state()).sessions.find(({ title }) => title === 'deploy')!.id
+  await termo.prompt(agent)
+
+  await page.getByRole('button', { name: 'Configurações' }).click()
+  await settings.getByRole('button', { name: 'Remover: Serviços pelo Codex' }).click()
+  await page.getByRole('dialog', { name: /^Remover os serviços/ }).getByRole('button', { name: 'Remover' }).click()
+  await expect(settings.getByRole('button', { name: 'Ativar: Serviços pelo Codex' })).toBeFocused()
+  await expect(settings.getByText('Ativos.')).toBeVisible()
+})
+
 test('takes only its own plugins away', async ({ termo }) => {
   termo.installWorkingAgents()
   // What the person had: a hook of their own, and one of another plugin.

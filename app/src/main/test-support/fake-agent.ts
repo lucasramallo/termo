@@ -37,7 +37,12 @@ record('calls', { agent, args, env: process.env, cwd: process.cwd(), stdin: fs.f
 const { fail = {}, hang, meet, print = {} } = behavior
 // By hand is with /hooks in FAKE_SESSION.
 const trust = behavior.trust === 'by-hand' ? (approved() ? 'trusted' : 'untrusted') : (behavior.trust ?? 'trusted')
-const save = () => fs.writeFileSync(stateFile, JSON.stringify(state))
+// What Codex knows of the marketplace with the skill, apart from the other.
+const { services = {} } = state
+const save = () => {
+  const { services: _, ...others } = state
+  fs.writeFileSync(stateFile, JSON.stringify({ ...others, ...(Object.keys(services).length > 0 && { services }) }))
+}
 const finish = (code, text) => {
   if (text) process.stderr.write(text + '\\n')
   process.exit(code)
@@ -46,6 +51,33 @@ const manifest = agent === 'claude' ? '.claude-plugin' : '.codex-plugin'
 const source = () => path.join(state.marketplace, 'termo-status')
 const version = (dir) => JSON.parse(fs.readFileSync(path.join(dir, manifest, 'plugin.json'), 'utf8')).version
 const known = () => state.marketplace || finish(1, 'Error: marketplace termo is unknown')
+
+/** What Codex does with a plugin and its marketplace, which it copies to a folder of its own. */
+const inMarketplace = (marketplace, plugin, known, copy) => {
+  const id = plugin + '@' + marketplace
+  return {
+    // Of one that it does not know, the list is empty.
+    ['plugin list --marketplace ' + marketplace + ' --json']: () => console.log(JSON.stringify({
+      installed: known.plugin ? [{ pluginId: id, installed: true, ...known.plugin }] : [],
+      available: []
+    })),
+    ['plugin add ' + id]: () => {
+      if (!known.marketplace) finish(1, 'Error: marketplace ' + marketplace + ' is unknown')
+      fs.rmSync(copy, { recursive: true, force: true })
+      fs.cpSync(path.join(known.marketplace, plugin), copy, { recursive: true })
+      known.plugin = { version: version(copy), enabled: true }
+    },
+    ['plugin remove ' + id]: () => {
+      fs.rmSync(copy, { recursive: true, force: true })
+      delete known.plugin
+    },
+    ['plugin marketplace remove ' + marketplace]: () => {
+      if (known.plugin) finish(1, 'the plugin would stay behind')
+      if (!known.marketplace) finish(1, 'Error: marketplace \`' + marketplace + '\` is not configured or installed')
+      delete known.marketplace
+    }
+  }
+}
 
 const commands = {
   claude: {
@@ -71,33 +103,15 @@ const commands = {
     // Without a marketplace it first downloads the whole catalog of OpenAI,
     // which may take minutes.
     'plugin list --json': () => finish(1, 'the catalog is still on its way'),
-    // Of one that it does not know, the list is empty.
-    'plugin list --marketplace termo --json': () => console.log(JSON.stringify({
-      installed: [
-        ...(state.plugin ? [{ pluginId: 'termo-status@termo', installed: true, ...state.plugin }] : [])
-      ],
-      available: []
-    })),
+    ...inMarketplace('termo', 'termo-status', state, copy),
+    ...inMarketplace('termo-services', 'termo-services', services, path.join(home, '.codex/plugins/cache/termo-services/termo-services')),
     'plugin marketplace add': () => {
-      if (state.marketplace && state.marketplace !== args[3]) {
-        finish(1, "Error: marketplace 'termo' is already added from a different source; remove it before adding this source")
+      const { name } = readJson(path.join(args[3], '.agents/plugins/marketplace.json'))
+      const known = name === 'termo' ? state : services
+      if (known.marketplace && known.marketplace !== args[3]) {
+        finish(1, "Error: marketplace '" + name + "' is already added from a different source; remove it before adding this source")
       }
-      state.marketplace = args[3]
-    },
-    'plugin add termo-status@termo': () => {
-      known()
-      fs.rmSync(copy, { recursive: true, force: true })
-      fs.cpSync(source(), copy, { recursive: true })
-      state.plugin = { version: version(copy), enabled: true }
-    },
-    'plugin remove termo-status@termo': () => {
-      fs.rmSync(copy, { recursive: true, force: true })
-      delete state.plugin
-    },
-    'plugin marketplace remove termo': () => {
-      if (state.plugin) finish(1, 'the plugin would stay behind')
-      if (!state.marketplace) finish(1, 'Error: marketplace \`termo\` is not configured or installed')
-      delete state.marketplace
+      known.marketplace = args[3]
     },
     'app-server': () => {
       record('servers', process.pid)

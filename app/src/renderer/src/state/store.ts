@@ -12,6 +12,7 @@ import type {
   DaemonEvent,
   Layout,
   OpenKind,
+  PluginName,
   PluginStates,
   Project,
   Result,
@@ -72,17 +73,17 @@ export interface Alert {
   status: AgentStatus
 }
 
-/** The plugins that make the agents tell their status. */
+/** What Termo installs in the agents. */
 export interface Plugins {
   /** Null until asked for. */
   states: PluginStates | null
   checking: boolean
   /** Why the states are not known. */
   failure: string | null
-  /** What is being done with each agent, until its new state is known. */
-  running: Partial<Record<AgentName, 'install' | 'remove'>>
-  /** What went wrong the last time, for each agent. */
-  errors: Partial<Record<AgentName, { action: 'install' | 'remove'; message: string }>>
+  /** What is being done with each one, until its new state is known. */
+  running: Partial<Record<PluginName, 'install' | 'remove'>>
+  /** What went wrong the last time, for each one. */
+  errors: Partial<Record<PluginName, { action: 'install' | 'remove'; message: string }>>
 }
 
 interface EngineState {
@@ -618,19 +619,19 @@ export function createStore(api: TermoApi) {
     else setPlugins({ checking: false, failure: result.message })
   }
 
-  async function changePlugin(action: 'install' | 'remove', agent: AgentName): Promise<void> {
-    if (state.plugins.running[agent]) return
-    const { [agent]: _, ...others } = state.plugins.errors
-    setPlugins({ running: { ...state.plugins.running, [agent]: action }, errors: others })
-    const result = await (action === 'install' ? api.installPlugin(agent) : api.removePlugin(agent))
+  async function changePlugin(action: 'install' | 'remove', name: PluginName): Promise<void> {
+    if (state.plugins.running[name]) return
+    const { [name]: _, ...others } = state.plugins.errors
+    setPlugins({ running: { ...state.plugins.running, [name]: action }, errors: others })
+    const result = await (action === 'install' ? api.installPlugin(name) : api.removePlugin(name))
     await checkPlugins()
     const { states, errors } = state.plugins
-    const { [agent]: __, ...running } = state.plugins.running
+    const { [name]: __, ...running } = state.plugins.running
     // It may have worked in the end, after the time was over for example.
-    const now = states?.[agent] ?? 'available'
+    const now = states?.[name] ?? 'available'
     const worked = action === 'install' && ['installed', 'needs-approval', 'active'].includes(now)
     if (result.ok || worked) setPlugins({ running })
-    else setPlugins({ running, errors: { ...errors, [agent]: { action, message: result.message } } })
+    else setPlugins({ running, errors: { ...errors, [name]: { action, message: result.message } } })
   }
 
   function setPanes(panes: number[], change: Partial<State> = {}): void {
@@ -995,8 +996,8 @@ export function createStore(api: TermoApi) {
       if (!state.plugins.checking) void checkPlugins()
     },
 
-    installPlugin: (agent: AgentName) => changePlugin('install', agent),
-    removePlugin: (agent: AgentName) => changePlugin('remove', agent),
+    installPlugin: (name: PluginName) => changePlugin('install', name),
+    removePlugin: (name: PluginName) => changePlugin('remove', name),
 
     /** Shown at once, and undone if the engine does not save it. */
     async setCodexOwnProcess(codexOwnProcess: boolean): Promise<void> {

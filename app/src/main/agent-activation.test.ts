@@ -4,7 +4,7 @@ import type { AgentName, Session } from '../shared/protocol'
 import { AgentActivation } from './agent-activation'
 
 const done: Result<void> = { ok: true, value: undefined }
-const states: PluginStates = { claude: 'installed', codex: 'installed' }
+const states: PluginStates = { claude: 'installed', codex: 'installed', 'codex-services': 'available' }
 
 let marked: AgentName[]
 let told: AgentName[]
@@ -93,5 +93,17 @@ it('tells of each change of a plugin, and whether it worked', async () => {
   expect(changes).toEqual([
     ['codex', 'install', true],
     ['claude', 'remove', false]
+  ])
+})
+
+it('takes the services of Codex for another plugin, without notices', async () => {
+  update(1, 'codex')
+  await activation.install('codex-services')
+  await activation.remove('codex-services')
+  update(1, 'codex')
+  expect([marked, told]).toEqual([['codex', 'codex'], ['codex']])
+  expect(changes).toEqual([
+    ['codex-services', 'install', true],
+    ['codex-services', 'remove', true]
   ])
 })

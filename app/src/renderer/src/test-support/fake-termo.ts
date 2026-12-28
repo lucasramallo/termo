@@ -12,7 +12,8 @@ import type {
   DaemonEvent,
   EngineSnapshot,
   Layout,
-  PluginStates,
+  PluginName,
+  PluginState,
   Project,
   Replay,
   Result,
@@ -85,7 +86,8 @@ export class FakeTermo implements TermoApi {
   /** What a start or a stop waits for, as those of a real engine do. */
   held: Promise<void> | undefined
   /** What asking for them answers. */
-  plugins: PluginStates = { claude: 'absent', codex: 'absent' }
+  plugins: Record<AgentName, PluginState> = { claude: 'absent', codex: 'absent' }
+  codexServices: PluginState = 'absent'
   codex: CodexLimits = { status: 'unread', limits: null }
   status: ConnectionStatus = 'connected'
   /** What the folder picker gives. */
@@ -298,18 +300,20 @@ export class FakeTermo implements TermoApi {
   }
 
   pluginStates() {
-    return this.answer('pluginStates', [], () => this.plugins)
+    return this.answer('pluginStates', [], () => ({ ...this.plugins, 'codex-services': this.codexServices }))
   }
 
-  installPlugin(agent: AgentName) {
-    return this.answer('installPlugin', [agent], () => {
-      this.plugins = { ...this.plugins, [agent]: agent === 'codex' ? 'needs-approval' : 'installed' }
+  installPlugin(name: PluginName) {
+    return this.answer('installPlugin', [name], () => {
+      if (name === 'codex-services') this.codexServices = 'installed'
+      else this.plugins = { ...this.plugins, [name]: name === 'codex' ? 'needs-approval' : 'installed' }
     })
   }
 
-  removePlugin(agent: AgentName) {
-    return this.answer('removePlugin', [agent], () => {
-      this.plugins = { ...this.plugins, [agent]: 'available' }
+  removePlugin(name: PluginName) {
+    return this.answer('removePlugin', [name], () => {
+      if (name === 'codex-services') this.codexServices = 'available'
+      else this.plugins = { ...this.plugins, [name]: 'available' }
     })
   }
 

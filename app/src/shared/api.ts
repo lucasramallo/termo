@@ -40,17 +40,23 @@ export type {
 export type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string }
 
 /**
- * Of the plugin that makes an agent tell its status:
+ * The plugin that makes an agent tell its status has the name of the agent. In
+ * Claude Code it also teaches it to use the services, and Codex has another for that.
+ */
+export type PluginName = AgentName | 'codex-services'
+
+/**
+ * Of a plugin:
  *
  * - `absent`: there is no such agent, or no support for it on this system
  * - `available`: can be installed; also when the person disabled the plugin
  * - `installed`: no notice has come from it yet
  * - `needs-approval`: Codex will not run the hooks before a review in `/hooks`
  * - `outdated`: not the version that Termo brings; installing again updates it
- * - `active`: it works, since a notice has come
+ * - `active`: it works, since a notice has come. Never of `codex-services`, which has none
  */
 export type PluginState = 'absent' | 'available' | 'installed' | 'needs-approval' | 'outdated' | 'active'
-export type PluginStates = Record<AgentName, PluginState>
+export type PluginStates = Record<PluginName, PluginState>
 
 /**
  * How the last reading of the limits of Codex went:
@@ -167,8 +173,8 @@ export interface TermoApi {
   /** Runs commands of both agents, each in a login shell: not to be called all the time. */
   pluginStates(): Promise<Result<PluginStates>>
   /** Also updates it. */
-  installPlugin(agent: AgentName): Promise<Result<void>>
-  removePlugin(agent: AgentName): Promise<Result<void>>
+  installPlugin(name: PluginName): Promise<Result<void>>
+  removePlugin(name: PluginName): Promise<Result<void>>
   /** What is known now, without asking Codex. Those of Claude Code come from the engine. */
   codexLimits(): Promise<Result<CodexLimits>>
   /** Asks Codex, at most once a minute: sooner than that, it waits. The answer goes to `onCodexLimits`. */

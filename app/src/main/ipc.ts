@@ -2,8 +2,8 @@
 // sender and the type of each argument.
 
 import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron'
-import { channels, type Result } from '../shared/api'
-import type { AgentName, OpenKind, Project, Service, Settings } from '../shared/protocol'
+import { channels, type PluginName, type Result } from '../shared/api'
+import type { OpenKind, Project, Service, Settings } from '../shared/protocol'
 import type { AgentActivation } from './agent-activation'
 import type { CodexLimitsReader } from './codex-limits'
 import { connectionLost } from './daemon-client'
@@ -36,7 +36,8 @@ const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isKind = (value: unknown): value is OpenKind => value === 'shell' || value === 'claude' || value === 'codex'
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
-const isAgent = (value: unknown): value is AgentName => value === 'claude' || value === 'codex'
+const isPlugin = (value: unknown): value is PluginName =>
+  value === 'claude' || value === 'codex' || value === 'codex-services'
 
 const voided = async (result: Promise<Result<unknown>>): Promise<Result<void>> => {
   const answer = await result
@@ -133,8 +134,8 @@ export function registerIpc(deps: IpcDependencies): void {
     return typeof codexOwnProcess === 'boolean' ? link.request<Settings>('settings.set', { codexOwnProcess }) : invalid
   })
   handle(channels.pluginStates, invalid, async () => ({ ok: true, value: await deps.plugins.states() }))
-  handle(channels.installPlugin, invalid, (agent) => (isAgent(agent) ? deps.plugins.install(agent) : invalid))
-  handle(channels.removePlugin, invalid, (agent) => (isAgent(agent) ? deps.plugins.remove(agent) : invalid))
+  handle(channels.installPlugin, invalid, (name) => (isPlugin(name) ? deps.plugins.install(name) : invalid))
+  handle(channels.removePlugin, invalid, (name) => (isPlugin(name) ? deps.plugins.remove(name) : invalid))
   handle(channels.codexLimits, invalid, () => ({ ok: true, value: deps.codexLimits.current }))
   handle(channels.attach, invalid, (id) => (isId(id) ? link.attach(id) : invalid))
 

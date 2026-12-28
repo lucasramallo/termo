@@ -1,5 +1,5 @@
-// Installs, in Claude Code and in Codex, the plugin that tells the engine what
-// the agent is doing. Everything goes through the `plugin` commands of the
+// Installs, in Claude Code and in Codex, the plugins that tell the engine what
+// the agent is doing and teach the agent to use services. Everything goes through the `plugin` commands of the
 // agent itself, which is found as in a session: by the login shell.
 
 import { spawn } from 'node:child_process'
@@ -8,18 +8,19 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
-import type { PluginState, PluginStates, Result } from '../shared/api'
+import type { PluginName, PluginState, PluginStates, Result } from '../shared/api'
 import type { AgentName, DaemonEvent } from '../shared/protocol'
 import { LIMITS_MODULE, LIMITS_SOURCE } from './claude-limits-mod'
 import { type CodexReading, codexReading } from './codex-limits'
+import { SKILL_NAMES, servicesSkill } from './services-skill'
 
 export type Agent = AgentName
 
 export interface AgentPlugins {
   states(): Promise<PluginStates>
   /** Also updates it, and enables it if it was disabled. */
-  install(agent: Agent): Promise<Result<void>>
-  remove(agent: Agent): Promise<Result<void>>
+  install(name: PluginName): Promise<Result<void>>
+  remove(name: PluginName): Promise<Result<void>>
   /** To be called on the notices of each agent. */
   markActive(agent: Agent): void
   /** Asks Codex for the limits of the plan, only if the plugin is there. */
@@ -35,25 +36,44 @@ export interface AgentPluginsOptions {
   timeoutMs?: number
 }
 
-const MARKETPLACE = 'termo'
-const PLUGIN = 'termo-status'
-const PLUGIN_ID = `${PLUGIN}@${MARKETPLACE}`
+interface Plugin {
+  agent: Agent
+  marketplace: string
+  plugin: string
+}
+
+/**
+ * The skill for Codex has a marketplace of its own. Codex updates by itself what
+ * is installed when the version in the folder of a marketplace changes: in the
+ * same one, installing the skill could change the hooks and ask for a new approval.
+ */
+const PLUGINS: Record<PluginName, Plugin> = {
+  claude: { agent: 'claude', marketplace: 'termo', plugin: 'termo-status' },
+  codex: { agent: 'codex', marketplace: 'termo', plugin: 'termo-status' },
+  'codex-services': { agent: 'codex', marketplace: 'termo-services', plugin: 'termo-services' }
+}
+
+const idOf = (name: PluginName) => `${PLUGINS[name].plugin}@${PLUGINS[name].marketplace}`
 
 /**
  * Codex lists only our marketplace. For all of them, a person signed in with
  * ChatGPT waits for the whole catalog of OpenAI, which may take minutes.
  */
-const LIST: Record<Agent, string[]> = {
-  claude: ['plugin', 'list', '--json'],
-  codex: ['plugin', 'list', '--marketplace', MARKETPLACE, '--json']
-}
+const listOf = (name: PluginName) =>
+  name === 'claude'
+    ? ['plugin', 'list', '--json']
+    : ['plugin', 'list', '--marketplace', PLUGINS[name].marketplace, '--json']
 
 /**
- * Of the plugins, not of Termo. Change the one of an agent whenever a file of
- * its plugin changes, and only then: any difference makes Codex ask the person
+ * Of the plugins, not of Termo. Change the one of a plugin whenever a file of it
+ * changes, and only then: any difference in the hooks makes Codex ask the person
  * for a new approval.
  */
-export const PLUGIN_VERSIONS: Record<Agent, string> = { claude: '1.1.0', codex: '1.0.0' }
+export const PLUGIN_VERSIONS: Record<PluginName, string> = {
+  claude: '1.2.0',
+  codex: '1.0.0',
+  'codex-services': '1.0.0'
+}
 
 const AGENT_NAMES: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex' }
 
@@ -94,36 +114,48 @@ function hooksOf(agent: Agent): object {
   return { hooks: Object.fromEntries(groups), ...(agent === 'claude' && { modules: [LIMITS_MODULE] }) }
 }
 
-/** The files of the marketplace of `agent`, by relative path. The same bytes every time. */
-export function pluginFiles(agent: Agent): Record<string, string> {
-  const manifest = { name: PLUGIN, version: PLUGIN_VERSIONS[agent], description: 'Mostra no Termo o status do agent' }
+const DESCRIPTIONS: Record<PluginName, string> = {
+  claude: 'Mostra no Termo o status do agent e ensina o agent a usar os serviços do Termo',
+  codex: 'Mostra no Termo o status do agent',
+  'codex-services': 'Ensina o Codex a usar os serviços do Termo'
+}
+
+/** The files of the marketplace of a plugin, by relative path. The same bytes every time. */
+export function pluginFiles(name: PluginName): Record<string, string> {
+  const { agent, marketplace, plugin } = PLUGINS[name]
+  const description = DESCRIPTIONS[name]
+  const manifest = { name: plugin, version: PLUGIN_VERSIONS[name], description }
   const files: Record<string, object> =
     agent === 'claude'
       ? {
           '.claude-plugin/marketplace.json': {
-            name: MARKETPLACE,
+            name: marketplace,
             owner: { name: 'Termo' },
-            plugins: [{ name: PLUGIN, source: `./${PLUGIN}`, description: manifest.description }]
+            plugins: [{ name: plugin, source: `./${plugin}`, description }]
           },
-          [`${PLUGIN}/.claude-plugin/plugin.json`]: manifest
+          [`${plugin}/.claude-plugin/plugin.json`]: manifest
         }
       : {
           '.agents/plugins/marketplace.json': {
-            name: MARKETPLACE,
+            name: marketplace,
             plugins: [
               {
-                name: PLUGIN,
-                source: { source: 'local', path: `./${PLUGIN}` },
+                name: plugin,
+                source: { source: 'local', path: `./${plugin}` },
                 policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
                 category: 'Productivity'
               }
             ]
           },
-          [`${PLUGIN}/.codex-plugin/plugin.json`]: manifest
+          [`${plugin}/.codex-plugin/plugin.json`]: {
+            ...manifest,
+            ...(name === 'codex-services' && { skills: './skills/' })
+          }
         }
-  files[`${PLUGIN}/hooks/hooks.json`] = hooksOf(agent)
+  if (name !== 'codex-services') files[`${plugin}/hooks/hooks.json`] = hooksOf(agent)
   const texts = Object.entries(files).map(([path, value]) => [path, `${JSON.stringify(value, null, 2)}\n`])
-  if (agent === 'claude') texts.push([join(PLUGIN, 'hooks', LIMITS_MODULE), LIMITS_SOURCE])
+  if (name === 'claude') texts.push([join(plugin, 'hooks', LIMITS_MODULE), LIMITS_SOURCE])
+  if (name !== 'codex') texts.push([`${plugin}/skills/${SKILL_NAMES[agent]}/SKILL.md`, servicesSkill(agent)])
   return Object.fromEntries(texts)
 }
 
@@ -158,7 +190,7 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
   const env = Object.fromEntries(Object.entries(options.env).filter(([name]) => !name.startsWith('TERMO_')))
   const active = loadActive(dataDir)
 
-  const folderOf = (agent: Agent) => join(dataDir, 'agent-plugins', agent)
+  const folderOf = (name: PluginName) => join(dataDir, 'agent-plugins', name)
   const run = (agent: Agent, args: string[], talk?: Talk) =>
     talk
       ? runInShell([agent, ...args], { ...env, ...NO_REMOTE_CONTROL }, Math.min(timeoutMs, TRUST_TIMEOUT_MS), talk)
@@ -192,13 +224,14 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
     return failure('agent_failed', line ? `Erro do ${name}: ${line}` : `O ${name} não concluiu a operação.`)
   }
 
-  async function inspect(agent: Agent): Promise<Inspection> {
-    const output = await run(agent, LIST[agent])
+  async function inspect(name: PluginName): Promise<Inspection> {
+    const { agent } = PLUGINS[name]
+    const output = await run(agent, listOf(name))
     const failed = failureOf(agent, output)
     if (failed) return { ...failed, present: output.started && failed.code !== 'agent_not_found' }
     try {
-      const plugin = findPlugin(agent, JSON.parse(output.stdout))
-      if (!plugin?.enabled) setActive(agent, false)
+      const plugin = findPlugin(name, JSON.parse(output.stdout))
+      if (!plugin?.enabled && name === agent) setActive(agent, false)
       return { ok: true, plugin }
     } catch {
       const message = `O ${AGENT_NAMES[agent]} deu uma resposta que o Termo não entende.`
@@ -210,24 +243,26 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
   function isOurs({ folder }: Installed): boolean {
     if (folder === undefined) return true
     try {
-      return realpathSync(folder) === realpathSync(join(folderOf('claude'), PLUGIN))
+      return realpathSync(folder) === realpathSync(join(folderOf('claude'), PLUGINS.claude.plugin))
     } catch {
       return false
     }
   }
 
-  async function stateOf(agent: Agent): Promise<PluginState> {
-    const found = await inspect(agent)
+  async function stateOf(name: PluginName): Promise<PluginState> {
+    // Only the hooks give notices.
+    const works = () => name !== 'codex-services' && active.has(name)
+    const found = await inspect(name)
     if (!found.ok) {
       if (found.code === 'agent_not_found') return 'absent'
       // Nothing is known now: a slow shell does not undo what was seen to work.
-      return active.has(agent) ? 'active' : found.present ? 'available' : 'absent'
+      return works() ? 'active' : found.present ? 'available' : 'absent'
     }
     const { plugin } = found
     if (!plugin?.enabled) return 'available'
-    if (plugin.version !== PLUGIN_VERSIONS[agent] || !isOurs(plugin)) return 'outdated'
-    if (agent === 'codex' && (await needsApproval())) return 'needs-approval'
-    return active.has(agent) ? 'active' : 'installed'
+    if (plugin.version !== PLUGIN_VERSIONS[name] || !isOurs(plugin)) return 'outdated'
+    if (name === 'codex' && (await needsApproval())) return 'needs-approval'
+    return works() ? 'active' : 'installed'
   }
 
   /** False if Codex does not tell. */
@@ -273,22 +308,22 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
     return answered
   }
 
-  async function install(agent: Agent): Promise<Result<void>> {
-    const before = await inspect(agent)
+  async function install(name: PluginName): Promise<Result<void>> {
+    const before = await inspect(name)
     if (!before.ok) return failure(before.code, before.message)
     try {
-      writeFiles(dataDir, folderOf(agent), pluginFiles(agent))
+      writeFiles(dataDir, folderOf(name), pluginFiles(name))
     } catch (error) {
       console.error('Não foi possível gravar os arquivos do plugin:', error)
       return failure('write_failed', 'Não foi possível gravar os arquivos do plugin.')
     }
-    const failed = await (agent === 'claude' ? installInClaude(before.plugin) : installInCodex(before.plugin))
+    const failed = await (name === 'claude' ? installInClaude(before.plugin) : installInCodex(name, before.plugin))
     if (failed) return failed
 
-    const after = await inspect(agent)
+    const after = await inspect(name)
     if (!after.ok) return failure(after.code, after.message)
-    if (after.plugin?.enabled && after.plugin.version === PLUGIN_VERSIONS[agent]) return done
-    return failure('not_confirmed', `O ${AGENT_NAMES[agent]} não confirmou a instalação.`)
+    if (after.plugin?.enabled && after.plugin.version === PLUGIN_VERSIONS[name]) return done
+    return failure('not_confirmed', `O ${AGENT_NAMES[PLUGINS[name].agent]} não confirmou a instalação.`)
   }
 
   async function installInClaude(plugin: Installed | undefined): Promise<Failure | undefined> {
@@ -296,39 +331,43 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
     const moved = plugin !== undefined && !isOurs(plugin)
     const failed =
       (await command('claude', 'marketplace', 'add', folderOf('claude'))) ??
-      (moved ? await command('claude', 'uninstall', PLUGIN_ID) : undefined)
+      (moved ? await command('claude', 'uninstall', idOf('claude')) : undefined)
     if (failed) return failed
-    if (!plugin || moved) return command('claude', 'install', PLUGIN_ID)
+    if (!plugin || moved) return command('claude', 'install', idOf('claude'))
     if (plugin.version !== PLUGIN_VERSIONS.claude) {
-      const notUpdated = await command('claude', 'update', PLUGIN_ID)
+      const notUpdated = await command('claude', 'update', idOf('claude'))
       if (notUpdated) return notUpdated
     }
-    return plugin.enabled ? undefined : command('claude', 'enable', PLUGIN_ID)
+    return plugin.enabled ? undefined : command('claude', 'enable', idOf('claude'))
   }
 
-  async function installInCodex(plugin: Installed | undefined): Promise<Failure | undefined> {
-    const add = () => command('codex', 'marketplace', 'add', folderOf('codex'))
+  async function installInCodex(
+    name: Exclude<PluginName, 'claude'>,
+    plugin: Installed | undefined
+  ): Promise<Failure | undefined> {
+    const add = () => command('codex', 'marketplace', 'add', folderOf(name))
     let failed = await add()
     if (failed && /different source/i.test(failed.message)) {
       // The plugin first, or it would stay behind in the configuration.
       failed =
-        (plugin && (await command('codex', 'remove', PLUGIN_ID))) ??
-        (await command('codex', 'marketplace', 'remove', MARKETPLACE)) ??
+        (plugin && (await command('codex', 'remove', idOf(name)))) ??
+        (await command('codex', 'marketplace', 'remove', PLUGINS[name].marketplace)) ??
         (await add())
     }
     // Copies the files again and enables the plugin, also when it is there.
-    return failed ?? command('codex', 'add', PLUGIN_ID)
+    return failed ?? command('codex', 'add', idOf(name))
   }
 
-  async function remove(agent: Agent): Promise<Result<void>> {
-    const found = await inspect(agent)
+  async function remove(name: PluginName): Promise<Result<void>> {
+    const { agent } = PLUGINS[name]
+    const found = await inspect(name)
     if (!found.ok) return failure(found.code, found.message)
     if (found.plugin) {
-      const failed = await command(agent, agent === 'claude' ? 'uninstall' : 'remove', PLUGIN_ID)
+      const failed = await command(agent, agent === 'claude' ? 'uninstall' : 'remove', idOf(name))
       if (failed) return failed
-      setActive(agent, false)
+      if (name === agent) setActive(agent, false)
     }
-    const failed = await command(agent, 'marketplace', 'remove', MARKETPLACE)
+    const failed = await command(agent, 'marketplace', 'remove', PLUGINS[name].marketplace)
     // It was already gone.
     if (failed && !/not found in configuration|not configured or installed/i.test(failed.message)) return failed
     return done
@@ -354,7 +393,7 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
     // The command of the hooks has no version for it yet.
     const refused = async () => failure('unsupported', 'Os avisos dos agents ainda não funcionam no Windows.')
     return {
-      states: async () => ({ claude: 'absent', codex: 'absent' }),
+      states: async () => ({ claude: 'absent', codex: 'absent', 'codex-services': 'absent' }),
       install: refused,
       remove: refused,
       markActive: () => {},
@@ -363,13 +402,14 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
   }
   return {
     async states() {
-      const [claude, codex] = await Promise.all(
-        (['claude', 'codex'] as const).map((agent) => inLine(agent, 'state', () => stateOf(agent)))
-      )
-      return { claude: claude!, codex: codex! }
+      const [claude, [codex, services]] = await Promise.all([
+        inLine('claude', 'state', () => stateOf('claude')),
+        inLine('codex', 'state', () => Promise.all([stateOf('codex'), stateOf('codex-services')]))
+      ])
+      return { claude, codex, 'codex-services': services }
     },
-    install: (agent) => inLine(agent, 'install', () => install(agent)),
-    remove: (agent) => inLine(agent, 'remove', () => remove(agent)),
+    install: (name) => inLine(PLUGINS[name].agent, `install ${name}`, () => install(name)),
+    remove: (name) => inLine(PLUGINS[name].agent, `remove ${name}`, () => remove(name)),
     markActive: (agent) => setActive(agent, true),
     codexLimits
   }
@@ -389,14 +429,14 @@ function parseObject(text: string): Json | undefined {
 }
 
 /** Throws if the list has another format. */
-function findPlugin(agent: Agent, list: unknown): Installed | undefined {
-  const entries = agent === 'claude' ? list : (list as Json | null)?.['installed']
+function findPlugin(name: PluginName, list: unknown): Installed | undefined {
+  const entries = name === 'claude' ? list : (list as Json | null)?.['installed']
   if (!Array.isArray(entries)) throw new Error('unknown format')
   const found = entries.filter(isObject).find((entry) =>
-    agent === 'claude'
+    name === 'claude'
       ? // The person may also have it in one project, which is not ours to change.
-        entry['id'] === PLUGIN_ID && (entry['scope'] ?? 'user') === 'user'
-      : entry['pluginId'] === PLUGIN_ID && entry['installed'] !== false
+        entry['id'] === idOf(name) && (entry['scope'] ?? 'user') === 'user'
+      : entry['pluginId'] === idOf(name) && entry['installed'] !== false
   )
   if (!found) return undefined
   const folder = found['readFromFolder']
@@ -413,7 +453,7 @@ function hooksIn(answer: Json): Json[] {
   return (Array.isArray(data) ? data : [])
     .flatMap((entry: unknown) => (isObject(entry) && Array.isArray(entry['hooks']) ? entry['hooks'] : []))
     .filter(isObject)
-    .filter((hook) => hook['pluginId'] === PLUGIN_ID)
+    .filter((hook) => hook['pluginId'] === idOf('codex'))
 }
 
 /** The last line with text, short enough for a card. */

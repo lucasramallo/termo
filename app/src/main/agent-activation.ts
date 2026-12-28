@@ -1,7 +1,7 @@
 // Which notices show that the plugin of an agent works as it is now: an agent
 // goes on with the hooks that it started with after they are removed.
 
-import type { PluginStates, Result } from '../shared/api'
+import type { PluginName, PluginStates, Result } from '../shared/api'
 import type { DaemonEvent, EngineSnapshot, Session } from '../shared/protocol'
 import { type Agent, type AgentPlugins, reportingAgent } from './agent-plugins'
 
@@ -10,7 +10,7 @@ export interface AgentActivationOptions {
   /** Once for each agent, after its state was asked for or its plugin changed. */
   onActive(agent: Agent): void
   /** After each change of a plugin, whether it worked or not. */
-  onChange(agent: Agent, change: 'install' | 'remove', worked: boolean): void
+  onChange(name: PluginName, change: 'install' | 'remove', worked: boolean): void
 }
 
 export class AgentActivation {
@@ -30,19 +30,20 @@ export class AgentActivation {
     return this.options.plugins.states()
   }
 
-  async install(agent: Agent): Promise<Result<void>> {
-    return this.changed(agent, 'install', await this.options.plugins.install(agent))
+  async install(name: PluginName): Promise<Result<void>> {
+    return this.changed(name, 'install', await this.options.plugins.install(name))
   }
 
-  async remove(agent: Agent): Promise<Result<void>> {
-    return this.changed(agent, 'remove', await this.options.plugins.remove(agent))
+  async remove(name: PluginName): Promise<Result<void>> {
+    return this.changed(name, 'remove', await this.options.plugins.remove(name))
   }
 
-  private changed(agent: Agent, change: 'install' | 'remove', result: Result<void>): Result<void> {
-    this.options.onChange(agent, change, result.ok)
-    if (!result.ok) return result
-    for (const [id, name] of this.running) if (name === agent) this.old.add(id)
-    this.told.delete(agent)
+  private changed(name: PluginName, change: 'install' | 'remove', result: Result<void>): Result<void> {
+    this.options.onChange(name, change, result.ok)
+    // The one of the services has no hooks.
+    if (!result.ok || name === 'codex-services') return result
+    for (const [id, agent] of this.running) if (agent === name) this.old.add(id)
+    this.told.delete(name)
     return result
   }
 

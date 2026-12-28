@@ -124,6 +124,7 @@ describe('ipc', () => {
     [channels.setSettings, [{ codexOwnProcess: 1 }]],
     [channels.installPlugin, []],
     [channels.installPlugin, ['shell']],
+    [channels.installPlugin, ['claude-services']],
     [channels.removePlugin, ['Claude']],
     [channels.removePlugin, [['codex']]],
     [channels.createSession, [{ projectId: 'p', kind: 'service', cols: 80, rows: 24 }]],
@@ -187,11 +188,13 @@ describe('ipc', () => {
     await expect(invoke(channels.pluginStates)).resolves.toEqual({ ok: true, value: states })
     await invoke(channels.installPlugin, 'claude', 'x')
     await invoke(channels.removePlugin, 'codex')
+    await invoke(channels.installPlugin, 'codex-services')
     await invoke(channels.setSettings, { codexOwnProcess: false, extra: 1 })
     expect(calls).toEqual([
       ['states'],
       ['install', 'claude'],
       ['remove', 'codex'],
+      ['install', 'codex-services'],
       ['request', 'settings.set', { codexOwnProcess: false }]
     ])
   })

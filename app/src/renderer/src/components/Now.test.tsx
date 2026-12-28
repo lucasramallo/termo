@@ -247,7 +247,7 @@ describe('Agora', () => {
       await enter()
       expect(outline()).toContain('deploy')
       expect(now().getByRole('status').textContent).toBe('Verificando os avisos dos agents…')
-      await act(async () => reply.resolve({ ok: true, value: { claude: 'available', codex: 'absent' } }))
+      await act(async () => reply.resolve({ ok: true, value: { claude: 'available', codex: 'absent', 'codex-services': 'absent' } }))
       expect(now().queryByRole('status')).toBeNull()
       expect(cards()).toHaveLength(1)
       act(() => store.actions.selectProject('api'))
@@ -316,8 +316,12 @@ describe('Agora', () => {
         termo.activate('claude')
         termo.activate('codex')
       })
-      await act(async () => reply.resolve({ ok: true, value: { claude: 'installed', codex: 'available' } }))
-      expect(store.getState().plugins.states).toEqual({ claude: 'active', codex: 'available' })
+      await act(async () => reply.resolve({ ok: true, value: { claude: 'installed', codex: 'available', 'codex-services': 'available' } }))
+      expect(store.getState().plugins.states).toEqual({
+        claude: 'active',
+        codex: 'available',
+        'codex-services': 'available'
+      })
     })
 
     it('shows the error in the card, and tries again', async () => {
@@ -414,6 +418,34 @@ describe('Agora', () => {
       await user.click(toggle())
       expect(termo.settings).toEqual({ codexOwnProcess: true })
       expect(dialog().getByRole('button', { name: 'Ativar: Codex' })).toBeTruthy()
+    })
+
+    it('offers the services of Codex apart from its notices', async () => {
+      termo.plugins = { claude: 'absent', codex: 'active' }
+      termo.codexServices = 'available'
+      await open()
+      await openSettings()
+      const row = () => dialog().getByText('Serviços pelo Codex').closest('li')!
+      expect(row().textContent).toMatch(/Opcional e separado dos avisos.*sua autorização.*~\/\.codex/)
+      await user.click(dialog().getByRole('button', { name: 'Ativar: Serviços pelo Codex' }))
+      expect(termo.called('installPlugin')).toEqual([['codex-services']])
+      expect(row().textContent).toContain('Vale para sessões novas do Codex.')
+      expect(dialog().getByText('Ativos.')).toBeTruthy()
+
+      // Without a process of its own it cannot reach Termo.
+      await user.click(toggle())
+      expect(row().textContent).toContain('sem efeito enquanto o processo próprio estiver desligado')
+      await user.click(dialog().getByRole('button', { name: 'Remover: Serviços pelo Codex' }))
+      const confirmation = screen.getByRole('dialog', { name: /^Remover os serviços pelo Codex\?.*avisos do Codex/ })
+      await user.click(within(confirmation).getByRole('button', { name: 'Remover' }))
+      expect(termo.called('removePlugin')).toEqual([['codex-services']])
+      expect(row().textContent).toContain('Precisa do processo próprio.')
+      expect(dialog().queryByRole('button', { name: /Serviços pelo Codex/ })).toBeNull()
+      await user.click(toggle())
+      termo.codexServices = 'outdated'
+      await user.click(dialog().getByRole('button', { name: 'Verificar de novo' }))
+      expect(dialog().getByRole('button', { name: 'Atualizar: Serviços pelo Codex' })).toBeTruthy()
+      expect(row().textContent).toContain('sem mudar os avisos')
     })
 
     it('puts the switch back when it is not saved, and says why', async () => {

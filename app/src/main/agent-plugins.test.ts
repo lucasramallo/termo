@@ -14,9 +14,11 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PluginName } from '../shared/api'
 import type { Session } from '../shared/protocol'
 import { type Agent, createAgentPlugins, PLUGIN_VERSIONS, pluginFiles, reportingAgent } from './agent-plugins'
 import { isAlive, unix, until } from './test-support/engine'
+import { SKILL_NAMES } from './services-skill'
 import { FAKE_AGENT } from './test-support/fake-agent'
 
 it('takes for a notice of the hooks only the status of an agent that runs', () => {
@@ -68,14 +70,29 @@ describe('the files of the plugins', () => {
   })
 
   it('change only with the version, since Codex asks for a new approval', () => {
-    const digest = (agent: Agent) => createHash('sha256').update(JSON.stringify(pluginFiles(agent))).digest('hex')
+    const digest = (name: PluginName) => createHash('sha256').update(JSON.stringify(pluginFiles(name))).digest('hex')
     // If this fails, everybody will have to approve the hooks again in `/hooks`.
     // If that is intended, change the one in PLUGIN_VERSIONS too, or nobody gets the update.
-    expect([PLUGIN_VERSIONS, digest('claude'), digest('codex')]).toEqual([
-      { claude: '1.1.0', codex: '1.0.0' },
-      '783a169fb59b18f85540a23636de59524ea6dad71272ba4a1c3c235c05c82c10',
-      'a80d315a1aff08f68cf2c8b1db760f1b7407e34aa391fbbf6e3d2aa6d1e1bd1b'
+    expect([PLUGIN_VERSIONS, digest('claude'), digest('codex'), digest('codex-services')]).toEqual([
+      { claude: '1.2.0', codex: '1.0.0', 'codex-services': '1.0.0' },
+      '5918fdd28a9453e374792672ab988e7ece1784c7ec3222ad867830a1022896ce',
+      'a80d315a1aff08f68cf2c8b1db760f1b7407e34aa391fbbf6e3d2aa6d1e1bd1b',
+      'cc29f0fb64494f1296e29334d163a1055075bb261c6c5ccb849482134121d977'
     ])
+  })
+
+  it('keep the skill for Codex in a marketplace of its own, without hooks', () => {
+    const files = pluginFiles('codex-services')
+    const skill = `termo-services/skills/${SKILL_NAMES.codex}/SKILL.md`
+    const manifest = 'termo-services/.codex-plugin/plugin.json'
+    expect(Object.keys(files)).toEqual(['.agents/plugins/marketplace.json', manifest, skill])
+    expect(JSON.parse(files['.agents/plugins/marketplace.json']!)).toMatchObject({
+      name: 'termo-services',
+      plugins: [{ name: 'termo-services', source: { source: 'local', path: './termo-services' } }]
+    })
+    expect(JSON.parse(files[manifest]!)).toMatchObject({ name: 'termo-services', skills: './skills/' })
+    expect(Object.keys(pluginFiles('codex')).filter((path) => path.includes('skills'))).toEqual([])
+    expect(Object.keys(pluginFiles('claude'))).toContain('termo-status/skills/termo-services/SKILL.md')
   })
 })
 
@@ -107,8 +124,15 @@ describe.runIf(unix)('createAgentPlugins', () => {
   const forget = () => rmSync(join(home, 'calls'), { force: true })
   const behave = (behavior: object) => writeFileSync(join(home, 'behave'), JSON.stringify(behavior))
   const state = (agent: Agent) => JSON.parse(readFileSync(join(home, `state-${agent}`), 'utf8'))
+  /** What an agent that copies the plugins has of them, and when it was written. */
+  const copyOf = (plugin: string) => {
+    const dir = join(home, '.codex/plugins/cache', plugin)
+    return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .sort()
+      .map((name) => [name, statSync(join(dir, name)).ino])
+  }
   const setState = (agent: Agent, value: object) => writeFileSync(join(home, `state-${agent}`), JSON.stringify(value))
-  const folder = (agent: Agent) => join(dataDir, 'agent-plugins', agent)
+  const folder = (name: PluginName) => join(dataDir, 'agent-plugins', name)
   const plugins = (options: Partial<Parameters<typeof createAgentPlugins>[0]> = {}) =>
     createAgentPlugins({ dataDir, env, ...options })
   const ok = { ok: true, value: undefined }
@@ -147,25 +171,25 @@ describe.runIf(unix)('createAgentPlugins', () => {
 
   it('installs, tells when it works, and removes', async () => {
     const agents = plugins()
-    expect(await agents.states()).toEqual({ claude: 'available', codex: 'available' })
+    expect(await agents.states()).toEqual({ claude: 'available', codex: 'available', 'codex-services': 'available' })
     expect(await Promise.all([agents.install('claude'), agents.install('codex')])).toEqual([ok, ok])
     expect(changes('claude')).toEqual([
       `plugin marketplace add ${folder('claude')}`,
       'plugin install termo-status@termo'
     ])
     expect(changes('codex')).toEqual([`plugin marketplace add ${folder('codex')}`, 'plugin add termo-status@termo'])
-    expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed' })
+    expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed', 'codex-services': 'available' })
 
     agents.markActive('claude')
-    expect(await agents.states()).toEqual({ claude: 'active', codex: 'installed' })
+    expect(await agents.states()).toEqual({ claude: 'active', codex: 'installed', 'codex-services': 'available' })
     // Also after the app is opened again.
-    expect(await plugins().states()).toEqual({ claude: 'active', codex: 'installed' })
+    expect(await plugins().states()).toEqual({ claude: 'active', codex: 'installed', 'codex-services': 'available' })
 
     forget()
     expect(await Promise.all([agents.remove('claude'), agents.remove('codex')])).toEqual([ok, ok])
     expect(changes('claude')).toEqual(['plugin uninstall termo-status@termo', 'plugin marketplace remove termo'])
     expect(changes('codex')).toEqual(['plugin remove termo-status@termo', 'plugin marketplace remove termo'])
-    expect(await agents.states()).toEqual({ claude: 'available', codex: 'available' })
+    expect(await agents.states()).toEqual({ claude: 'available', codex: 'available', 'codex-services': 'available' })
 
     // It has to be seen working again.
     await agents.install('claude')
@@ -198,7 +222,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
       agents.markActive(agent)
       expect(await agents.install(agent)).toEqual(ok)
     }
-    expect(await agents.states()).toEqual({ claude: 'active', codex: 'active' })
+    expect(await agents.states()).toEqual({ claude: 'active', codex: 'active', 'codex-services': 'available' })
   })
 
   it('updates another version', async () => {
@@ -207,12 +231,12 @@ describe.runIf(unix)('createAgentPlugins', () => {
       await agents.install(agent)
       setState(agent, { ...state(agent), plugin: { version: '0.9.0', enabled: true } })
     }
-    expect(await agents.states()).toEqual({ claude: 'outdated', codex: 'outdated' })
+    expect(await agents.states()).toEqual({ claude: 'outdated', codex: 'outdated', 'codex-services': 'available' })
     forget()
     expect(await Promise.all([agents.install('claude'), agents.install('codex')])).toEqual([ok, ok])
     expect(changes('claude')).toContain('plugin update termo-status@termo')
     expect(changes('codex')).toContain('plugin add termo-status@termo')
-    expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed' })
+    expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed', 'codex-services': 'available' })
   })
 
   it('takes the place of a plugin from another data directory', async () => {
@@ -239,9 +263,9 @@ describe.runIf(unix)('createAgentPlugins', () => {
       agents.markActive(agent)
       setState(agent, { ...state(agent), plugin: { ...state(agent).plugin, enabled: false } })
     }
-    expect(await agents.states()).toEqual({ claude: 'available', codex: 'available' })
+    expect(await agents.states()).toEqual({ claude: 'available', codex: 'available', 'codex-services': 'available' })
     expect(await Promise.all([agents.install('claude'), agents.install('codex')])).toEqual([ok, ok])
-    expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed' })
+    expect(await agents.states()).toEqual({ claude: 'installed', codex: 'installed', 'codex-services': 'available' })
   })
 
   it('does not make Codex download its catalog', async () => {
@@ -250,7 +274,74 @@ describe.runIf(unix)('createAgentPlugins', () => {
     await agents.states()
     await agents.remove('codex')
     const lists = calls('codex').filter((call) => call.startsWith('plugin list'))
-    expect(new Set(lists)).toEqual(new Set(['plugin list --marketplace termo --json']))
+    expect(new Set(lists)).toEqual(
+      new Set(['plugin list --marketplace termo --json', 'plugin list --marketplace termo-services --json'])
+    )
+  })
+
+  describe('the services in Codex', () => {
+    it('come and go without touching the notices', async () => {
+      const agents = plugins()
+      await agents.install('codex')
+      agents.markActive('codex')
+      const codex = { ...state('codex') }
+      const copy = copyOf('termo')
+      const inodes = () => Object.keys(pluginFiles('codex')).map((name) => statSync(join(folder('codex'), name)).ino)
+      const written = inodes()
+      expect((await agents.states())['codex-services']).toBe('available')
+
+      forget()
+      expect(await agents.install('codex-services')).toEqual(ok)
+      expect(changes('codex')).toEqual([
+        `plugin marketplace add ${folder('codex-services')}`,
+        'plugin add termo-services@termo-services'
+      ])
+      expect(await agents.states()).toMatchObject({ codex: 'active', 'codex-services': 'installed' })
+      const skill = join(home, '.codex/plugins/cache/termo-services/termo-services/skills', SKILL_NAMES.codex, 'SKILL.md')
+      expect(existsSync(skill)).toBe(true)
+
+      forget()
+      expect(await agents.remove('codex-services')).toEqual(ok)
+      expect(changes('codex')).toEqual([
+        'plugin remove termo-services@termo-services',
+        'plugin marketplace remove termo-services'
+      ])
+      expect(await agents.states()).toMatchObject({ codex: 'active', 'codex-services': 'available' })
+      expect([state('codex'), copyOf('termo'), inodes()]).toEqual([codex, copy, written])
+    })
+
+    it('do not depend on the notices', async () => {
+      const agents = plugins()
+      await agents.install('codex-services')
+      expect(await agents.states()).toMatchObject({ codex: 'available', 'codex-services': 'installed' })
+      expect(existsSync(folder('codex'))).toBe(false)
+      await agents.install('codex')
+      await agents.remove('codex')
+      expect(await agents.states()).toMatchObject({ codex: 'available', 'codex-services': 'installed' })
+    })
+
+    it('update another version, enable a disabled one, and move from another data directory', async () => {
+      const agents = plugins()
+      await plugins({ dataDir: join(home, 'old') }).install('codex-services')
+      expect(await agents.install('codex-services')).toEqual(ok)
+      expect(state('codex').services.marketplace).toBe(folder('codex-services'))
+      const change = (plugin: object) =>
+        setState('codex', { services: { marketplace: folder('codex-services'), plugin } })
+      for (const [plugin, shown] of [
+        [{ version: '0.9.0', enabled: true }, 'outdated'],
+        [{ version: PLUGIN_VERSIONS['codex-services'], enabled: false }, 'available']
+      ] as const) {
+        change(plugin)
+        expect((await agents.states())['codex-services']).toBe(shown)
+        expect(await agents.install('codex-services')).toEqual(ok)
+        expect((await agents.states())['codex-services']).toBe('installed')
+      }
+    })
+
+    it('tell what Codex answered when it fails', async () => {
+      behave({ fail: { 'plugin add termo-services@termo-services': 'no space left' } })
+      expect(await plugins().install('codex-services')).toMatchObject({ message: 'Erro do Codex: no space left' })
+    })
   })
 
   it('leaves alone a plugin that is only in a project', async () => {
@@ -349,7 +440,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
   it('tells when an agent does not exist', async () => {
     rmSync(join(home, 'bin', 'codex'))
     const agents = plugins()
-    expect(await agents.states()).toEqual({ claude: 'available', codex: 'absent' })
+    expect(await agents.states()).toEqual({ claude: 'available', codex: 'absent', 'codex-services': 'absent' })
     const missing = { ok: false, code: 'agent_not_found', message: 'O Codex não foi encontrado.' }
     expect(await agents.install('codex')).toEqual(missing)
     expect(await agents.remove('codex')).toEqual(missing)
@@ -401,9 +492,9 @@ describe.runIf(unix)('createAgentPlugins', () => {
     await agents.install('claude')
     agents.markActive('claude')
     behave({ fail: { 'plugin list --json': 'busy', 'plugin list --marketplace termo --json': 'busy' } })
-    expect(await agents.states()).toEqual({ claude: 'active', codex: 'available' })
+    expect(await agents.states()).toEqual({ claude: 'active', codex: 'available', 'codex-services': 'available' })
     behave({ print: { 'plugin list --json': 'not json' } })
-    expect(await agents.states()).toEqual({ claude: 'active', codex: 'available' })
+    expect(await agents.states()).toEqual({ claude: 'active', codex: 'available', 'codex-services': 'available' })
     behave({})
     expect((await agents.states()).claude).toBe('active')
   })
@@ -444,7 +535,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
 
   it('asks both agents at the same time', async () => {
     behave({ meet: true })
-    expect(await plugins().states()).toEqual({ claude: 'available', codex: 'available' })
+    expect(await plugins().states()).toEqual({ claude: 'available', codex: 'available', 'codex-services': 'available' })
   })
 
   it('gives the commands the environment of the app without the variables of Termo', async () => {
@@ -471,7 +562,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
 
   it('tells when the shell does not run commands', async () => {
     const agents = plugins({ env: { ...env, SHELL: '/nonexistent/shell' } })
-    expect(await agents.states()).toEqual({ claude: 'absent', codex: 'absent' })
+    expect(await agents.states()).toEqual({ claude: 'absent', codex: 'absent', 'codex-services': 'absent' })
     expect(await agents.install('claude')).toMatchObject({ ok: false, code: 'shell_failed' })
   })
 
@@ -484,7 +575,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
 
   it('runs nothing on Windows', async () => {
     const agents = plugins({ platform: 'win32' })
-    expect(await agents.states()).toEqual({ claude: 'absent', codex: 'absent' })
+    expect(await agents.states()).toEqual({ claude: 'absent', codex: 'absent', 'codex-services': 'absent' })
     expect(await agents.install('claude')).toMatchObject({ ok: false, code: 'unsupported' })
     expect(lines('calls')).toEqual([])
   })
