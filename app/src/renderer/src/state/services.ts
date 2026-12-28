@@ -54,6 +54,27 @@ export function nameFromCommand(command: string): string {
   return [...name].slice(0, MAX_SERVICE_NAME).join('') || 'serviço'
 }
 
+/** As it is typed. */
+export interface TypedPlace {
+  folder: string
+  port: string
+}
+
+/** What is wrong with it, or what it means. The engine has the same rules. */
+export function readPlace({ folder, port }: TypedPlace): { folder: string; port: number | null } | { problem: string } {
+  const path = folder.trim()
+  // The engine only knows what the folder is when the service starts.
+  if (/^([\\/~]|[a-z]:)/i.test(path) || path.split(/[\\/]/).includes('..')) {
+    return { problem: 'A pasta precisa ficar dentro do projeto. Digite só o caminho a partir dele, como web/api.' }
+  }
+  const number = port.trim()
+  if (number === '') return { folder: path, port: null }
+  if (!/^\d{1,5}$/.test(number) || Number(number) < 1 || Number(number) > 65535) {
+    return { problem: 'A porta precisa ser um número de 1 a 65535.' }
+  }
+  return { folder: path, port: Number(number) }
+}
+
 /** Why a service cannot be like this. The engine has the same rules. */
 export function serviceProblem(name: string, command: string): { field: 'name' | 'command'; message: string } | null {
   const length = (text: string) => [...text.trim()].length

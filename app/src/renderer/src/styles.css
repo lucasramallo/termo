@@ -135,6 +135,8 @@ select {
 }
 [data-status='idle'],
 [data-status='stopped'],
+[data-status='waiting'],
+[data-status='blocked'],
 [data-status='paused'] {
   --status: var(--idle);
 }
@@ -1763,7 +1765,7 @@ dialog[open]:has(> .search) {
   overflow-y: auto;
 }
 /* Adding one is at hand however long the list is. */
-.services header {
+.services > header {
   position: sticky;
   z-index: 1;
   top: 0;
@@ -1825,6 +1827,18 @@ dialog[open]:has(> .search) {
 }
 .service-state[data-status='unhealthy'] {
   color: var(--needs);
+}
+.service-state[data-status='failed'] {
+  color: var(--failed);
+}
+.service-detail {
+  color: var(--ink-3);
+}
+.service-needs {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .service-port {
   border-radius: 4px;
@@ -1888,6 +1902,71 @@ dialog[open]:has(> .search) {
 }
 .service-toggle:hover {
   background: var(--hover);
+}
+/* What is in an environment, apart from the rest by the room around it. */
+.environment + :is(.environment, .other-services) {
+  margin-top: 14px;
+}
+:is(.environment, .environment-lines):focus {
+  outline: 0;
+}
+.environment-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+}
+.environment-name {
+  flex: 1;
+  min-width: 0;
+}
+.environment-header h3 {
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.environment-state {
+  display: block;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 17px;
+}
+.environment-header .secondary {
+  flex: none;
+  height: 32px;
+}
+.environment-header .icon-button {
+  width: 32px;
+  height: 32px;
+}
+.environment > .service-row {
+  border-top: 1px solid var(--line);
+}
+.environment-problems {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.environment-problems li + li {
+  margin-top: 4px;
+}
+.environment-problems strong {
+  color: var(--failed);
+  font-weight: 500;
+}
+.other-services {
+  padding: 8px 0;
+  color: var(--ink-4);
+  font-size: 12px;
+}
+.other-services + .service-row {
+  border-top: 1px solid var(--line);
 }
 /* The numbers go under the name, which needs the room more. */
 @container services (max-width: 620px) {
@@ -1965,7 +2044,7 @@ dialog[open]:has(> .search) {
     max-height: none;
     overflow: visible;
   }
-  .services header {
+  .services > header {
     position: static;
     background: none;
   }
@@ -2107,6 +2186,28 @@ dialog[open]:has(> .search) {
 }
 .service-table {
   padding: 14px 10px 6px 18px;
+}
+.service-table header {
+  margin: -7px 0 -3px;
+}
+.service-table .environment-line > th:last-child {
+  padding-right: 0;
+  text-align: left;
+}
+.service-table tbody + tbody .environment-line > th {
+  padding-top: 18px;
+}
+.service-table tbody:has(+ tbody) tr:last-child > :is(th, td) {
+  border-bottom: 0;
+}
+.service-table .environment-header {
+  min-height: 40px;
+}
+.service-table .environment-header .no-action {
+  width: 32px;
+}
+.service-table .environment-problems {
+  margin: 8px 0 4px;
 }
 .service-table .elsewhere {
   margin: 8px 0;
@@ -2251,6 +2352,105 @@ dialog[open]:has(> .search) {
 }
 :is(.new-session, .service-dialog) .error {
   margin-top: 12px;
+}
+
+/* The folder and the port, which most services do not need. */
+.more-options {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 10px 0 0 -12px;
+}
+.service-place {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px;
+  gap: 0 12px;
+}
+.service-place .field {
+  margin-top: 4px;
+}
+.service-place p {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  color: var(--ink-4);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* What is in an environment, with the looks of the list of an area. */
+.environment-dialog {
+  width: 540px;
+}
+.area-projects .choice-filter {
+  flex: none;
+  width: 100%;
+  height: 36px;
+  margin-top: 7px;
+  padding: 0 12px;
+  border: 1px solid #6c6c73;
+  border-radius: 10px;
+  background: var(--raised);
+  appearance: none;
+  cursor: text;
+}
+.area-projects > .choices-list {
+  max-height: 420px;
+}
+.choice-group {
+  overflow: hidden;
+  padding: 8px 10px 2px;
+  color: var(--ink-4);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.choice-needs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 37px);
+  height: 28px;
+  margin: -4px 0 4px 31px;
+  padding: 0 8px 0 6px;
+  border-radius: 8px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.choice-needs:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.choice-needs .icon {
+  flex: none;
+}
+.choice-options {
+  margin: 0 0 8px 37px;
+  padding: 2px 0;
+  border-left: 1px solid var(--line-strong);
+}
+.choice-options label {
+  height: 32px;
+  margin-left: 5px;
+}
+.choice-options p,
+.choice-note {
+  padding: 6px 15px;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.choice-note {
+  padding: 8px 10px;
+}
+.choice-failure {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.choice-failure button {
+  flex: none;
 }
 
 /* Toasts */

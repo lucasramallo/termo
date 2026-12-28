@@ -2,26 +2,29 @@ import { useId, useState } from 'react'
 import { nameFromCommand, sessionOf } from '../state/services'
 import { useStore } from '../state/store'
 import { Modal } from './Modal'
-import { ServiceFields } from './ServiceFields'
+import { intoSight, ServiceFields, type TypedService } from './ServiceFields'
 
-/** Changes the name and the command of a service. */
+/** Changes what a service is. */
 export function ServiceDialog({ id }: { id: string }) {
   const { state, actions } = useStore()
   const service = state.services?.find((service) => service.id === id)
   const titleId = useId()
   const problemId = useId()
   // Only what the person changed: the rest goes on as in the engine.
-  const [typed, setTyped] = useState<{ name?: string; command?: string }>({})
+  const [typed, setTyped] = useState<Partial<TypedService>>({})
   const [problem, setProblem] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   if (!service) return null
-  const { name, command } = { ...service, ...typed }
+  const place = { folder: service.folder ?? '', port: String(service.port ?? '') }
+  const { name, command, folder, port } = { ...service, ...place, ...typed }
   const runs = sessionOf(state.sessions, id)?.status === 'running'
 
   const save = async () => {
     if (saving) return
     setSaving(true)
-    setProblem(await actions.updateService(id, name.trim() || nameFromCommand(command), command))
+    // What is wrong is told again, and seen, even if it is the same.
+    setProblem(null)
+    setProblem(await actions.updateService(id, name.trim() || nameFromCommand(command), command, { folder, port }))
     setSaving(false)
   }
   return (
@@ -40,13 +43,19 @@ export function ServiceDialog({ id }: { id: string }) {
         <ServiceFields
           name={name}
           command={command}
+          folder={folder}
+          port={port}
           autoFocus="name"
           problemId={problem === null ? undefined : problemId}
           onChange={(change) => setTyped({ ...typed, ...change })}
         />
-        {runs && <p className="service-note">Um comando novo vale na próxima vez que o serviço iniciar.</p>}
+        {runs && (
+          <p className="service-note">
+            {state.knowsPlaces ? 'Comando e pasta novos valem' : 'Um comando novo vale'} na próxima vez que o serviço iniciar.
+          </p>
+        )}
         {problem !== null && (
-          <p id={problemId} className="error" role="alert">
+          <p ref={intoSight} id={problemId} className="error" role="alert">
             {problem}
           </p>
         )}

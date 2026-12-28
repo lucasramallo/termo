@@ -61,6 +61,12 @@ export class EngineMirror {
       case 'containers.updated':
         this.known = { ...known, containers: data.containers }
         break
+      case 'environments.updated':
+        this.known = { ...known, environments: data.environments }
+        break
+      case 'environment.progress':
+        this.known = { ...known, environmentProgress: upsert(known.environmentProgress ?? [], data) }
+        break
     }
   }
 
@@ -95,6 +101,13 @@ export class EngineMirror {
     }
     if (now.containers && !same(known.containers, now.containers)) {
       events.push({ event: 'containers.updated', data: { containers: now.containers } })
+    }
+    if (now.environments && !same(known.environments, now.environments)) {
+      events.push({ event: 'environments.updated', data: { environments: now.environments } })
+    }
+    for (const progress of now.environmentProgress ?? []) {
+      const before = known.environmentProgress?.find(({ id }) => id === progress.id)
+      if (!same(before, progress)) events.push({ event: 'environment.progress', data: progress })
     }
     if (now.limits && !same(known.limits, now.limits)) {
       events.push({ event: 'limits.updated', data: { limits: now.limits } })

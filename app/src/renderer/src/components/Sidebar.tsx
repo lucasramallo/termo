@@ -4,6 +4,7 @@ import { exitLabel, folderHint, kindNames, kinds, percentLabel, sessionNotes, sh
 import { knowsAreas, listAreas } from '../state/areas'
 import { showsUnread, waitingCount } from '../state/attention'
 import { highestLimit, useLimitsClock } from '../state/limits'
+import { environmentState, shownEnvironments } from '../state/environments'
 import { serviceStatus } from '../state/services'
 import { ariaKeysOf, hintProps, keysOf } from '../state/shortcuts'
 import {
@@ -126,24 +127,30 @@ function NowButton() {
   )
 }
 
-/** With the highest of the limits, once it is near the end. */
+/** With the highest of the limits, once it is near the end, and a sign if an environment has something that failed. */
 function MonitorButton() {
   const { state, actions } = useStore()
   const { platform } = useStoreContext().api
   const lists = [...(state.limits ?? []), state.codexLimits.limits]
   const now = useLimitsClock(lists)
   const highest = highestLimit(lists, now)
-  const signal = highest && `imite do ${kindNames[highest.agent]} em ${percentLabel(highest.percent)}`
+  const broken = shownEnvironments(state).find((view) => environmentState(view).status === 'failed')
+  const signals = [
+    broken ? `falha no ambiente ${broken.environment.name}` : '',
+    highest ? `limite do ${kindNames[highest.agent]} em ${percentLabel(highest.percent)}` : ''
+  ].filter(Boolean)
+  const signal = signals.join(', ')
   return (
     <button
       className="row now-button"
-      aria-label={signal ? `Monitor, l${signal}` : 'Monitor'}
+      aria-label={signal ? `Monitor, ${signal}` : 'Monitor'}
       aria-current={state.view === 'monitor' ? 'page' : undefined}
-      {...hintProps(signal ? `Monitor. L${signal}` : 'Monitor', 'toggle-monitor', platform)}
+      {...hintProps(signal ? `Monitor. ${signal[0]!.toUpperCase()}${signal.slice(1)}` : 'Monitor', 'toggle-monitor', platform)}
       onClick={actions.openMonitor}
     >
       <Icon name="monitor" size={16} />
       <span className="name">Monitor</span>
+      {broken && <StatusGlyph status="failed" size={14} decorative />}
       {highest && (
         <span className="badge" data-level={highest.level}>
           {percentLabel(highest.percent)}

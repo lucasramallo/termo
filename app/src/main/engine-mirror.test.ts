@@ -98,6 +98,25 @@ describe('EngineMirror', () => {
     expect(mirror.catchUp(snapshot([]))).toEqual([])
   })
 
+  it('tells of the environments, and of those that went on without anybody', () => {
+    const mirror = new EngineMirror()
+    const environments = [{ id: 'e', name: 'Loja', items: [] }]
+    const progress = (phase: 'idle' | 'starting', id = 'e') => ({ id, phase, items: [] })
+    mirror.learn(snapshot([], { environments: [], environmentProgress: [] }))
+    mirror.receive({ event: 'environments.updated', data: { environments } })
+    mirror.receive({ event: 'environment.progress', data: progress('starting') })
+    const same = { environments: structuredClone(environments), environmentProgress: [progress('starting')] }
+    expect(mirror.catchUp(snapshot([], same))).toEqual([])
+    const more = [...environments, { id: 'f', name: 'Blog', items: [] }]
+    const now = { environments: more, environmentProgress: [progress('idle'), progress('idle', 'f')] }
+    expect(mirror.catchUp(snapshot([], now))).toEqual([
+      { event: 'environments.updated', data: { environments: more } },
+      { event: 'environment.progress', data: progress('idle') },
+      { event: 'environment.progress', data: progress('idle', 'f') }
+    ])
+    expect(mirror.catchUp(snapshot([]))).toEqual([])
+  })
+
   it('calls the person again only for what happened meanwhile', () => {
     const mirror = new EngineMirror()
     mirror.learn(snapshot([session(1, calling('needs')), session(2, calling('needs')), session(3)]))

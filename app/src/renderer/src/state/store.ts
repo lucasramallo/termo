@@ -11,6 +11,9 @@ import type {
   ConnectionStatus,
   Container,
   DaemonEvent,
+  Environment,
+  EnvironmentItem,
+  EnvironmentProgress,
   Layout,
   OpenKind,
   PluginName,
@@ -18,6 +21,7 @@ import type {
   Project,
   Result,
   Service,
+  ServicePlace,
   Session,
   Settings,
   TermoApi,
@@ -28,6 +32,8 @@ import { areaExists, areaProblem, followRename, inArea, knowsAreas, lastProject,
 import { nextWaiting } from './attention'
 import { type ContainerLog, createContainerLogs } from './container-logs'
 import { type ContainerVerb, containersOf, isActive as isContainerActive } from './containers'
+import { environmentProblem } from './environment-draft'
+import { environmentsOf, environmentsWith, progressOf, takesPart, viewsOf } from './environments'
 import { createMonitor } from './monitor'
 import {
   clampSplit,
@@ -40,7 +46,7 @@ import {
   showSession,
   swapPanes
 } from './panes'
-import { serviceProblem, servicesOf, sessionOf } from './services'
+import { readPlace, serviceProblem, servicesOf, sessionOf, type TypedPlace } from './services'
 
 const SAVE_DELAY_MS = 300
 const TOAST_MS = 6000
@@ -59,8 +65,11 @@ export type DialogState =
   | { type: 'new-session'; projectId: string; service: boolean }
   | { type: 'close-session'; id: number }
   | { type: 'edit-service'; id: string }
-  /** It is running. */
+  /** It is running, or in an environment. */
   | { type: 'remove-service'; id: string }
+  /** A new one if `id` is null. */
+  | { type: 'environment'; id: string | null }
+  | { type: 'remove-environment'; id: string }
   | { type: 'remove-project'; id: string }
   /** A new one if `area` is null, with `projectId` already in it, if given. `opening` is another each time. */
   | { type: 'area'; area: string | null; projectId: string | null; opening: number }
@@ -99,6 +108,12 @@ interface EngineState {
   services: Service[] | null
   /** Those to show. Empty also for an engine that does not know them. */
   containers: Container[]
+  /** Null for an engine from before them, and where they do not work. */
+  environments: Environment[] | null
+  /** One for each environment, though it may come after it. */
+  environmentProgress: EnvironmentProgress[]
+  /** The engine keeps the folder and the port of a service. */
+  knowsPlaces: boolean
   /** Of Claude Code. Null for an engine from before there were limits. */
   limits: AgentLimits[] | null
 }
@@ -126,6 +141,10 @@ export interface State extends EngineState {
   starting: string[]
   /** What is being done to each container, until it is known to be done. */
   acting: Partial<Record<string, { verb: ContainerVerb }>>
+  /** What was asked to each environment, until it is known to be doing it. */
+  asked: Partial<Record<string, { how: 'start' | 'stop' }>>
+  /** The environment to bring into sight, until it is. */
+  sought: string | null
   /** Of the container that the Painel shows, if it is one. */
   containerLog: ContainerLog | null
   nowGroup: 'status' | 'project'
@@ -171,6 +190,8 @@ const initial: State = {
   logs: {},
   starting: [],
   acting: {},
+  asked: {},
+  sought: null,
   containerLog: null,
   nowGroup: 'status',
   canSaveSettings: false,
@@ -181,6 +202,9 @@ const initial: State = {
   settings: defaultSettings,
   services: null,
   containers: [],
+  environments: null,
+  environmentProgress: [],
+  knowsPlaces: false,
   limits: null,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
   focusedId: null,
@@ -218,21 +242,31 @@ export const showsPanel = ({ services, panels, layout }: State): boolean =>
 /** The panes are on screen, and not another screen or a Painel. */
 export const showsPanes = (state: State): boolean => state.view === 'project' && !showsPanel(state)
 
-/** The service whose log the Painel of the current project shows. */
-export function loggedService(state: State): Service | undefined {
-  if (chosenContainer(state)) return undefined
-  const services = servicesOf(state.services, state.layout.projectId)
-  return services.find(({ id }) => id === state.logs[state.layout.projectId ?? '']) ?? services[0]
+/** All that the Painel of the current project has: its own first, and then what is in its environments. */
+function inPanel(state: State): { services: Service[]; containers: Container[] } {
+  const { projectId } = state.layout
+  const items = environmentsOf(state, projectId).flatMap(({ items }) => items)
+  return {
+    services: [...servicesOf(state.services, projectId), ...items.flatMap(({ service }) => service ?? [])],
+    containers: [...containersOf(state.containers, projectId), ...items.flatMap(({ container }) => container ?? [])]
+  }
 }
 
-const chosenContainer = ({ containers, logs, layout }: State): Container | undefined =>
-  containersOf(containers, layout.projectId).find(({ id }) => id === logs[layout.projectId ?? ''])
+const chosenLog = ({ logs, layout }: State) => logs[layout.projectId ?? '']
+
+/** The service whose log the Painel of the current project shows. */
+export function loggedService(state: State): Service | undefined {
+  const { services, containers } = inPanel(state)
+  const chosen = chosenLog(state)
+  if (containers.some(({ id }) => id === chosen)) return undefined
+  return services.find(({ id }) => id === chosen) ?? services[0]
+}
 
 /** The same, if it is a container. Never both. */
 export function loggedContainer(state: State): Container | undefined {
-  const chosen = chosenContainer(state)
-  if (chosen || loggedService(state)) return chosen
-  return containersOf(state.containers, state.layout.projectId)[0]
+  const { services, containers } = inPanel(state)
+  const chosen = chosenLog(state)
+  return containers.find(({ id }) => id === chosen) ?? (services.length === 0 ? containers[0] : undefined)
 }
 
 /**
@@ -278,6 +312,13 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
       return { ...engine, services: data.services }
     case 'containers.updated':
       return { ...engine, containers: data.containers }
+    case 'environments.updated': {
+      const exists = ({ id }: { id: string }) => data.environments.some((other) => other.id === id)
+      const environmentProgress = engine.environmentProgress.filter(exists)
+      return { ...engine, environments: data.environments, environmentProgress, knowsPlaces: true }
+    }
+    case 'environment.progress':
+      return { ...engine, environmentProgress: upsert(engine.environmentProgress, data) }
     case 'limits.updated':
       return { ...engine, limits: data.limits }
     default:
@@ -286,13 +327,16 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
   }
 }
 
-function targetExists(dialog: DialogState, { projects, sessions, services }: EngineState): boolean {
+function targetExists(dialog: DialogState, { projects, sessions, services, environments }: EngineState): boolean {
   if (dialog.type === 'settings' || dialog.type === 'search' || dialog.type === 'shortcuts') return true
   if (dialog.type === 'update') return true
   if (dialog.type === 'area') return dialog.area === null ? knowsAreas(projects) : areaExists(projects, dialog.area)
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   if (dialog.type === 'edit-service' || dialog.type === 'remove-service') {
     return services?.some(({ id }) => id === dialog.id) ?? false
+  }
+  if (dialog.type === 'environment' || dialog.type === 'remove-environment') {
+    return environments !== null && (dialog.id === null || environments.some(({ id }) => id === dialog.id))
   }
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
@@ -485,9 +529,14 @@ export function createStore(api: TermoApi) {
       settings: defaultSettings,
       services: null,
       containers: [],
+      environments: null,
+      environmentProgress: [],
+      knowsPlaces: result.value.environments !== undefined,
       limits: null,
       ...result.value
     }
+    // The engine has none there, and refuses to make any.
+    if (api.platform === 'win32') engine.environments = null
     let layout = saved ?? state.layout
     for (const event of early) {
       const next = applyEvent(engine, event)
@@ -517,6 +566,8 @@ export function createStore(api: TermoApi) {
     set({
       phase,
       acting: {},
+      asked: {},
+      sought: null,
       containerLog: null,
       sessions: [],
       layout: { ...state.layout, panes: {} },
@@ -579,6 +630,11 @@ export function createStore(api: TermoApi) {
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
     if (event.event === 'limits.updated' || event.event === 'containers.updated') return set(engine)
+    if (event.event === 'environment.progress') {
+      const before = progressOf(state, event.data.id)
+      set(engine)
+      return tellFailure(before, event.data)
+    }
 
     const { projects, view, dialog } = state
     const followed = followRename(state.layout, projects, engine.projects)
@@ -630,6 +686,45 @@ export function createStore(api: TermoApi) {
     })
     return true
   }
+
+  /** What went wrong with a start or a stop, for who is not looking at it. The rest stays where the environment is. */
+  function tellFailure(before: EnvironmentProgress | undefined, now: EnvironmentProgress): void {
+    if (now.phase !== 'idle' || before === undefined || before.phase === 'idle') return
+    const environment = state.environments?.find(({ id }) => id === now.id)
+    if (!environment) return
+    const items = viewsOf(state, environment)
+    const { projectId } = state.layout
+    const inSight = state.view === 'project' && showsPanel(state) && projectId !== null && takesPart(items, projectId)
+    if (state.view === 'monitor' || inSight) return
+    const isStart = before.phase === 'starting'
+    // One that had already failed by itself has nothing to do with a stop.
+    const failed = items
+      .filter(({ progress, active }) => progress?.state === 'failed' && (isStart || active))
+      .map(({ name }) => name)
+    if (failed.length === 0) return
+    const what = isStart ? 'não iniciou por completo' : 'não parou por completo'
+    const names = failed.length > 3 ? `${failed.slice(0, 3).join(', ')} e mais ${failed.length - 3}` : failed.join(', ')
+    say(`O ambiente ${environment.name} ${what}. Falhou: ${names}.`)
+  }
+
+  /** The answer comes before the start or the stop shows. */
+  async function askEnvironment(id: string, how: 'start' | 'stop'): Promise<void> {
+    if (state.asked[id]) return
+    const asked = { how }
+    const before = progressOf(state, id)
+    const goesOn = () => state.asked[id] === asked
+    set({ asked: { ...state.asked, [id]: asked } })
+    const result = await (how === 'start' ? api.startEnvironment(id) : api.stopEnvironment(id))
+    if (result.ok) await waitAtMost(NEWS_MS, () => !goesOn() || progressOf(state, id) !== before)
+    if (!goesOn()) return
+    const { [id]: _, ...others } = state.asked
+    set({ asked: others })
+    if (!result.ok) say(result.message)
+  }
+
+  /** The place of a service for the engine, if it keeps it and there is one. */
+  const readTyped = (typed: TypedPlace | undefined): ServicePlace | { problem: string } =>
+    typed && state.knowsPlaces ? readPlace(typed) : {}
 
   const isStarting = () => state.starting.length > 0 || state.creating > 0
 
@@ -963,11 +1058,18 @@ export function createStore(api: TermoApi) {
       else actions.openPanel()
     },
 
-    /** Of a service or of a container, in the Painel of its project. */
+    /**
+     * Of a service or of a container. In the Painel on screen if it is there, as part of an environment, or in that of
+     * its project. One out of every project is only in that of one that is in the same environment.
+     */
     showLog(id: string): void {
-      const all = [...(state.services ?? []), ...state.containers]
-      const projectId = all.find((one) => one.id === id)?.projectId
-      if (projectId == null) return
+      const isIt = (one: { id: string }) => one.id === id
+      const here = inPanel(state)
+      const isHere = state.view === 'project' && showsPanel(state) && [...here.services, ...here.containers].some(isIt)
+      const known = [...(state.services ?? []), ...state.containers].find(isIt)
+      if (!known) return
+      const projectId = isHere ? state.layout.projectId : (known.projectId ?? actions.projectBeside(id))
+      if (projectId === null) return
       set({
         ...inProject(projectId),
         ...withPanel(projectId, true),
@@ -975,12 +1077,25 @@ export function createStore(api: TermoApi) {
       })
     },
 
+    /** The project in whose Painel a container shows without being in any. The one on screen, if it is one of them. */
+    projectBeside(id: string): string | null {
+      const beside = (state.environments ?? []).flatMap((environment) => {
+        const items = viewsOf(state, environment)
+        return items.some(({ container }) => container?.id === id) ? items.flatMap(({ project }) => project ?? []) : []
+      })
+      const shown = beside.filter((project) => shownProjects(state).includes(project))
+      const best = shown.find((project) => project.id === state.layout.projectId) ?? shown[0] ?? beside[0]
+      return best?.id ?? null
+    },
+
     /** Why it cannot be saved, for the dialog, which stays open. Then it starts, and is shown. */
-    async addService(projectId: string, name: string, command: string): Promise<string | null> {
+    async addService(projectId: string, name: string, command: string, typed?: TypedPlace): Promise<string | null> {
       const wrong = serviceProblem(name, command)
       if (wrong) return wrong.message
+      const place = readTyped(typed)
+      if ('problem' in place) return place.problem
       const { dialog } = state
-      const added = await api.addService({ projectId, name: name.trim(), command: command.trim() })
+      const added = await api.addService({ projectId, name: name.trim(), command: command.trim(), ...place })
       if (!added.ok) {
         if (state.dialog !== dialog) say(added.message)
         return added.message
@@ -1003,11 +1118,13 @@ export function createStore(api: TermoApi) {
     },
 
     /** The answer is as of `addService`. */
-    async updateService(id: string, name: string, command: string): Promise<string | null> {
+    async updateService(id: string, name: string, command: string, typed?: TypedPlace): Promise<string | null> {
       const wrong = serviceProblem(name, command)
       if (wrong) return wrong.message
+      const place = readTyped(typed)
+      if ('problem' in place) return place.problem
       const { dialog } = state
-      const result = await api.updateService({ id, name: name.trim(), command: command.trim() })
+      const result = await api.updateService({ id, name: name.trim(), command: command.trim(), ...place })
       const open = state.dialog === dialog
       if (!result.ok) {
         if (!open) say(result.message)
@@ -1050,9 +1167,10 @@ export function createStore(api: TermoApi) {
     /** No terminal could attach to this session of a container, which is gone by then. */
     loseLog: logs.lose,
 
-    /** Asks first if it is running, or about to. */
+    /** Asks first if it is running, or about to, or if an environment would be without it. */
     requestRemoveService(id: string): void {
-      if (isActive(id)) set({ dialog: { type: 'remove-service', id } })
+      const service = state.services?.find((service) => service.id === id)
+      if (isActive(id) || (service && environmentsWith(state, [service]).length > 0)) set({ dialog: { type: 'remove-service', id } })
       else void actions.removeService(id)
     },
 
@@ -1069,6 +1187,62 @@ export function createStore(api: TermoApi) {
       } finally {
         removing.delete(id)
       }
+    },
+
+    /** To edit one, or a new one with null. */
+    openEnvironment(id: string | null): void {
+      const dialog: DialogState = { type: 'environment', id }
+      const isBusy = id !== null && (state.asked[id] !== undefined || (progressOf(state, id)?.phase ?? 'idle') !== 'idle')
+      if (state.phase === 'ready' && !isBusy && targetExists(dialog, state)) set({ dialog })
+    },
+
+    /** The answer is as of `addService`. */
+    async saveEnvironment(id: string | null, name: string, items: EnvironmentItem[]): Promise<string | null> {
+      const wrong = environmentProblem(name, items.length)
+      if (wrong !== null) return wrong
+      const { dialog } = state
+      const result = await api.setEnvironment({ ...(id !== null && { id }), name: name.trim(), items })
+      const open = state.dialog === dialog
+      if (!result.ok) {
+        if (!open) say(result.message)
+        return result.message
+      }
+      if (open) set({ dialog: null, ...requestFocus() })
+      return null
+    },
+
+    requestRemoveEnvironment(id: string): void {
+      const dialog: DialogState = { type: 'remove-environment', id }
+      if (state.phase === 'ready' && targetExists(dialog, state)) set({ dialog })
+    },
+
+    /** What is in it stays. */
+    async removeEnvironment(id: string): Promise<void> {
+      set({ dialog: null })
+      if (await ask(api.removeEnvironment(id))) actions.focusTerminal()
+    },
+
+    startEnvironment: (id: string) => askEnvironment(id, 'start'),
+    stopEnvironment: (id: string) => askEnvironment(id, 'stop'),
+
+    /** In the Painel of a project that is in it, the current one if it is, or in the Monitor if there is none. */
+    showEnvironment(id: string): void {
+      const environment = state.environments?.find((environment) => environment.id === id)
+      if (state.phase !== 'ready' || !environment) return
+      const items = viewsOf(state, environment)
+      const { projectId } = state.layout
+      const isCurrent = projectId !== null && takesPart(items, projectId)
+      const shown = shownProjects(state).find((project) => takesPart(items, project.id))
+      const project = isCurrent ? projectId : (shown ?? items.find((item) => item.project)?.project)?.id
+      if (project === undefined) {
+        actions.openMonitor()
+        set({ sought: id, layout: { ...state.layout, area: null } })
+      } else set({ ...inProject(project), ...withPanel(project, true), sought: id })
+    },
+
+    /** The environment that was sought is in front of the person. */
+    foundEnvironment(): void {
+      if (state.sought !== null) set({ sought: null })
     },
 
     groupNow(nowGroup: State['nowGroup']): void {

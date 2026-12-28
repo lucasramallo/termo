@@ -1,17 +1,17 @@
 import type { AgentStatus } from '../../../shared/api'
-import { containerStatusNames, serviceStatusNames, statusNames } from '../labels'
-import type { ContainerStatus } from '../state/containers'
-import type { ServiceStatus } from '../state/services'
+import { itemStatusNames, serviceStatusNames, statusNames } from '../labels'
+import type { ItemStatus } from '../state/environments'
 
-export type GlyphStatus = AgentStatus | ServiceStatus | ContainerStatus
+export type GlyphStatus = AgentStatus | ItemStatus
 
-const names: Record<GlyphStatus, string> = { ...statusNames, ...serviceStatusNames, ...containerStatusNames }
+const names: Record<GlyphStatus, string> = { ...statusNames, ...serviceStatusNames, ...itemStatusNames }
 
 /** The strokes over the circle. The colours are in the styles. */
 const marks: Partial<Record<GlyphStatus, string>> = {
   needs: 'M8 4.600v4M8 11.300v.1',
   unhealthy: 'M8 4.600v4M8 11.300v.1',
   paused: 'M6.700 6v4M9.300 6v4',
+  blocked: 'M5.500 8h5',
   done: 'M5.300 8.200l1.900 1.900 3.500-4',
   failed: 'M5.800 5.800l4.400 4.400M10.200 5.800l-4.400 4.400'
 }
@@ -27,7 +27,9 @@ const radius: Record<GlyphStatus, number> = {
   starting: 5.5,
   restarting: 5.5,
   unhealthy: 6.5,
-  paused: 6
+  paused: 6,
+  waiting: 5.5,
+  blocked: 6
 }
 
 interface Props {

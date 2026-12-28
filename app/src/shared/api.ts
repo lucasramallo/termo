@@ -10,6 +10,12 @@ import type {
   ContainerUsage,
   DaemonEvent,
   EngineSnapshot,
+  Environment,
+  EnvironmentItem,
+  EnvironmentProgress,
+  ItemProgress,
+  ItemState,
+  ItemTarget,
   LimitWindow,
   MonitorSample,
   OpenKind,
@@ -30,6 +36,12 @@ export type {
   ContainerUsage,
   DaemonEvent,
   EngineSnapshot,
+  Environment,
+  EnvironmentItem,
+  EnvironmentProgress,
+  ItemProgress,
+  ItemState,
+  ItemTarget,
   LimitWindow,
   MonitorSample,
   OpenKind,
@@ -142,6 +154,19 @@ export interface AreaChange {
   projects: string[]
 }
 
+/** Both are only for an engine that sends them. */
+export interface ServicePlace {
+  folder?: string
+  port?: number | null
+}
+
+export interface EnvironmentChange {
+  /** Of the one to change. Without it, it is a new one. */
+  id?: string
+  name: string
+  items: EnvironmentItem[]
+}
+
 export interface TermoApi {
   platform: Platform
   state(): Promise<Result<EngineSnapshot>>
@@ -157,9 +182,9 @@ export interface TermoApi {
   renameSession(id: number, title: string): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
   /** It does not start by itself. */
-  addService(p: { projectId: string; name: string; command: string }): Promise<Result<Service>>
-  /** The command is for the next time that it starts. */
-  updateService(p: { id: string; name: string; command: string }): Promise<Result<Service>>
+  addService(p: { projectId: string; name: string; command: string } & ServicePlace): Promise<Result<Service>>
+  /** The command is for the next time that it starts. What is left out stays as it is. */
+  updateService(p: { id: string; name: string; command: string } & ServicePlace): Promise<Result<Service>>
   /** Refused while it runs. */
   removeService(id: string): Promise<Result<void>>
   /**
@@ -178,6 +203,15 @@ export interface TermoApi {
   restartContainer(id: string): Promise<Result<void>>
   /** The value is a session to attach to within 10 s. It is gone once nobody is attached. */
   openContainerLogs(p: { id: string; cols: number; rows: number }): Promise<Result<Session>>
+  /** All those of Compose, whatever the settings are. The code is `docker_failed` if Docker does not answer. */
+  listContainers(): Promise<Result<Container[]>>
+  /** The code is `environment_busy` while it starts or stops, as in what follows. */
+  setEnvironment(change: EnvironmentChange): Promise<Result<Environment>>
+  /** What is in it stays, and goes on running. */
+  removeEnvironment(id: string): Promise<Result<void>>
+  /** Only what does not run. Answered at once, as the next one: the rest comes as events. */
+  startEnvironment(id: string): Promise<Result<void>>
+  stopEnvironment(id: string): Promise<Result<void>>
   /** To get `monitor.sample`, also from the engines to come, until it is turned off. */
   watchMonitor(on: boolean): Promise<Result<void>>
   setSettings(settings: Settings): Promise<Result<Settings>>
@@ -240,6 +274,11 @@ export const channels = {
   stopContainer: 'termo:stop-container',
   restartContainer: 'termo:restart-container',
   openContainerLogs: 'termo:open-container-logs',
+  listContainers: 'termo:list-containers',
+  setEnvironment: 'termo:set-environment',
+  removeEnvironment: 'termo:remove-environment',
+  startEnvironment: 'termo:start-environment',
+  stopEnvironment: 'termo:stop-environment',
   watchMonitor: 'termo:watch-monitor',
   attach: 'termo:attach',
   loadLayout: 'termo:load-layout',

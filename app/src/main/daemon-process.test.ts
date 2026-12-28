@@ -193,8 +193,9 @@ describe('ensureDaemon', () => {
 
     it('starts it directly, at once, when the scope is refused', async () => {
       const start = Date.now()
-      await ensure({ binary: counted(), env: withSystemd('exit 1') })
-      expect(Date.now() - start).toBeLessThan(900)
+      const scopeTimeoutMs = 30_000
+      await ensure({ binary: counted(), env: withSystemd('exit 1'), scopeTimeoutMs })
+      expect(Date.now() - start).toBeLessThan(scopeTimeoutMs / 3)
       expect([calls().length, starts()]).toEqual([1, 1])
     })
 

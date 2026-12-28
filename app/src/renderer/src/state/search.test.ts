@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { project, session, withAgent } from '../test-support/fake-termo'
+import { environment, project, service, serviceItem, session, withAgent } from '../test-support/fake-termo'
 import { find, searchItems } from './search'
 import type { State } from './store'
 
@@ -123,5 +123,22 @@ describe('the search', () => {
     expect(actions.createSession).toHaveBeenCalledWith('web', 'shell')
     expect(actions.addProject).toHaveBeenCalledTimes(1)
     expect(actions.openShortcuts).toHaveBeenCalledTimes(1)
+  })
+
+  it('has the environments, with only what can be done to each one now', () => {
+    const of = (phase: 'idle' | 'starting', asked = {}) =>
+      names('loja', {
+        environments: [environment('e', [serviceItem('s')], 'Loja')],
+        environmentProgress: [{ id: 'e', phase, items: [{ key: 's', state: 'stopped', detail: null }] }],
+        services: [service('s', 'api')],
+        containers: [],
+        starting: [],
+        panels: [],
+        asked
+      })
+    expect(of('idle')).toEqual(['Loja', 'Iniciar Loja'])
+    expect(of('starting')).toEqual(['Loja', 'Parar Loja'])
+    expect(of('idle', { e: { how: 'start' } })).toEqual(['Loja'])
+    expect(names('novo ambiente')).toEqual([])
   })
 })

@@ -9,6 +9,9 @@ import { join } from 'node:path'
  * changing its line in `containers`, and its log is what is in `log-<id>`. As with
  * the real one, that ends each time that the container does, however soon it is back.
  *
+ * Compose creates what was given with `offer`, and stops it. `wait-<service>` holds it
+ * up, as an image that takes long, and `fail-<service>` makes it fail with its text.
+ *
  * While Docker is down, a new `events` waits for `ps` to be the one that fails: the
  * engine keeps showing the containers if `events` fails first (`watch_containers`).
  */
@@ -16,7 +19,8 @@ const PROGRAM = `#!/bin/sh
 cd "$HOME/docker" || exit 1
 printf '%s\\n' "$*" >>calls
 fail() { cat "$1" >&2; exit 1; }
-change() { sed "/$1/s/\\"Status\\":\\"[a-z]*\\",\\"ExitCode\\":[0-9]*/\\"Status\\":\\"$2\\",\\"ExitCode\\":$3/" containers >changed; mv changed containers; echo '"'$4'"' >>events; }
+lock() { until mkdir lock 2>/dev/null; do sleep 0.01; done; }
+change() { lock; sed "/$1/s/\\"Status\\":\\"[a-z]*\\",\\"ExitCode\\":[0-9]*/\\"Status\\":\\"$2\\",\\"ExitCode\\":$3/" containers >changed; mv changed containers; echo '"'$4'"' >>events; rmdir lock; }
 case "$1" in
   ps | inspect | stats) [ ! -e down ] || fail down ;;
 esac
@@ -35,6 +39,27 @@ case "$1" in
     [ ! -e refuse ] || fail refuse
     [ "$1" = start ] || { echo "$2" >>stops; change "$2" exited 137 die; }
     [ "$1" = stop ] || change "$2" running 0 start ;;
+  compose)
+    for service; do :; done
+    case " $* " in
+      *" config "*) echo '{}'; exit ;;
+      *" stop "*)
+        id=$(grep -F "service\\":\\"$service\\"" containers | grep -o '"id":"[0-9a-f]*"' | cut -d'"' -f4)
+        echo "$id" >>stops
+        change "$id" exited 137 die
+        exit ;;
+    esac
+    if [ -e "wait-$service" ]; then
+      echo " Image $service Pulling" >&2
+      while [ -e "wait-$service" ]; do sleep 0.02; done
+      echo " Image $service Pulled" >&2
+    fi
+    [ ! -e "fail-$service" ] || fail "fail-$service"
+    [ -e "up-$service" ] || { echo "no such service: $service" >&2; exit 1; }
+    lock
+    cat "up-$service" >>containers
+    echo '"start"' >>events
+    rmdir lock ;;
   logs)
     for id; do :; done
     stops=$(grep -c "$id" stops)
@@ -56,6 +81,8 @@ export interface FakeContainer {
   log?: string
 }
 
+const idOf = (number: number) => number.toString(16).padStart(64, '0')
+
 export class FakeDocker {
   private readonly dir: string
 
@@ -69,11 +96,25 @@ export class FakeDocker {
 
   /** In the place of all that there were, and tells it. */
   set(containers: FakeContainer[]): void {
-    const idOf = (index: number) => (index + 1).toString(16).padStart(64, '0')
-    const lines = containers.map((each, index) => {
+    this.write('containers', this.linesOf(containers, 1).join(''))
+    const stats = containers.map(({ cpu = 1 }, index) =>
+      JSON.stringify({ Container: idOf(index + 1), CPUPerc: `${cpu}%`, MemUsage: '64MiB / 15GiB' })
+    )
+    this.write('stats', stats.map((line) => `${line}\n`).join(''))
+    appendFileSync(join(this.dir, 'events'), '"start"\n')
+  }
+
+  /** What Compose can create, in the files that say so. */
+  offer(containers: FakeContainer[]): void {
+    this.linesOf(containers, 100).forEach((line, index) => this.write(`up-${containers[index]!.service}`, line))
+  }
+
+  private linesOf(containers: FakeContainer[], first: number): string[] {
+    containers.forEach(({ service, log = `${service} pronto` }, index) => this.write(`log-${idOf(index + first)}`, `${log}\n`))
+    return containers.map((each, index) => {
       const { service, folder, composeProject = 'infra', status = 'running', exitCode = 0, health, port } = each
-      return JSON.stringify({
-        id: idOf(index),
+      const line = JSON.stringify({
+        id: idOf(index + first),
         created: '2026-12-21T21:19:12.77019515Z',
         state: { Status: status, ExitCode: exitCode, Pid: 0, ...(health && { Health: { Status: health, Log: [] } }) },
         labels: {
@@ -86,14 +127,8 @@ export class FakeDocker {
         },
         ports: port === undefined ? {} : { '5432/tcp': [{ HostIp: '0.0.0.0', HostPort: String(port) }] }
       })
+      return `${line}\n`
     })
-    containers.forEach(({ service, log = `${service} pronto` }, index) => this.write(`log-${idOf(index)}`, `${log}\n`))
-    const stats = containers.map(({ cpu = 1 }, index) =>
-      JSON.stringify({ Container: idOf(index), CPUPerc: `${cpu}%`, MemUsage: '64MiB / 15GiB' })
-    )
-    this.write('stats', stats.map((line) => `${line}\n`).join(''))
-    this.write('containers', lines.map((line) => `${line}\n`).join(''))
-    appendFileSync(join(this.dir, 'events'), '"start"\n')
   }
 
   /** At once. `slow` holds the actions up, `refuse` makes them fail with its text, and `down` is Docker stopped. */

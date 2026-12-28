@@ -4,6 +4,7 @@ import { Alerts } from './components/Alerts'
 import { AreaDialog } from './components/AreaDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ConnectionBanner } from './components/ConnectionBanner'
+import { EnvironmentDialog } from './components/EnvironmentDialog'
 import { EmptyState } from './components/EmptyState'
 import { Monitor } from './components/Monitor'
 import { NewSessionDialog } from './components/NewSessionDialog'
@@ -19,8 +20,9 @@ import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
 import { showsPanel, showsPanes, type Store, StoreContext, useStore } from './state/store'
-import { servicesOf } from './state/services'
-import { updateQuestion } from './labels'
+import { servicesOf, sessionOf } from './state/services'
+import { environmentsWith } from './state/environments'
+import { leavesLabel, updateQuestion } from './labels'
 import { type Action, keymap } from './terminal/keymap'
 import { TerminalView } from './terminal/TerminalView'
 
@@ -231,12 +233,33 @@ function Dialogs() {
     case 'edit-service':
       return <ServiceDialog id={dialog.id} />
     case 'remove-service': {
-      const name = state.services?.find(({ id }) => id === dialog.id)?.name
+      const service = state.services?.find(({ id }) => id === dialog.id)
+      if (!service) return null
+      const { id, name } = service
+      const isOn = state.starting.includes(id) || sessionOf(state.sessions, id)?.status === 'running'
+      const environments = environmentsWith(state, [service])
+      const notes = [
+        isOn ? 'O serviço está rodando e será parado antes.' : '',
+        environments.length > 0 ? leavesLabel(environments) : ''
+      ].filter(Boolean)
       return (
         <ConfirmDialog
-          message={`Excluir ${name}? O serviço está rodando e será parado antes.`}
-          confirm="Parar e excluir"
+          message={`Excluir ${name}? ${notes.join(' ')}`}
+          confirm={isOn ? 'Parar e excluir' : 'Excluir'}
           onConfirm={() => void actions.removeService(dialog.id)}
+          onCancel={actions.dismissDialog}
+        />
+      )
+    }
+    case 'environment':
+      return <EnvironmentDialog id={dialog.id} />
+    case 'remove-environment': {
+      const name = state.environments?.find(({ id }) => id === dialog.id)?.name
+      return (
+        <ConfirmDialog
+          message={`Excluir o ambiente ${name}? Os serviços e os contêineres dele ficam, e o que está rodando continua rodando.`}
+          confirm="Excluir"
+          onConfirm={() => void actions.removeEnvironment(dialog.id)}
           onCancel={actions.dismissDialog}
         />
       )
@@ -254,9 +277,12 @@ function Dialogs() {
     }
     case 'remove-project': {
       const name = state.projects.find(({ id }) => id === dialog.id)?.name
+      const services = servicesOf(state.services, dialog.id)
+      const environments = environmentsWith(state, services)
       const lost = [
         state.sessions.some(({ projectId }) => projectId === dialog.id) ? 'As sessões encerradas saem da lista.' : '',
-        servicesOf(state.services, dialog.id).length > 0 ? 'Os serviços cadastrados nele são excluídos.' : ''
+        services.length > 0 ? 'Os serviços cadastrados nele são excluídos.' : '',
+        environments.length > 0 ? leavesLabel(environments, true) : ''
       ].filter(Boolean)
       return (
         <ConfirmDialog

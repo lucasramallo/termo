@@ -3,8 +3,9 @@
 
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import type { Container, Service, Session } from '../../../shared/api'
-import { containerStatusNames, memoryLabel, percentLabel } from '../labels'
+import { itemStatusNames, memoryLabel, percentLabel } from '../labels'
 import { containerName, type ContainerStatus, isActive, shownStatus } from '../state/containers'
+import { type ItemStatus, itemStatus, type ItemView } from '../state/environments'
 import { HISTORY, type MeasuredUsage, useUsage } from '../state/monitor'
 import { type ServiceStatus, serviceStatus } from '../state/services'
 import { useStore, useStoreContext } from '../state/store'
@@ -16,7 +17,7 @@ import { StatusGlyph } from './StatusGlyph'
 /** Beyond these, how many more there are. */
 const MAX_PORTS = 4
 
-interface Control {
+export interface Control {
   label: string
   icon: 'start' | 'stop' | 'restart'
   disabled: boolean
@@ -32,8 +33,8 @@ export interface Controls {
   restart: Control | null
 }
 
-/** Makes what does something to a service or to a container, once for a double click. */
-function useControl(id: string) {
+/** Makes what does something to a service, to a container or to an environment, once for a double click. */
+export function useControl(id: string) {
   const { actions } = useStoreContext()
   return (label: string, icon: Control['icon'], disabled: boolean, act: () => void): Control => {
     const run = (clicks = 1) => {
@@ -98,9 +99,11 @@ interface RowProps {
   /** A click on its name. */
   title: string
   onOpen: () => void
+  /** As a part of an environment. */
+  view?: ItemView
 }
 
-export function ServiceRow({ service, session, ...row }: RowProps & { service: Service; session: Session | undefined }) {
+export function ServiceRow({ service, session, view, ...row }: RowProps & { service: Service; session: Session | undefined }) {
   const { actions } = useStoreContext()
   const { id, name, command } = service
   const { status, ...controls } = useServiceControls(id, session)
@@ -109,7 +112,7 @@ export function ServiceRow({ service, session, ...row }: RowProps & { service: S
     <Row
       {...row}
       name={name}
-      status={status}
+      status={view ? itemStatus(view, status) : status}
       controls={controls}
       usage={usage}
       ports={usage?.ports}
@@ -118,15 +121,24 @@ export function ServiceRow({ service, session, ...row }: RowProps & { service: S
         { label: 'Excluir', run: () => actions.requestRemoveService(id) }
       ]}
     >
-      {status === 'failed' && <Failure exitCode={session?.exitCode ?? null} />}
-      <span className="service-command" title={command}>
-        {command}
-      </span>
+      {view ? (
+        <ItemNote view={view} status={itemStatus(view, status)} origin={command} open={usage?.ports} />
+      ) : (
+        <>
+          {status === 'failed' && <Failure exitCode={session?.exitCode ?? null} />}
+          <span className="service-command" title={aboutService(service)}>
+            {command}
+          </span>
+        </>
+      )}
     </Row>
   )
 }
 
-export function ContainerRow({ container, ...row }: RowProps & { container: Container }) {
+/** The command, and where it runs if it is not at the root of the project. */
+export const aboutService = ({ command, folder }: Service): string => (folder ? `${command}\nPasta: ${folder}` : command)
+
+export function ContainerRow({ container, view, ...row }: RowProps & { container: Container }) {
   const name = containerName(container)
   const { status, ...controls } = useContainerControls(container)
   const usage = useUsage(isActive(container) ? container.id : undefined)
@@ -134,16 +146,74 @@ export function ContainerRow({ container, ...row }: RowProps & { container: Cont
     <Row
       {...row}
       name={name}
-      status={status}
+      status={view ? itemStatus(view, status) : status}
       controls={controls}
       usage={usage}
       ports={isActive(container) ? container.ports : []}
     >
-      <ContainerNote container={container} status={status} />
-      <span className="service-command" title={originOf(container)}>
-        Contêiner · {container.composeProject}
-      </span>
+      {view ? (
+        <ItemNote view={view} status={itemStatus(view, status)} origin={originOf(container)} />
+      ) : (
+        <>
+          <ContainerNote container={container} status={status} />
+          <span className="service-command" title={originOf(container)}>
+            Contêiner · {container.composeProject}
+          </span>
+        </>
+      )}
     </Row>
+  )
+}
+
+/** An item of an environment that only it can start for now, since Docker has nothing of it. */
+export function MissingRow({ view }: { view: ItemView }) {
+  const status = itemStatus(view, undefined)
+  const origin = view.target.type === 'container' ? view.target.folder : ''
+  return (
+    <Row name={view.name} status={status} usage={undefined} ports={undefined} current={false} title={MISSING}>
+      <ItemNote view={view} status={status} origin={origin} />
+    </Row>
+  )
+}
+
+export const MISSING = 'O contêiner ainda não existe. Ele é criado ao iniciar o ambiente.'
+
+interface ItemNoteProps {
+  view: ItemView
+  status: ItemStatus
+  /** Its command, or where it comes from. */
+  origin: string
+  /** The ports that it has open now. */
+  open?: number[]
+  /** Where another column says the project and the port. */
+  short?: boolean
+}
+
+/** What an environment says of an item, under its name. Why one failed is said at the top, with room for it. */
+export function ItemNote({ view, status, origin, open = [], short = false }: ItemNoteProps) {
+  const { state } = useStore()
+  const { target, project, service, needs, progress } = view
+  const kind = target.type === 'service' ? 'Serviço' : 'Contêiner'
+  const elsewhere = !short && project !== undefined && project.id !== state.layout.projectId
+  const isProblem = status === 'failed' || status === 'blocked'
+  const port = short || service?.port == null || open.includes(service.port) ? undefined : service.port
+  const detail = isProblem || (status === 'stopping' && progress?.detail === 'Parando.') ? null : progress?.detail
+  return (
+    <>
+      {status !== 'running' && status !== 'stopped' && (
+        <span className="service-state" data-status={status}>
+          {itemStatusNames[status]}
+        </span>
+      )}
+      {detail && <span className="service-detail">{detail}</span>}
+      <span title={origin}>{elsewhere ? `${kind} · ${project.name}` : kind}</span>
+      {port !== undefined && <span title="A porta em que ele fica pronto">porta {port}</span>}
+      {needs.length > 0 && (
+        <span className="service-needs" title={`Depende de ${needs.join(', ')}`}>
+          depende de {needs.join(', ')}
+        </span>
+      )}
+    </>
   )
 }
 
@@ -157,7 +227,7 @@ export function ContainerNote({ container, status }: { container: Container; sta
   if (status === 'failed') return <Failure exitCode={container.exitCode} />
   return (
     <span className="service-state" data-status={status}>
-      {containerStatusNames[status]}
+      {itemStatusNames[status]}
     </span>
   )
 }
@@ -166,10 +236,13 @@ function Failure({ exitCode }: { exitCode: number | null }) {
   return <span className="service-failure">{exitCode === null ? 'Falhou' : `Falhou, código ${exitCode}`}</span>
 }
 
-interface RowContentProps extends RowProps {
+interface RowContentProps extends Omit<RowProps, 'view' | 'onOpen'> {
   name: string
-  status: ServiceStatus | ContainerStatus
-  controls: Controls
+  status: ItemStatus
+  /** Without any, nothing can be done to it by itself. */
+  controls?: Controls
+  /** Without it, there is no log. */
+  onOpen?: () => void
   usage: MeasuredUsage | undefined
   ports: number[] | undefined
   menu?: MenuItem[]
@@ -178,14 +251,20 @@ interface RowContentProps extends RowProps {
 }
 
 function Row({ name, status, controls, usage, ports, menu, current, title, onOpen, children }: RowContentProps) {
-  const { toggle, restart } = controls
+  const { toggle, restart } = controls ?? {}
   return (
     <article className="service-row" aria-label={name}>
       <StatusGlyph status={status} size={14} />
       <div className="service-text">
-        <button className="service-name" title={title} aria-current={current || undefined} onClick={onOpen}>
-          {name}
-        </button>
+        {onOpen ? (
+          <button className="service-name" title={title} aria-current={current || undefined} onClick={onOpen}>
+            {name}
+          </button>
+        ) : (
+          <span className="service-name" title={title}>
+            {name}
+          </span>
+        )}
         <div className="service-line">
           {children}
           <Ports name={name} ports={ports} />
@@ -196,7 +275,7 @@ function Row({ name, status, controls, usage, ports, menu, current, title, onOpe
         <Memory usage={usage} />
       </div>
       {restart ? <RestartButton name={name} restart={restart} /> : <span className="no-action" />}
-      <ToggleButton name={name} toggle={toggle} />
+      {toggle && <ToggleButton name={name} toggle={toggle} />}
       {menu ? (
         <MenuButton label={`Mais ações de ${name}`} title="Mais ações" icon="more" items={menu} />
       ) : (

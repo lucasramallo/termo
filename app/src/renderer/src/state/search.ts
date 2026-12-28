@@ -1,8 +1,9 @@
 // What the search finds: sessions, projects and actions, the best results first.
 
 import type { Project, Service, Session } from '../../../shared/api'
-import { exitLabel, folderHint, kindNames, kinds, serviceStatusNames, sessionNotes, shownKind, statusNames } from '../labels'
+import { environmentLabel, exitLabel, folderHint, kindNames, kinds, serviceStatusNames, sessionNotes, shownKind, statusNames } from '../labels'
 import { agentSessions } from './attention'
+import { type EnvironmentState, environmentState, type EnvironmentView, viewsOf } from './environments'
 import { sessionOf } from './services'
 import type { ShortcutId } from './shortcuts'
 import { showsPanel, type State, type Store } from './store'
@@ -18,6 +19,7 @@ export interface SearchItem {
   session?: Session
   /** With its session, if it has one. */
   service?: Service
+  environment?: EnvironmentState
   project?: Project
   /** That does the same. */
   shortcut?: ShortcutId
@@ -76,6 +78,28 @@ export function searchItems(state: State): SearchItem[] {
     }
   }
 
+  /** Each one, and what can be done to all of it now. */
+  const ofEnvironment = (view: EnvironmentView): SearchItem[] => {
+    const { id, name } = view.environment
+    const environment = environmentState(view)
+    const note = `Ambiente · ${environmentLabel(environment)}`
+    // What is in it finds it too.
+    const more = plain([note, ...view.items.map((item) => item.name)].join(' '))
+    const doing = (verb: 'Iniciar' | 'Parar', run: SearchItem['run']): SearchItem => ({
+      key: `${verb === 'Iniciar' ? 'start' : 'stop'}-environment-${id}`,
+      name: `${verb} ${name}`,
+      note: 'Ação · Ambiente',
+      more: plain('Ação Ambiente tudo'),
+      run
+    })
+    const busy = state.asked[id] !== undefined
+    return [
+      { key: `environment-${id}`, name, note, more, environment, run: (actions) => actions.showEnvironment(id) },
+      ...(environment.canStart && !busy ? [doing('Iniciar', (actions) => void actions.startEnvironment(id))] : []),
+      ...(environment.canStop && !busy ? [doing('Parar', (actions) => void actions.stopEnvironment(id))] : [])
+    ]
+  }
+
   const ofProject = (project: Project): SearchItem => {
     const note = ['Projeto', folderHint(project, projects)].filter(Boolean).join(' · ')
     return {
@@ -111,6 +135,13 @@ export function searchItems(state: State): SearchItem[] {
   return [
     ...[...agents, ...others].map(ofSession),
     ...(services ?? []).map(ofService),
+    ...(state.environments ?? []).flatMap((environment) =>
+      ofEnvironment({
+        environment,
+        items: viewsOf(state, environment),
+        progress: state.environmentProgress.find(({ id }) => id === environment.id)
+      })
+    ),
     ...projects.map(ofProject),
     ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow(), { shortcut: 'toggle-now' })]),
     ...(view === 'monitor'
@@ -138,6 +169,7 @@ export function searchItems(state: State): SearchItem[] {
               })
         ]
       : []),
+    ...(state.environments ? [action('new-environment', 'Novo ambiente', (actions) => actions.openEnvironment(null))] : []),
     action('add-project', 'Adicionar projeto', (actions) => void actions.addProject()),
     action('shortcuts', 'Atalhos do teclado', (actions) => actions.openShortcuts(), { shortcut: 'shortcuts' })
   ]

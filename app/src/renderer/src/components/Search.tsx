@@ -133,10 +133,17 @@ const actionIcons: Partial<Record<string, IconName>> = {
   'action-terminals': 'shell'
 }
 
-function Sign({ item: { session, service, project, key } }: { item: SearchItem }) {
+const iconOf = (key: string): IconName => {
+  if (key.startsWith('start-environment-')) return 'start'
+  if (key.startsWith('stop-environment-')) return 'stop'
+  return actionIcons[key] ?? 'plus'
+}
+
+function Sign({ item: { session, service, environment, project, key } }: { item: SearchItem }) {
   if (project) return <span className="swatch" style={{ color: project.color }} />
+  if (environment) return <StatusGlyph status={environment.status} size={15} />
   if (service) return <StatusGlyph status={serviceStatus(session)} size={15} />
   if (session?.agent) return <StatusGlyph status={session.agent.status} size={15} />
   if (session) return <Icon name={shownKind(session)} size={15} />
-  return <Icon name={actionIcons[key] ?? 'plus'} size={15} />
+  return <Icon name={iconOf(key)} size={15} />
 }

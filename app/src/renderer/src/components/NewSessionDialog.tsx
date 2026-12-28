@@ -5,7 +5,7 @@ import { nameFromCommand } from '../state/services'
 import { useStore } from '../state/store'
 import { Modal } from './Modal'
 import { Ribs } from './Ribs'
-import { ServiceFields } from './ServiceFields'
+import { intoSight, ServiceFields } from './ServiceFields'
 
 interface Props {
   projectId: string
@@ -18,7 +18,7 @@ export function NewSessionDialog({ projectId: initialProject, service }: Props) 
   const { projects } = state
   const [kind, setKind] = useState<OpenKind | 'service'>(service ? 'service' : 'claude')
   const [projectId, setProjectId] = useState(initialProject)
-  const [fields, setFields] = useState({ name: '', command: '' })
+  const [fields, setFields] = useState({ name: '', command: '', folder: '', port: '' })
   const [problem, setProblem] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const titleId = useId()
@@ -30,8 +30,11 @@ export function NewSessionDialog({ projectId: initialProject, service }: Props) 
   const addService = async () => {
     if (saving) return
     setSaving(true)
-    const { name, command } = fields
-    setProblem(await actions.addService(project.id, name.trim() || nameFromCommand(command), command))
+    const { name, command, folder, port } = fields
+    const typed = { folder, port }
+    // What is wrong is told again, and seen, even if it is the same.
+    setProblem(null)
+    setProblem(await actions.addService(project.id, name.trim() || nameFromCommand(command), command, typed))
     setSaving(false)
   }
 
@@ -91,7 +94,7 @@ export function NewSessionDialog({ projectId: initialProject, service }: Props) 
           </select>
         </label>
         {problem !== null && (
-          <p id={problemId} className="error" role="alert">
+          <p ref={intoSight} id={problemId} className="error" role="alert">
             {problem}
           </p>
         )}

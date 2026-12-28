@@ -2,19 +2,24 @@ import { type ReactNode, useEffect, useId, useRef } from 'react'
 import type { AgentLimits, AgentName, CodexLimits, Container, Service } from '../../../shared/api'
 import { kindNames, memoryOfLabel, percentLabel, servicesElsewhereLabel } from '../labels'
 import { containerName, containersElsewhere, containersOf, isActive } from '../state/containers'
+import { type EnvironmentView, idsIn, itemStatus, type ItemView, shownEnvironments } from '../state/environments'
 import { ageLabel, currentWindows, levelOf, renewalLabel, useLimitsClock, windowName } from '../state/limits'
 import { type MeasuredUsage, useMachine, useMeasures, useUsage } from '../state/monitor'
 import { activeElsewhere, servicesOf, sessionOf } from '../state/services'
 import { type State, shownProjects, useStore, useStoreContext } from '../state/store'
 import { BusyButton } from './AgentSetup'
+import { EnvironmentHeader, EnvironmentProblems, NewEnvironmentButton, useSought } from './Environments'
 import { Icon } from './Icon'
 import { PageBar } from './PageBar'
 import { Ribs } from './Ribs'
 import {
+  aboutService,
   ContainerNote,
   type Controls,
   Cpu,
+  ItemNote,
   Memory,
+  MISSING,
   originOf,
   Ports,
   RestartButton,
@@ -27,7 +32,7 @@ import { type GlyphStatus, StatusGlyph } from './StatusGlyph'
 /** What the computer, the limits of the agents and the services are at. */
 export function Monitor() {
   const { state } = useStore()
-  const { focusRequest, sessions, services, containers, plugins } = state
+  const { focusRequest, sessions, services, containers, environments, plugins } = state
   const page = useRef<HTMLDivElement>(null)
   useMeasures(true)
 
@@ -35,7 +40,7 @@ export function Monitor() {
   useEffect(() => {
     const active = document.activeElement
     if (active === document.body || active?.closest('[hidden]')) page.current?.focus({ preventScroll: true })
-  }, [focusRequest, sessions, services, containers, plugins])
+  }, [focusRequest, sessions, services, containers, environments, plugins])
 
   return (
     <>
@@ -280,17 +285,25 @@ function Services() {
   const { sessions, layout } = state
   const id = useId()
   const projects = shownProjects(state)
+  const environments = shownEnvironments(state)
+  const inside = idsIn(environments)
+  const isOut = ({ id }: { id: string }) => !inside.has(id)
+  const services = state.services && state.services.filter(isOut)
+  const containers = state.containers.filter(isOut)
   // As on the side bar, with the containers of each project after its services.
   const lines = projects.flatMap(({ id }) => [
-    ...servicesOf(state.services, id).map((service) => <ServiceLine key={service.id} service={service} />),
-    ...containersOf(state.containers, id).map((container) => <ContainerLine key={container.id} container={container} />)
+    ...servicesOf(services, id).map((service) => <ServiceLine key={service.id} service={service} />),
+    ...containersOf(containers, id).map((container) => <ContainerLine key={container.id} container={container} />)
   ])
-  const others = [activeElsewhere(state.services, sessions, projects), containersElsewhere(state.containers, projects)]
+  const others = [activeElsewhere(services, sessions, projects), containersElsewhere(containers, projects)]
   const count = (what: 'running' | 'failed') => others.reduce((sum, counts) => sum + counts[what], 0)
   const elsewhere = { running: count('running'), failed: count('failed') }
   return (
     <section className="card service-table" aria-labelledby={id}>
-      <h2 id={id}>Serviços</h2>
+      <header>
+        <h2 id={id}>Serviços</h2>
+        <NewEnvironmentButton />
+      </header>
       {elsewhere.running + elsewhere.failed > 0 && (
         <p className="elsewhere">
           <StatusGlyph status={elsewhere.failed > 0 ? 'failed' : 'running'} size={14} decorative />
@@ -301,13 +314,13 @@ function Services() {
         </p>
       )}
       {state.services === null && <p>{oldEngine(state)}</p>}
-      {state.services !== null && lines.length === 0 && (
+      {state.services !== null && lines.length + environments.length === 0 && (
         <p>
           Nenhum serviço{layout.area == null ? '' : ' nesta área'}. Abra uma sessão do tipo Serviço para acompanhar
           porta, CPU e memória aqui.
         </p>
       )}
-      {lines.length > 0 && (
+      {lines.length + environments.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -321,16 +334,51 @@ function Services() {
               </th>
             </tr>
           </thead>
-          <tbody>{lines}</tbody>
+          {environments.map((view) => (
+            <EnvironmentLines key={view.environment.id} view={view} />
+          ))}
+          {lines.length > 0 && (
+            <tbody>
+              {environments.length > 0 && (
+                <tr className="environment-line">
+                  <th colSpan={6} scope="rowgroup" className="other-services">
+                    Fora de um ambiente
+                  </th>
+                </tr>
+              )}
+              {lines}
+            </tbody>
+          )}
         </table>
       )}
     </section>
   )
 }
 
-function ServiceLine({ service }: { service: Service }) {
+function EnvironmentLines({ view }: { view: EnvironmentView }) {
+  const { environment, items } = view
+  const place = useRef<HTMLTableSectionElement>(null)
+  useSought(environment.id, place)
+  return (
+    <tbody ref={place} tabIndex={-1} className="environment-lines">
+      <tr className="environment-line">
+        <th colSpan={6} scope="rowgroup">
+          <EnvironmentHeader view={view} />
+          <EnvironmentProblems view={view} />
+        </th>
+      </tr>
+      {items.map((item) => {
+        if (item.service) return <ServiceLine key={item.key} service={item.service} view={item} />
+        if (item.container) return <ContainerLine key={item.key} container={item.container} view={item} />
+        return <MissingLine key={item.key} view={item} />
+      })}
+    </tbody>
+  )
+}
+
+function ServiceLine({ service, view }: { service: Service; view?: ItemView }) {
   const { state } = useStore()
-  const { id, name, command, projectId } = service
+  const { id, name, projectId } = service
   const session = sessionOf(state.sessions, id)
   const { status, ...controls } = useServiceControls(id, session)
   const usage = useUsage(session?.status === 'running' ? session.id : undefined)
@@ -338,17 +386,20 @@ function ServiceLine({ service }: { service: Service }) {
     <Line
       id={id}
       name={name}
-      about={command}
+      about={aboutService(service)}
       projectId={projectId}
-      status={status}
+      status={view ? itemStatus(view, status) : status}
       controls={controls}
       usage={usage}
       ports={usage?.ports}
+      expected={view && service.port}
+      note={view && <ItemNote view={view} status={itemStatus(view, status)} origin={service.command} short />}
     />
   )
 }
 
-function ContainerLine({ container }: { container: Container }) {
+function ContainerLine({ container, view }: { container: Container; view?: ItemView }) {
+  const { actions } = useStore()
   const { status, ...controls } = useContainerControls(container)
   const usage = useUsage(isActive(container) ? container.id : undefined)
   return (
@@ -357,16 +408,43 @@ function ContainerLine({ container }: { container: Container }) {
       name={containerName(container)}
       about={originOf(container)}
       projectId={container.projectId}
-      status={status}
+      folder={container.folder}
+      hasLog={container.projectId !== null || actions.projectBeside(container.id) !== null}
+      status={view ? itemStatus(view, status) : status}
       controls={controls}
       usage={usage}
       ports={isActive(container) ? container.ports : []}
       note={
-        <>
-          <span>Contêiner</span>
-          <ContainerNote container={container} status={status} />
-        </>
+        view ? (
+          <ItemNote view={view} status={itemStatus(view, status)} origin={originOf(container)} short />
+        ) : (
+          <>
+            <span>Contêiner</span>
+            <ContainerNote container={container} status={status} />
+          </>
+        )
       }
+    />
+  )
+}
+
+/** Only its environment can start it. */
+function MissingLine({ view }: { view: ItemView }) {
+  const { key, name, project, target } = view
+  const status = itemStatus(view, undefined)
+  const folder = target.type === 'container' ? target.folder : ''
+  return (
+    <Line
+      id={key}
+      name={name}
+      about={MISSING}
+      projectId={project?.id ?? null}
+      folder={folder}
+      hasLog={false}
+      status={status}
+      usage={undefined}
+      ports={undefined}
+      note={<ItemNote view={view} status={status} origin={folder} short />}
     />
   )
 }
@@ -377,17 +455,24 @@ interface LineProps {
   /** What it is, for who points at its name. */
   about: string
   projectId: string | null
+  /** Shown in the place of the project, without one. */
+  folder?: string
+  /** There is a Painel to show it in. */
+  hasLog?: boolean
   status: GlyphStatus
-  controls: Controls
+  controls?: Controls
   usage: MeasuredUsage | undefined
   ports: number[] | undefined
+  /** The port that makes it ready, while it is not open. */
+  expected?: number | null
   /** Under its name. */
   note?: ReactNode
 }
 
-function Line({ id, name, about, projectId, status, controls, usage, ports, note }: LineProps) {
+function Line(props: LineProps) {
+  const { id, name, about, projectId, folder, hasLog = true, status, controls, usage, ports, expected, note } = props
   const { state, actions } = useStore()
-  const { toggle, restart } = controls
+  const { toggle, restart } = controls ?? {}
   const project = state.projects.find((project) => project.id === projectId)
   return (
     <tr>
@@ -395,22 +480,31 @@ function Line({ id, name, about, projectId, status, controls, usage, ports, note
         <span className="service-cell">
           <StatusGlyph status={status} size={14} />
           <span className="service-text">
-            <button className="service-name" title={`Ver os logs de ${name}\n${about}`} onClick={() => actions.showLog(id)}>
-              {name}
-            </button>
+            {hasLog ? (
+              <button className="service-name" title={`Ver os logs de ${name}\n${about}`} onClick={() => actions.showLog(id)}>
+                {name}
+              </button>
+            ) : (
+              <span className="service-name" title={about}>
+                {name}
+              </span>
+            )}
             {note && <span className="service-line">{note}</span>}
           </span>
         </span>
       </th>
       <td>
-        <span className="service-cell" title={project?.path}>
-          <span className="swatch" style={{ color: project?.color }} />
-          <span className="name">{project?.name}</span>
+        <span className="service-cell" title={project?.path ?? folder}>
+          {project && <span className="swatch" style={{ color: project.color }} />}
+          <span className="name">{project?.name ?? folder?.split('/').findLast(Boolean)}</span>
         </span>
       </td>
       <td>
         <span className="service-cell">
           <Ports name={name} ports={ports} short />
+          {expected != null && !ports?.includes(expected) && (
+            <span title="A porta em que ele fica pronto">{expected}</span>
+          )}
         </span>
       </td>
       <td>
@@ -424,7 +518,7 @@ function Line({ id, name, about, projectId, status, controls, usage, ports, note
       <td>
         <span className="service-actions">
           {restart && <RestartButton name={name} restart={restart} />}
-          <ToggleButton name={name} toggle={toggle} />
+          {toggle && <ToggleButton name={name} toggle={toggle} />}
         </span>
       </td>
     </tr>

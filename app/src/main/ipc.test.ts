@@ -129,6 +129,19 @@ describe('ipc', () => {
     [channels.restartContainer, [['a/b/1']]],
     [channels.openContainerLogs, [{ id: 1, cols: 80, rows: 24 }]],
     [channels.openContainerLogs, [{ id: 'a/b/1', cols: 0, rows: 24 }]],
+    [channels.addService, [{ projectId: 'p', name: 'a', command: 'b', folder: 1 }]],
+    [channels.addService, [{ projectId: 'p', name: 'a', command: 'b', port: 0 }]],
+    [channels.updateService, [{ id: 's', name: 'a', command: 'b', port: '80' }]],
+    [channels.updateService, [{ id: 's', name: 'a', command: 'b', port: 65536 }]],
+    [channels.startEnvironment, [1]],
+    [channels.stopEnvironment, []],
+    [channels.removeEnvironment, [null]],
+    [channels.setEnvironment, [{ name: 'a' }]],
+    [channels.setEnvironment, [{ id: 1, name: 'a', items: [] }]],
+    [channels.setEnvironment, [{ name: 'a', items: [null] }]],
+    [channels.setEnvironment, [{ name: 'a', items: [{ key: 'x', needs: [], type: 'service' }] }]],
+    [channels.setEnvironment, [{ name: 'a', items: [{ key: 'x', type: 'service', serviceId: 's' }] }]],
+    [channels.setEnvironment, [{ name: 'a', items: [{ key: 'x', needs: [], type: 'container', folder: '/a', service: 's' }] }]],
     [channels.installPlugin, []],
     [channels.installPlugin, ['shell']],
     [channels.installPlugin, ['claude-services']],
@@ -239,6 +252,32 @@ describe('ipc', () => {
       ['request', 'container.stop', { id: logs.id }],
       ['request', 'container.restart', { id: logs.id }],
       ['request', 'container.logs', logs]
+    ])
+  })
+
+  it('forwards the folder and the port of a service only if they were given', async () => {
+    await invoke(channels.addService, { projectId: 'p', name: 'a', command: 'b', folder: 'web', port: 3000 })
+    await invoke(channels.updateService, { id: 's', name: 'a', command: 'b', folder: '', port: null })
+    expect(calls).toEqual([
+      ['request', 'service.add', { projectId: 'p', name: 'a', command: 'b', folder: 'web', port: 3000 }],
+      ['request', 'service.update', { id: 's', name: 'a', command: 'b', folder: '', port: null }]
+    ])
+  })
+
+  it('forwards what is for the environments, and nothing else with it', async () => {
+    const service = { key: 'api', needs: ['db'], type: 'service', serviceId: 's' }
+    const db = { key: 'db', needs: [], type: 'container', folder: '/a', files: [], service: 'db' }
+    await invoke(channels.setEnvironment, { name: 'Loja', items: [{ ...service, folder: '/x' }, { ...db, extra: 1 }], extra: 1 })
+    await invoke(channels.setEnvironment, { id: 'e', name: 'Loja', items: [] })
+    await invoke(channels.startEnvironment, 'e')
+    await invoke(channels.stopEnvironment, 'e')
+    await invoke(channels.removeEnvironment, 'e')
+    expect(calls).toEqual([
+      ['request', 'environment.set', { name: 'Loja', items: [service, db] }],
+      ['request', 'environment.set', { id: 'e', name: 'Loja', items: [] }],
+      ['request', 'environment.start', { id: 'e' }],
+      ['request', 'environment.stop', { id: 'e' }],
+      ['request', 'environment.remove', { id: 'e' }]
     ])
   })
 

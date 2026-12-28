@@ -12,6 +12,11 @@ import type {
   Container,
   DaemonEvent,
   EngineSnapshot,
+  Environment,
+  EnvironmentChange,
+  EnvironmentItem,
+  EnvironmentProgress,
+  ItemProgress,
   Layout,
   PluginName,
   PluginState,
@@ -61,6 +66,30 @@ export const container = (service: string, projectId: string | null, more: Parti
   ...more
 })
 
+/** The item of a service, with its id as the key. */
+export const serviceItem = (serviceId: string, ...needs: string[]): EnvironmentItem => ({
+  key: serviceId,
+  needs,
+  type: 'service',
+  serviceId
+})
+
+/** That of a container as `container` makes them. */
+export const containerItem = (
+  service: string,
+  projectId: string,
+  ...needs: string[]
+): EnvironmentItem & { type: 'container' } => ({
+  key: service,
+  needs,
+  type: 'container',
+  folder: `/work/${projectId}`,
+  files: [`/work/${projectId}/compose.yaml`],
+  service
+})
+
+export const environment = (id: string, items: EnvironmentItem[], name = id): Environment => ({ id, name, items })
+
 /** One for each name, in its area. */
 export const projectsIn = (areas: Record<string, string | null>): Project[] =>
   Object.entries(areas).map(([id, area]) => project(id, undefined, area))
@@ -99,6 +128,11 @@ export class FakeTermo implements TermoApi {
   services: Service[] | undefined
   /** Without them, it is one from before there were containers. */
   containers: Container[] | undefined
+  /** Without them, it is one from before there were environments. */
+  environments: Environment[] | undefined
+  environmentProgress: EnvironmentProgress[] = []
+  /** What Compose has, also with the setting off. */
+  composed: Container[] = []
   /** The sessions with their logs, which the state does not have. */
   logs: Session[] = []
   /** Those of Claude Code. Without them, it is one from before there were limits. */
@@ -168,7 +202,11 @@ export class FakeTermo implements TermoApi {
         ...(this.settings && { settings: this.settings }),
         ...(this.services && { services: [...this.services] }),
         ...(this.containers && { containers: [...this.containers] }),
-        ...(this.limits && { limits: [...this.limits] })
+        ...(this.limits && { limits: [...this.limits] }),
+        ...(this.environments && {
+          environments: [...this.environments],
+          environmentProgress: [...this.environmentProgress]
+        })
       })
     )
   }
@@ -297,6 +335,57 @@ export class FakeTermo implements TermoApi {
   setContainers(containers: Container[]): void {
     this.containers = containers
     this.emit({ event: 'containers.updated', data: { containers } })
+  }
+
+  async listContainers() {
+    const { held } = this
+    const answer = await this.answer('listContainers', [], () => this.composed)
+    await held
+    return answer
+  }
+
+  setEnvironment(change: EnvironmentChange) {
+    return this.answer('setEnvironment', [change], () => {
+      const { id = `environment-${(this.environments?.length ?? 0) + 1}`, name, items } = change
+      const changed: Environment = { id, name, items }
+      const others = this.environments ?? []
+      const known = others.some((each) => each.id === id)
+      this.changeEnvironments(known ? others.map((each) => (each.id === id ? changed : each)) : [...others, changed])
+      this.progress(id, 'idle')
+      return changed
+    })
+  }
+
+  removeEnvironment(id: string) {
+    return this.answer('removeEnvironment', [id], () =>
+      this.changeEnvironments(this.environments!.filter((each) => each.id !== id))
+    )
+  }
+
+  /** What comes of it is up to the test, with `progress`. */
+  startEnvironment(id: string) {
+    return this.answer('startEnvironment', [id], () => undefined)
+  }
+
+  stopEnvironment(id: string) {
+    return this.answer('stopEnvironment', [id], () => undefined)
+  }
+
+  changeEnvironments(environments: Environment[]): void {
+    this.environments = environments
+    this.emit({ event: 'environments.updated', data: { environments } })
+  }
+
+  /** The items that are not given are stopped. */
+  progress(id: string, phase: EnvironmentProgress['phase'], items: Record<string, Partial<ItemProgress>> = {}): void {
+    const { items: all } = this.environments!.find((each) => each.id === id)!
+    const data: EnvironmentProgress = {
+      id,
+      phase,
+      items: all.map(({ key }) => ({ key, state: 'stopped', detail: null, ...items[key] }))
+    }
+    this.environmentProgress = [...this.environmentProgress.filter((each) => each.id !== id), data]
+    this.emit({ event: 'environment.progress', data })
   }
 
   async openContainerLogs(params: Parameters<TermoApi['openContainerLogs']>[0]): Promise<Result<Session>> {

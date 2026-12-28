@@ -91,6 +91,49 @@ export interface Service {
   projectId: string
   name: string
   command: string
+  /** Where it runs, from the folder of the project. Empty for that one. An engine from before the environments sends neither this nor the port. */
+  folder?: string
+  /** Where it takes connections once it is ready. Null if it does not. */
+  port?: number | null
+}
+
+/** Services and containers, of any project, that start and stop together. */
+export interface Environment {
+  /** A service may have the same one. */
+  id: string
+  name: string
+  items: EnvironmentItem[]
+}
+
+export type EnvironmentItem = {
+  key: string
+  /** The keys of those that have to be ready before. */
+  needs: string[]
+} & ItemTarget
+
+export type ItemTarget =
+  | { type: 'service'; serviceId: string }
+  /** `files` may be relative to the folder. Without any, those that Compose reads by itself. */
+  | { type: 'container'; folder: string; files: string[]; service: string }
+
+/** `waiting` for what it needs, which did not start if it is `blocked`. */
+export type ItemState = 'stopped' | 'waiting' | 'starting' | 'ready' | 'failed' | 'blocked'
+
+export interface ItemProgress {
+  key: string
+  state: ItemState
+  /** One line for the person, in any state. */
+  detail: string | null
+  /** Of some failures: `port_in_use`, `timeout` or `docker_failed`. */
+  code?: string
+}
+
+/** How the items are, whatever started or stopped them. */
+export interface EnvironmentProgress {
+  /** Of the environment. */
+  id: string
+  phase: 'idle' | 'starting' | 'stopping'
+  items: ItemProgress[]
 }
 
 /** How much a service uses, with all that it started. */
@@ -109,7 +152,7 @@ export interface Usage {
 export interface Container {
   /** The Compose project, the service and the number, which stay the same when it is created again. */
   id: string
-  /** The closest project that has its folder. */
+  /** The closest project that has its folder. Without any, it is only here because of an environment. */
   projectId: string | null
   composeProject: string
   service: string
@@ -152,6 +195,10 @@ export interface EngineSnapshot {
   services?: Service[]
   /** Those to show, which the settings decide. An engine from before them does not send it. */
   containers?: Container[]
+  /** An engine from before them does not send them. */
+  environments?: Environment[]
+  /** One for each environment. */
+  environmentProgress?: EnvironmentProgress[]
 }
 
 export type DaemonEvent =
@@ -171,6 +218,10 @@ export type DaemonEvent =
   | { event: 'services.updated'; data: { services: Service[] } }
   /** All of them. */
   | { event: 'containers.updated'; data: { containers: Container[] } }
+  /** All of them. */
+  | { event: 'environments.updated'; data: { environments: Environment[] } }
+  /** Of a single one. */
+  | { event: 'environment.progress'; data: EnvironmentProgress }
   /** Every 2 s, only to who asked for it. */
   | { event: 'monitor.sample'; data: MonitorSample }
   /**

@@ -2,6 +2,7 @@
 
 import type { AgentStatus, OpenKind, Project, Session, SessionKind } from '../../shared/api'
 import type { ContainerStatus } from './state/containers'
+import type { EnvironmentState, ItemStatus } from './state/environments'
 import { type ServiceStatus, serviceStatus } from './state/services'
 
 export const kindNames: Record<SessionKind, string> = {
@@ -37,6 +38,33 @@ export const containerStatusNames: Record<ContainerStatus, string> = {
   stopped: 'Parado',
   failed: 'Falhou'
 }
+
+export const itemStatusNames: Record<ItemStatus, string> = {
+  ...containerStatusNames,
+  waiting: 'Esperando',
+  blocked: 'Bloqueado'
+}
+
+/** How an environment is, beside its name. */
+export function environmentLabel({ status, ready, total, failed, blocked, active }: EnvironmentState): string {
+  const progress = `${ready} de ${total}`
+  if (status === 'starting') return `Iniciando, ${progress}`
+  if (status === 'stopping') return 'Parando'
+  if (total === 0) return 'Sem itens'
+  const rest = ready > 0 ? `, ${progress} rodando` : ''
+  if (failed.length > 0) return `${failed.length} com falha${rest}`
+  if (blocked.length > 0) return `${blocked.length} sem iniciar${rest}`
+  if (ready === total) return 'Rodando'
+  return active ? `${progress} rodando` : 'Parado'
+}
+
+/** `api, worker e web` */
+export const listLabel = (names: string[]): string =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} e ${names.at(-1)}`
+
+/** Of what is about to be deleted. */
+export const leavesLabel = (environments: string[], many = false): string =>
+  `${many ? 'Eles saem' : 'Ele sai'} ${environments.length === 1 ? 'do ambiente' : 'dos ambientes'} ${listLabel(environments)}.`
 
 /** What runs in a session: a terminal is its agent while there is one. */
 export const shownKind = ({ kind, agent }: Session): SessionKind => agent?.name ?? kind

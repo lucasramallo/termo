@@ -2,8 +2,8 @@
 // sender and the type of each argument.
 
 import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron'
-import { channels, type PluginName, type Result } from '../shared/api'
-import type { OpenKind, Project, Service, Settings } from '../shared/protocol'
+import { channels, type PluginName, type Result, type ServicePlace } from '../shared/api'
+import type { Container, Environment, EnvironmentItem, OpenKind, Project, Service, Settings } from '../shared/protocol'
 import type { AgentActivation } from './agent-activation'
 import type { CodexLimitsReader } from './codex-limits'
 import { connectionLost } from './daemon-client'
@@ -36,6 +36,22 @@ const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isKind = (value: unknown): value is OpenKind => value === 'shell' || value === 'claude' || value === 'codex'
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
+/** Where a service runs and its port, without what was left out. Undefined if they make no sense. */
+function placeOf({ folder, port }: Record<string, unknown>): ServicePlace | undefined {
+  if (folder !== undefined && !isString(folder)) return undefined
+  if (port !== undefined && port !== null && !isSize(port)) return undefined
+  return { ...(folder !== undefined && { folder }), ...(port !== undefined && { port: port as number | null }) }
+}
+
+/** With what the engine knows of it, and nothing else. */
+function itemOf(value: unknown): EnvironmentItem | undefined {
+  const { key, needs, type, serviceId, folder, files, service } = (value ?? {}) as Record<string, unknown>
+  if (!isString(key) || !isStrings(needs)) return undefined
+  if (type === 'service') return isString(serviceId) ? { key, needs, type, serviceId } : undefined
+  if (type !== 'container' || !isString(folder) || !isStrings(files) || !isString(service)) return undefined
+  return { key, needs, type, folder, files, service }
+}
+
 const isPlugin = (value: unknown): value is PluginName =>
   value === 'claude' || value === 'codex' || value === 'codex-services'
 
@@ -104,14 +120,16 @@ export function registerIpc(deps: IpcDependencies): void {
   )
   handle(channels.closeSession, invalid, (id) => (isId(id) ? voided(link.request('session.close', { id })) : invalid))
   handle(channels.addService, invalid, (params) => {
-    const { projectId, name, command } = (params ?? {}) as Record<string, unknown>
-    if (!isString(projectId) || !isString(name) || !isString(command)) return invalid
-    return link.request<Service>('service.add', { projectId, name, command })
+    const { projectId, name, command, ...rest } = (params ?? {}) as Record<string, unknown>
+    const place = placeOf(rest)
+    if (!isString(projectId) || !isString(name) || !isString(command) || !place) return invalid
+    return link.request<Service>('service.add', { projectId, name, command, ...place })
   })
   handle(channels.updateService, invalid, (params) => {
-    const { id, name, command } = (params ?? {}) as Record<string, unknown>
-    if (!isString(id) || !isString(name) || !isString(command)) return invalid
-    return link.request<Service>('service.update', { id, name, command })
+    const { id, name, command, ...rest } = (params ?? {}) as Record<string, unknown>
+    const place = placeOf(rest)
+    if (!isString(id) || !isString(name) || !isString(command) || !place) return invalid
+    return link.request<Service>('service.update', { id, name, command, ...place })
   })
   handle(channels.removeService, invalid, (id) =>
     isString(id) ? voided(link.request('service.remove', { id })) : invalid
@@ -130,10 +148,24 @@ export function registerIpc(deps: IpcDependencies): void {
   for (const [channel, method] of [
     [channels.startContainer, 'container.start'],
     [channels.stopContainer, 'container.stop'],
-    [channels.restartContainer, 'container.restart']
+    [channels.restartContainer, 'container.restart'],
+    [channels.removeEnvironment, 'environment.remove'],
+    [channels.startEnvironment, 'environment.start'],
+    [channels.stopEnvironment, 'environment.stop']
   ] as const) {
     handle(channel, invalid, (id) => (isString(id) ? voided(link.request(method, { id })) : invalid))
   }
+  handle(channels.listContainers, invalid, async (): Promise<Result<Container[]>> => {
+    const listed = await link.request<{ containers: Container[] }>('container.list', {})
+    return listed.ok ? { ok: true, value: listed.value.containers } : listed
+  })
+  handle(channels.setEnvironment, invalid, (change) => {
+    const { id, name, items } = (change ?? {}) as Record<string, unknown>
+    if ((id !== undefined && !isString(id)) || !isString(name) || !Array.isArray(items)) return invalid
+    const known = items.map(itemOf)
+    if (known.includes(undefined)) return invalid
+    return link.request<Environment>('environment.set', { ...(id !== undefined && { id }), name, items: known })
+  })
   handle(channels.watchMonitor, invalid, (on) =>
     typeof on === 'boolean' ? voided(link.watchMonitor(on)) : invalid
   )
