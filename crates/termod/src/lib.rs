@@ -5,6 +5,8 @@ mod descriptors;
 #[cfg(unix)]
 mod docker;
 #[cfg(unix)]
+mod environment;
+#[cfg(unix)]
 pub mod handoff;
 pub mod history;
 pub mod hook;

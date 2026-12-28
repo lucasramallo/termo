@@ -46,6 +46,9 @@ const ACTION_LIMIT: Duration = Duration::from_secs(180);
 /// keep its output open.
 const REST_LIMIT: Duration = Duration::from_millis(200);
 
+/// For a container to be created, which may need images of many gigabytes.
+const UP_LIMIT: Duration = Duration::from_secs(60 * 60);
+
 /// Until the shell is asked again about a program that was not there.
 const ENV_AGE: Duration = Duration::from_secs(10 * 60);
 
@@ -74,6 +77,15 @@ const MARK: &str = "termo-environment\n";
 
 /// The same in every shell.
 const PRINT_ENV: &str = "echo termo-environment; /usr/bin/env -0; echo termo-environment";
+
+/// Where Compose finds a service.
+pub struct Source<'a> {
+    /// The name of its project. Compose has one for each folder.
+    pub project: Option<&'a str>,
+    pub folder: &'a str,
+    /// The default ones if there are none.
+    pub files: &'a [String],
+}
 
 #[derive(Debug)]
 pub enum Failure {
@@ -121,6 +133,9 @@ pub struct Found {
     pub pid: u32,
     /// The real path of its folder.
     pub place: String,
+    /// And those of its files.
+    #[serde(default)]
+    pub sources: Vec<String>,
     created: String,
 }
 
@@ -149,6 +164,8 @@ pub struct Docker {
     held: watch::Sender<bool>,
     /// Programs that change something.
     acting: Mutex<BTreeSet<i32>>,
+    /// How many of them another engine started.
+    adopted: watch::Sender<usize>,
     closed: CancellationToken,
     read_limit: Duration,
 }
@@ -170,6 +187,7 @@ impl Docker {
             busy: RwLock::default(),
             held: watch::Sender::new(false),
             acting: Mutex::default(),
+            adopted: watch::Sender::new(0),
             closed: CancellationToken::new(),
             read_limit: env_ms("TERMO_DOCKER_LIMIT_MS").unwrap_or(READ_LIMIT),
         }
@@ -289,12 +307,39 @@ impl Docker {
             lock(&self.acting).extend(pid);
             (running, pid)
         };
-        let result = tokio::time::timeout(ACTION_LIMIT, running.output()).await;
+        let result = tokio::time::timeout(ACTION_LIMIT, running.output(&|_| {})).await;
         running.end().await;
         if let Some(pid) = pid {
             lock(&self.acting).remove(&pid);
         }
         result.unwrap_or(Err(Failure::TimedOut))?.success()?;
+        Ok(())
+    }
+
+    /// Creates the container of a service of Compose, and starts it. The others
+    /// stay as they are. It can be interrupted at any time and done again, since
+    /// it does nothing to one that exists. `said` gets the lines that it says.
+    pub async fn up(
+        &self,
+        source: &Source<'_>,
+        service: &str,
+        stop: &CancellationToken,
+        said: &(dyn Fn(&str) + Sync),
+    ) -> Result<()> {
+        let mut args = vec!["compose"];
+        if let Some(project) = source.project {
+            args.extend(["-p", project]);
+        }
+        for file in source.files {
+            args.extend(["-f", file]);
+        }
+        args.extend(["--project-directory", source.folder, "up", "-d"]);
+        args.extend(["--no-deps", "--no-recreate", service]);
+        let program = self.program(stop).await?;
+        let told = self
+            .run(&program.path, &args, &program.env, UP_LIMIT, stop, said)
+            .await?;
+        told.success()?;
         Ok(())
     }
 
@@ -317,12 +362,23 @@ impl Docker {
 
     /// Takes care of a program that another engine started, since nobody else
     /// can. What it said is lost.
-    pub async fn adopt(self: Arc<Self>, pid: i32) {
-        let Some(pid) = Pid::from_raw(pid).filter(|pid| pid.as_raw_nonzero().get() > 1) else {
-            return;
-        };
-        let raw = pid.as_raw_nonzero().get();
-        lock(&self.acting).insert(raw);
+    pub fn adopt(self: &Arc<Self>, pids: Vec<i32>) {
+        for raw in pids {
+            if let Some(pid) = Pid::from_raw(raw).filter(|_| raw > 1) {
+                lock(&self.acting).insert(raw);
+                self.adopted.send_modify(|count| *count += 1);
+                tokio::spawn(self.clone().reap(pid));
+            }
+        }
+    }
+
+    /// Waits until nothing that another engine began is left.
+    pub async fn settled(&self) {
+        // Fails only without a sender, and `self` keeps it.
+        let _ = self.adopted.subscribe().wait_for(|count| *count == 0).await;
+    }
+
+    async fn reap(self: Arc<Self>, pid: Pid) {
         let start = Instant::now();
         let mut ended = false;
         // Any error means that it is not ours.
@@ -335,13 +391,21 @@ impl Docker {
             }
             tokio::time::sleep(ADOPTED_CHECK).await;
         }
-        lock(&self.acting).remove(&raw);
+        lock(&self.acting).remove(&pid.as_raw_nonzero().get());
+        self.adopted.send_modify(|count| *count -= 1);
     }
 
     async fn read(&self, args: &[&str], stop: &CancellationToken) -> Result<Told> {
         let program = self.program(stop).await?;
         let told = self
-            .run(&program.path, args, &program.env, self.read_limit, stop)
+            .run(
+                &program.path,
+                args,
+                &program.env,
+                self.read_limit,
+                stop,
+                &|_| {},
+            )
             .await;
         if matches!(told, Err(Failure::Missing)) {
             self.forget().await;
@@ -349,7 +413,8 @@ impl Docker {
         told
     }
 
-    /// Runs something that changes nothing, again if it had to be interrupted.
+    /// Runs something that may be interrupted, and then again if it was not its
+    /// fault.
     async fn run<A: AsRef<OsStr>>(
         &self,
         program: &Path,
@@ -357,6 +422,7 @@ impl Docker {
         env: &Env,
         limit: Duration,
         stop: &CancellationToken,
+        said: &(dyn Fn(&str) + Sync),
     ) -> Result<Told> {
         let _process = self.processes.enter();
         loop {
@@ -366,7 +432,7 @@ impl Docker {
                 biased;
                 () = stop.cancelled() => Err(Failure::Cancelled),
                 () = self.until_held() => Err(Failure::Held),
-                told = tokio::time::timeout(limit, running.output()) => {
+                told = tokio::time::timeout(limit, running.output(said)) => {
                     told.unwrap_or(Err(Failure::TimedOut))
                 }
             };
@@ -423,7 +489,7 @@ impl Docker {
         args.push(PRINT_ENV.into());
         let env = session_env(&own);
         let told = self
-            .run(Path::new(&shell), &args, &env, SHELL_LIMIT, stop)
+            .run(Path::new(&shell), &args, &env, SHELL_LIMIT, stop, &|_| {})
             .await;
         match told {
             Err(Failure::Cancelled) => Err(Failure::Cancelled),
@@ -491,7 +557,8 @@ impl Told {
     }
 }
 
-/// The line of a message that says what went wrong.
+/// The line of a message that says what went wrong. Compose tells first what it
+/// was doing, and only the last error is why it gave up.
 fn one_line(message: &str) -> String {
     let lines = || {
         message
@@ -499,8 +566,23 @@ fn one_line(message: &str) -> String {
             .map(str::trim)
             .filter(|line| !line.is_empty())
     };
-    let is_error = |line: &&str| line.to_lowercase().starts_with("error");
-    let line = lines().find(is_error).or_else(|| lines().next());
+    let has = |line: &str, words: &[&str]| {
+        let line = line.to_lowercase();
+        words.iter().any(|word| line.contains(word))
+    };
+    let useful = || {
+        let warns = |line: &str| {
+            let line = line.to_lowercase();
+            line.starts_with("warn") || (line.starts_with("time=") && !line.contains("level=error"))
+        };
+        lines().filter(move |line| !warns(line))
+    };
+    let line = lines()
+        .rfind(|line| has(line, &["error response from daemon"]))
+        .or_else(|| useful().find(|line| line.to_lowercase().starts_with("error")))
+        .or_else(|| useful().rfind(|line| has(line, &["error", "failed", "cannot", "no such"])))
+        .or_else(|| useful().next())
+        .or_else(|| lines().next());
     let clean = line.unwrap_or_default().chars();
     let clean = clean.map(|c| if c.is_control() { ' ' } else { c });
     clean.take(MAX_MESSAGE).collect()
@@ -574,15 +656,16 @@ impl Running {
         status
     }
 
-    /// All that it says until it ends.
-    async fn output(&mut self) -> Result<Told> {
+    /// All that it says until it ends, but only the end of its errors. `said`
+    /// gets each line of those as it comes.
+    async fn output(&mut self, said: &(dyn Fn(&str) + Sync)) -> Result<Told> {
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let mut fits = true;
         let status = {
             let reading = async {
                 tokio::join!(
                     async { fits = read_up_to(&mut self.stdout, &mut stdout, OUTPUT_CAP).await },
-                    read_up_to(&mut self.stderr, &mut stderr, ERROR_CAP),
+                    read_end(&mut self.stderr, &mut stderr, said),
                 );
             };
             tokio::pin!(reading);
@@ -625,7 +708,7 @@ impl Running {
                 }
             }
         };
-        tokio::join!(events, read_up_to(&mut self.stderr, &mut errors, ERROR_CAP));
+        tokio::join!(events, read_end(&mut self.stderr, &mut errors, &|_| {}));
         Failure::Failed(one_line(&String::from_utf8_lossy(&errors)))
     }
 
@@ -648,6 +731,30 @@ async fn read_up_to(stream: &mut (impl AsyncRead + Unpin), kept: &mut Vec<u8>, c
         fits &= room == len;
     }
     fits
+}
+
+/// Reads until the end, and keeps only the last of it, from the start of a line.
+async fn read_end(
+    stream: &mut (impl AsyncRead + Unpin),
+    kept: &mut Vec<u8>,
+    said: &(dyn Fn(&str) + Sync),
+) {
+    let mut chunk = vec![0; 4096];
+    let mut told = 0;
+    while let Ok(len @ 1..) = stream.read(&mut chunk).await {
+        kept.extend_from_slice(&chunk[..len]);
+        while let Some(end) = memchr::memchr(b'\n', &kept[told..]) {
+            said(&String::from_utf8_lossy(&kept[told..told + end]));
+            told += end + 1;
+        }
+        if kept.len() > 2 * ERROR_CAP {
+            // Without the end of a line, it is a single one that never ends.
+            let cut = kept.len() - ERROR_CAP;
+            let line = memchr::memchr(b'\n', &kept[cut..]).map_or(cut, |end| cut + end + 1);
+            kept.drain(..line);
+            told = told.saturating_sub(line);
+        }
+    }
 }
 
 /// Whether an event may change what is known of a container. The checks of its
@@ -756,8 +863,16 @@ fn understand(inspected: Inspected) -> Option<((String, String, u32), Found)> {
     let number: u32 = number.unwrap_or(1);
     let folder = label("project.working_dir").unwrap_or_default();
     let files = label("project.config_files").unwrap_or_default();
-    let place = Path::new(&folder).canonicalize();
-    let place = place.map_or_else(|_| folder.clone(), |path| path.to_string_lossy().into());
+    let place = real_path(Path::new(&folder));
+    let files: Vec<String> = files
+        .split(',')
+        .filter(|file| !file.is_empty())
+        .map(Into::into)
+        .collect();
+    let sources = files
+        .iter()
+        .map(|file| real_path(&Path::new(&folder).join(file)));
+    let sources = sources.collect();
 
     let status = match &*state.status {
         "running" => ContainerState::Running,
@@ -783,11 +898,7 @@ fn understand(inspected: Inspected) -> Option<((String, String, u32), Found)> {
         compose_project: project.clone(),
         service: service.clone(),
         folder,
-        files: files
-            .split(',')
-            .filter(|file| !file.is_empty())
-            .map(Into::into)
-            .collect(),
+        files,
         state: status,
         health,
         // One that was only created has none.
@@ -799,9 +910,22 @@ fn understand(inspected: Inspected) -> Option<((String, String, u32), Found)> {
         docker,
         pid: if active { state.pid } else { 0 },
         place,
+        sources,
         created,
     };
     Some(((project, service, number), found))
+}
+
+/// The one path of something, or the same one if it cannot be told. A file that
+/// is gone still has a folder.
+pub fn real_path(path: &Path) -> String {
+    let in_folder = || {
+        let folder = path.parent()?.canonicalize().ok()?;
+        Some(folder.join(path.file_name()?))
+    };
+    let real = path.canonicalize().ok().or_else(in_folder);
+    let real = real.as_deref().unwrap_or(path);
+    real.to_string_lossy().into_owned()
 }
 
 fn parse_stats(output: &str) -> Measures {
@@ -865,9 +989,42 @@ mod tests {
                 "Error response: no",
             ),
             (&long, &long[..MAX_MESSAGE]),
+            (
+                " Network x_default Creating\n Network x_default Error\n\
+                 failed to create network x_default: Error response from daemon: all \
+                 predefined address pools have been fully subnetted\n",
+                "failed to create network x_default: Error response from daemon: all \
+                 predefined address pools have been fully subnetted",
+            ),
+            (
+                "Error response from daemon: port is taken\nError: failed to start: a",
+                "Error response from daemon: port is taken",
+            ),
+            (
+                "time=\"now\" level=warning msg=\"no error, only old\"\n\
+                 no configuration file provided: not found\n",
+                "no configuration file provided: not found",
+            ),
+            ("no such service: a", "no such service: a"),
+            ("a failed\nb\nc failed\nd", "c failed"),
         ] {
             assert_eq!(one_line(message), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_end_of_the_errors_is_kept() {
+        let mut said = Mutex::new(Vec::new());
+        let long = format!("{}\n", "x".repeat(99)).repeat(2000);
+        let text = format!("first\n{long}last\nrest");
+        let mut kept = Vec::new();
+        let hear = |line: &str| lock(&said).push(line.len());
+        read_end(&mut text.as_bytes(), &mut kept, &hear).await;
+        assert!(kept.len() <= 2 * ERROR_CAP);
+        let kept = String::from_utf8(kept).unwrap();
+        assert!(kept.starts_with("xx") && kept.ends_with("\nlast\nrest"));
+        let said = said.get_mut().unwrap();
+        assert_eq!((said.len(), said[0], said[2001]), (2002, 5, 4));
     }
 
     #[test]

@@ -13,15 +13,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
 use std::os::fd::RawFd;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
 #[cfg(unix)]
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -50,7 +50,8 @@ use crate::{
     descriptors, limits,
     members::Table,
     monitor::{Meter, Sample},
-    protocol::LimitWindow,
+    protocol::{Environment, LimitWindow},
+    store::EnvironmentStore,
 };
 use crate::{lock, log, now_ms, paths};
 
@@ -58,6 +59,10 @@ use crate::{lock, log, now_ms, paths};
 mod containers;
 #[cfg(unix)]
 use containers::{Containers, SavedContainers, Stats, Verb};
+#[cfg(unix)]
+mod environments;
+#[cfg(unix)]
+use environments::{Environments, Look, Place, Run, find_places};
 
 const PROTOCOL: u32 = 1;
 
@@ -68,6 +73,8 @@ const MAX_AREA: usize = 40;
 const MAX_SERVICE_NAME: usize = 40;
 
 const MAX_COMMAND: usize = 1000;
+
+const MAX_FOLDER: usize = 4096;
 
 /// The Windows console measures its size in signed 16-bit numbers.
 const MAX_SIDE: u16 = i16::MAX as u16;
@@ -150,9 +157,13 @@ fn ending() -> RpcError {
     error("spawn_failed", "O motor está encerrando.")
 }
 
+fn no_folder() -> RpcError {
+    error("cwd_missing", "A pasta do projeto não existe mais.")
+}
+
 fn not_started(failure: &SessionError) -> RpcError {
     match failure {
-        SessionError::CwdMissing(_) => error("cwd_missing", "A pasta do projeto não existe mais."),
+        SessionError::CwdMissing(_) => no_folder(),
         failure => {
             log::write(format_args!("session not started: {failure}"));
             error(
@@ -209,6 +220,8 @@ pub struct Registry {
     store: Store,
     service_store: ServiceStore,
     settings_store: SettingsStore,
+    #[cfg(unix)]
+    environment_store: EnvironmentStore,
     /// This program, for the hooks of the agents to run. Found at the start,
     /// because an update may move it later. The sessions keep this path when
     /// another engine takes over: the app is always installed at the same one,
@@ -223,8 +236,8 @@ pub struct Registry {
     /// There is somebody new to send samples to.
     #[cfg(unix)]
     sample_asked: tokio::sync::Notify,
-    /// Held while the projects, the services or the settings are being saved and
-    /// replaced.
+    /// Held while the projects, the services, the environments or the settings are
+    /// being saved and replaced.
     saving: tokio::sync::Mutex<()>,
     /// Held, along with others, while a session is being started.
     spawning: tokio::sync::RwLock<()>,
@@ -239,6 +252,21 @@ pub struct Contents {
     projects: Vec<Project>,
     services: Vec<Service>,
     settings: Settings,
+    /// Older engines leave them out, and then their file is read.
+    #[cfg(unix)]
+    #[serde(default)]
+    environments: Option<Vec<Environment>>,
+    /// Where their containers come from.
+    #[cfg(unix)]
+    #[serde(default)]
+    places: Vec<Place>,
+}
+
+#[cfg(unix)]
+impl Contents {
+    pub fn has_environments(&self) -> bool {
+        self.environments.is_some()
+    }
 }
 
 /// Where the engine keeps its [`Contents`].
@@ -246,15 +274,37 @@ pub struct Stores {
     pub projects: Store,
     pub services: ServiceStore,
     pub settings: SettingsStore,
+    #[cfg(unix)]
+    pub environments: EnvironmentStore,
 }
 
 impl Stores {
     pub fn load(&self) -> std::io::Result<Contents> {
-        Ok(Contents {
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut contents = Contents {
             projects: self.projects.load()?,
             services: self.services.load()?,
             settings: self.settings.load(),
-        })
+            #[cfg(unix)]
+            environments: None,
+            #[cfg(unix)]
+            places: Vec::new(),
+        };
+        #[cfg(unix)]
+        self.complete(&mut contents)?;
+        Ok(contents)
+    }
+
+    /// Reads what an older engine did not know about.
+    #[cfg(unix)]
+    pub fn complete(&self, contents: &mut Contents) -> std::io::Result<()> {
+        if contents.environments.is_none() {
+            let environments = self.environments.load()?;
+            let items = environments.iter().flat_map(|each| &each.items);
+            contents.places = find_places(items);
+            contents.environments = Some(environments);
+        }
+        Ok(())
     }
 }
 
@@ -288,6 +338,8 @@ struct State {
     sampling: bool,
     #[cfg(unix)]
     containers: Containers,
+    #[cfg(unix)]
+    environments: Environments,
     shutting_down: bool,
 }
 
@@ -332,6 +384,8 @@ struct Entry {
     asked_to_stop: bool,
     /// Its session is to be closed once it ends.
     closes: bool,
+    #[cfg(unix)]
+    look: Look,
     /// Of logs, the clients that asked for them or saw them. Nobody else hears
     /// about them.
     viewers: BTreeSet<ClientId>,
@@ -359,6 +413,9 @@ pub struct Saved<P> {
     limits: Vec<AgentLimits>,
     #[serde(default)]
     containers: SavedContainers,
+    /// The environments that somebody started or stopped.
+    #[serde(default)]
+    runs: BTreeMap<String, Run>,
     /// Older engines leave it out, and then the files are read.
     #[serde(default)]
     pub contents: Option<Contents>,
@@ -386,6 +443,8 @@ struct SavedSession<P> {
     asked_to_stop: bool,
     #[serde(default)]
     closes: bool,
+    #[serde(default)]
+    ready: bool,
     pty: P,
 }
 
@@ -399,6 +458,7 @@ impl<P> Default for Saved<P> {
             starts: Vec::new(),
             limits: Vec::new(),
             containers: SavedContainers::default(),
+            runs: BTreeMap::new(),
             contents: Some(Contents::default()),
         }
     }
@@ -426,6 +486,7 @@ impl<P> Saved<P> {
             starts: self.starts,
             limits: self.limits,
             containers: self.containers,
+            runs: self.runs,
             contents: self.contents,
             ..Saved::default()
         };
@@ -440,6 +501,7 @@ impl<P> Saved<P> {
                 watched: saved.watched,
                 asked_to_stop: saved.asked_to_stop,
                 closes: saved.closes,
+                ready: saved.ready,
                 pty,
             });
         }
@@ -704,13 +766,25 @@ struct AddService {
     project_id: String,
     name: String,
     command: String,
+    #[serde(default)]
+    folder: String,
+    port: Option<u16>,
 }
 
+/// What is left out stays as it is, as an older window does not know it.
 #[derive(Deserialize)]
 struct UpdateService {
     id: String,
     name: String,
     command: String,
+    folder: Option<String>,
+    #[serde(default, deserialize_with = "given")]
+    port: Option<Option<u16>>,
+}
+
+/// Tells `null` from nothing.
+fn given<'a, T: Deserialize<'a>, D: Deserializer<'a>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -873,11 +947,18 @@ impl Registry {
                 sampling: false,
                 #[cfg(unix)]
                 containers: Containers::default(),
+                #[cfg(unix)]
+                environments: Environments::new(
+                    contents.environments.unwrap_or_default(),
+                    contents.places,
+                ),
                 shutting_down: false,
             }),
             store: stores.projects,
             service_store: stores.services,
             settings_store: stores.settings,
+            #[cfg(unix)]
+            environment_store: stores.environments,
             hook,
             program,
             replacements,
@@ -955,6 +1036,21 @@ impl Registry {
                 "unsupported",
                 "Os contêineres ainda não funcionam no Windows.",
             )),
+            #[cfg(unix)]
+            "environment.set" => self.set_environment(&reply, params).await,
+            #[cfg(unix)]
+            "environment.remove" => self.remove_environment(&reply, params).await,
+            #[cfg(unix)]
+            "environment.start" => self.start_environment(&reply, params).await,
+            #[cfg(unix)]
+            "environment.stop" => self.stop_environment(&reply, params),
+            #[cfg(windows)]
+            "environment.set" | "environment.remove" | "environment.start" | "environment.stop" => {
+                Err(error(
+                    "unsupported",
+                    "Os ambientes ainda não funcionam no Windows.",
+                ))
+            }
             "monitor.watch" => self.watch_monitor(&reply, params),
             "session.ack" => self.ack_session(&reply, params),
             "engine.replace" => self.replace_engine(params).await,
@@ -1056,6 +1152,10 @@ impl Registry {
         let containers = &state.containers.shown;
         #[cfg(windows)]
         let containers = json!([]);
+        #[cfg(unix)]
+        let (environments, progress) = (state.environments(), state.progress());
+        #[cfg(windows)]
+        let (environments, progress) = (json!([]), json!([]));
         reply.ok(json!({
             "projects": state.projects,
             "services": state.services(),
@@ -1063,10 +1163,12 @@ impl Registry {
             "settings": state.settings,
             "limits": state.limits,
             "containers": containers,
+            "environments": environments,
+            "environmentProgress": progress,
         }));
     }
 
-    async fn add_project(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+    async fn add_project(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
         let AddProject { path, area } = parse(params)?;
         let area = area.as_deref().map(area_name).transpose()?;
         if !path.is_absolute() {
@@ -1094,6 +1196,7 @@ impl Registry {
         state.broadcast("project.added", &project);
         reply.ok(&project);
         state.projects.push(project);
+        self.mind_environments(&mut state);
         #[cfg(unix)]
         state.refresh_containers();
         Ok(())
@@ -1128,7 +1231,7 @@ impl Registry {
         Ok(())
     }
 
-    async fn remove_project(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+    async fn remove_project(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
         let ProjectId { id } = parse(params)?;
         let _saving = self.saving.lock().await;
         let (projects, services) = {
@@ -1171,6 +1274,8 @@ impl Registry {
             let mut left = lock(&self.state).services.clone();
             left.retain(|service| service.project_id != id);
             let _ = self.save_services(left).await;
+            #[cfg(unix)]
+            self.forget_services(&services).await;
         }
 
         let mut state = lock(&self.state);
@@ -1191,6 +1296,7 @@ impl Registry {
         if !services.is_empty() {
             state.broadcast_services();
         }
+        self.mind_environments(&mut state);
         state.broadcast("project.removed", json!({"id": id}));
         #[cfg(unix)]
         state.refresh_containers();
@@ -1231,8 +1337,11 @@ impl Registry {
             project_id,
             name,
             command,
+            folder,
+            port,
         } = parse(params)?;
         let (name, command) = (service_name(&name)?, service_text(&command)?);
+        let (folder, port) = (service_folder(&folder)?, service_port(port)?);
 
         let _saving = self.saving.lock().await;
         let (service, services) = {
@@ -1246,6 +1355,8 @@ impl Registry {
                 project_id,
                 name,
                 command,
+                folder,
+                port,
             };
             let mut services = state.services.clone();
             services.push(service.clone());
@@ -1262,17 +1373,28 @@ impl Registry {
     }
 
     /// One that is running goes on with the command that it had.
-    async fn update_service(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
-        let UpdateService { id, name, command } = parse(params)?;
+    async fn update_service(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let UpdateService {
+            id,
+            name,
+            command,
+            folder,
+            port,
+        } = parse(params)?;
         let (name, command) = (service_name(&name)?, service_text(&command)?);
+        let folder = folder.as_deref().map(service_folder).transpose()?;
+        let port = port.map(service_port).transpose()?;
 
         let _saving = self.saving.lock().await;
         let (service, services) = {
             let state = lock(&self.state);
+            let old = state.service(&id)?.clone();
             let service = Service {
                 name,
                 command,
-                ..state.service(&id)?.clone()
+                folder: folder.unwrap_or(old.folder),
+                port: port.unwrap_or(old.port),
+                ..old
             };
             if state.services.contains(&service) {
                 reply.ok(service);
@@ -1298,11 +1420,12 @@ impl Registry {
             let info = entry.info.clone();
             state.update_session(&info);
         }
+        self.mind_environments(&mut state);
         reply.ok(service);
         Ok(())
     }
 
-    async fn remove_service(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+    async fn remove_service(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
         let ServiceId { id } = parse(params)?;
         let _saving = self.saving.lock().await;
         let services = {
@@ -1320,6 +1443,10 @@ impl Registry {
             services
         };
         let saved = self.save_services(services.clone()).await;
+        #[cfg(unix)]
+        if saved.is_ok() {
+            self.forget_services(std::slice::from_ref(&id)).await;
+        }
 
         let mut state = lock(&self.state);
         state.removing_service = None;
@@ -1329,6 +1456,7 @@ impl Registry {
         }
         state.services = services;
         state.broadcast_services();
+        self.mind_environments(&mut state);
         reply.ok(json!({}));
         Ok(())
     }
@@ -1339,47 +1467,64 @@ impl Registry {
         let StartService { id, cols, rows } = parse(params)?;
         check_size(cols, rows)?;
         let mut state = lock(&self.state);
+        let waiting = Some(reply.keep());
+        if let Some(info) = self.request_start(&mut state, &id, (cols, rows), restart, waiting)? {
+            reply.ok(info);
+        }
+        self.mind_environments(&mut state);
+        Ok(())
+    }
+
+    /// Returns the session if the service runs already. Otherwise `waiting` gets
+    /// it later.
+    fn request_start(
+        self: &Arc<Self>,
+        state: &mut State,
+        id: &str,
+        (cols, rows): (u16, u16),
+        restart: bool,
+        waiting: Option<(Arc<Client>, Value)>,
+    ) -> Result<Option<Session>> {
         if state.shutting_down {
             return Err(ending());
         }
-        let project = &state.service(&id)?.project_id;
+        let project = &state.service(id)?.project_id;
         if state.removing.as_ref() == Some(project) {
             return Err(no_project());
         }
-        if state.removing_service.as_ref() == Some(&id) {
+        if state.removing_service.as_deref() == Some(id) {
             return Err(no_service());
         }
-        if let Some(start) = state.starts.get_mut(&id) {
+        if let Some(start) = state.starts.get_mut(id) {
             // One start is enough for all that ask for it.
             (start.cols, start.rows) = (cols, rows);
             start.cancelled = false;
-            start.waiting.push(reply.keep());
-            return Ok(());
+            start.waiting.extend(waiting);
+            return Ok(None);
         }
-        let current = state.session_of(&id).map(|entry| &entry.info);
+        let current = state.session_of(id).map(|entry| &entry.info);
         let current = current.filter(|info| info.status == SessionStatus::Running);
         if let Some(info) = current
             && !restart
             && !info.stopping
         {
-            reply.ok(info);
-            return Ok(());
+            return Ok(Some(info.clone()));
         }
         let runs = current.is_some();
         let start = Start {
             cols,
             rows,
-            waiting: vec![reply.keep()],
+            waiting: waiting.into_iter().collect(),
             launched: false,
             cancelled: false,
         };
-        state.starts.insert(id.clone(), start);
+        state.starts.insert(id.into(), start);
         if runs {
-            state.end_service(&id);
+            state.end_service(id);
         } else {
-            self.launch_service(&mut state, &id);
+            self.launch_service(state, id);
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Starts a service that waits for it, now that nothing of it runs.
@@ -1397,33 +1542,37 @@ impl Registry {
         // Until here another engine may still take the start over.
         let _spawning = self.spawning.read().await;
         let prepared = random_key().and_then(|key| Ok((key, self.prepare_service(&id)?)));
-        let (key, (spec, session, process)) = match prepared {
+        let (key, (mut spec, folder, session, process)) = match prepared {
             Ok((key, Some(prepared))) => (key, prepared),
             Ok((_, None)) => return,
             Err(failure) => {
-                let start = lock(&self.state).starts.remove(&id);
-                if let Some(start) = start {
-                    start.answer(&Err(failure));
+                let mut state = lock(&self.state);
+                if let Some(start) = state.starts.remove(&id) {
+                    self.fail_start(&mut state, &id, start, failure);
                 }
                 return;
             }
         };
-        let (cwd, cols, rows) = (spec.cwd.clone(), spec.cols, spec.rows);
-        let spawned = blocking(move || PtySession::spawn_service(spec)).await;
-        let spawned = spawned.and_then(|spawned| spawned.map_err(|error| not_started(&error)));
+        let (cols, rows) = (spec.cols, spec.rows);
+        let spawned = blocking(move || {
+            // Now, since a link in it may lead somewhere else by then.
+            spec.cwd = find_folder(&spec.cwd, &folder)?;
+            let cwd = spec.cwd.clone();
+            let pty = PtySession::spawn_service(spec).map_err(|error| not_started(&error))?;
+            Ok((pty, cwd))
+        });
+        let spawned = spawned.await.and_then(|spawned| spawned);
 
         let mut state = lock(&self.state);
         let Some(start) = state.starts.remove(&id) else {
             return;
         };
-        let pty = match spawned {
-            Ok(pty) => pty,
-            Err(failure) => return start.answer(&Err(failure)),
-        };
         // It cannot be removed while it is about to start.
-        let service = match state.service(&id).cloned() {
-            Ok(service) => service,
-            Err(failure) => return start.answer(&Err(failure)),
+        let service = state.service(&id).cloned();
+        let started = spawned.and_then(|(pty, cwd)| Ok((pty, cwd, service?)));
+        let (pty, cwd, service) = match started {
+            Ok(started) => started,
+            Err(failure) => return self.fail_start(&mut state, &id, start, failure),
         };
         let last = state.session_of(&id).map(|entry| entry.info.id);
         if let Some(last) = last {
@@ -1452,10 +1601,28 @@ impl Registry {
         if cancelled {
             state.end_service(&id);
         }
+        self.mind_environments(&mut state);
     }
 
+    fn fail_start(
+        self: &Arc<Self>,
+        state: &mut State,
+        #[cfg_attr(windows, allow(unused_variables))] service: &str,
+        start: Start,
+        failure: RpcError,
+    ) {
+        #[cfg(unix)]
+        state.service_failed(service, &failure);
+        start.answer(&Err(failure));
+        self.mind_environments(state);
+    }
+
+    #[cfg(windows)]
+    fn mind_environments(self: &Arc<Self>, _: &mut State) {}
+
+    /// Where it starts from is only the project, and the folder comes apart.
     /// `None` if it is not to start anymore.
-    fn prepare_service(&self, id: &str) -> Result<Option<(SpawnSpec, u32, CounterGuard)>> {
+    fn prepare_service(&self, id: &str) -> Result<Option<(SpawnSpec, String, u32, CounterGuard)>> {
         let mut state = lock(&self.state);
         if state.shutting_down {
             return Err(ending());
@@ -1478,17 +1645,19 @@ impl Registry {
             cols,
             rows,
         };
+        let folder = service.folder.clone();
         let session = state.next_session;
         state.next_session += 1;
-        Ok(Some((spec, session, self.processes.enter())))
+        Ok(Some((spec, folder, session, self.processes.enter())))
     }
 
     /// Answers at once: the end is told like any other.
-    fn stop_service(&self, reply: &Reply, params: Value) -> Result<()> {
+    fn stop_service(self: &Arc<Self>, reply: &Reply, params: Value) -> Result<()> {
         let ServiceId { id } = parse(params)?;
         let mut state = lock(&self.state);
         state.service(&id)?;
         state.stop_service(&id);
+        self.mind_environments(&mut state);
         reply.ok(json!({}));
         Ok(())
     }
@@ -1733,6 +1902,8 @@ impl Registry {
                 owner: None,
                 asked_to_stop: false,
                 closes: false,
+                #[cfg(unix)]
+                look: Look::Unknown,
                 viewers: BTreeSet::new(),
             },
         );
@@ -1755,6 +1926,7 @@ impl Registry {
                 {
                     let info = entry.info.clone();
                     state.update_session(&info);
+                    self.mind_environments(&mut state);
                 }
             }
             if tick.status == SessionStatus::Exited || ticks.changed().await.is_err() {
@@ -1789,6 +1961,7 @@ impl Registry {
                 }
                 if let Some(service) = service {
                     self.launch_service(&mut state, &service);
+                    self.mind_environments(&mut state);
                 }
             }
         }
@@ -2020,6 +2193,7 @@ impl Registry {
                 watched: entry.terminal.is_watched(),
                 asked_to_stop: entry.asked_to_stop,
                 closes: entry.closes,
+                ready: entry.look == Look::Ready,
                 pty: entry.terminal.pty.save(writer)?,
             })
         });
@@ -2040,10 +2214,13 @@ impl Registry {
             starts: starts.collect(),
             limits: state.limits.clone(),
             containers: state.save_containers(self.docker.acting()),
+            runs: state.environments.runs.clone(),
             contents: Some(Contents {
                 projects: state.projects.clone(),
                 services: state.services.clone(),
                 settings: state.settings,
+                environments: Some(state.environments.all.clone()),
+                places: state.environments.places.clone(),
             }),
         })
     }
@@ -2086,6 +2263,11 @@ impl Registry {
                 owner,
                 asked_to_stop: saved.asked_to_stop,
                 closes: saved.closes,
+                look: if saved.ready {
+                    Look::Ready
+                } else {
+                    Look::Unknown
+                },
                 viewers: BTreeSet::new(),
             };
             state.sessions.insert(id, entry);
@@ -2116,6 +2298,7 @@ impl Registry {
                 self.launch_service(&mut state, &service);
             }
         }
+        self.resume_environments(&mut state, saved.runs);
     }
 
     fn see_session(&self, reply: &Reply, params: Value) -> Result<()> {
@@ -2187,7 +2370,7 @@ impl Registry {
         Ok(())
     }
 
-    fn close_session(&self, reply: &Reply, params: Value) -> Result<()> {
+    fn close_session(self: &Arc<Self>, reply: &Reply, params: Value) -> Result<()> {
         let SessionId { id } = parse(params)?;
         let mut state = lock(&self.state);
         let entry = state.entry(id)?;
@@ -2199,6 +2382,7 @@ impl Registry {
         } else {
             state.close_session(id)?;
         }
+        self.mind_environments(&mut state);
         reply.ok(json!({}));
         Ok(())
     }
@@ -2335,32 +2519,73 @@ fn resolve_dir(path: &Path) -> Option<String> {
     Some(text.into())
 }
 
-/// The name of an area as it is kept.
-fn area_name(name: &str) -> Result<String> {
+/// The name of something as it is kept. `what` is that name, for the person.
+fn label(name: &str, what: &str, max: usize) -> Result<String> {
     let name = name.trim();
-    if !(1..=MAX_AREA).contains(&name.chars().count()) {
+    if !(1..=max).contains(&name.chars().count()) {
         return Err(invalid(format!(
-            "O nome da área precisa ter de 1 a {MAX_AREA} caracteres."
+            "{what} precisa ter de 1 a {max} caracteres."
         )));
     }
     if name.contains(breaks_line) {
-        return Err(invalid("O nome da área precisa ficar em uma só linha."));
+        return Err(invalid(format!("{what} precisa ficar em uma só linha.")));
     }
     Ok(name.into())
 }
 
-/// The name of a service as it is kept.
+fn area_name(name: &str) -> Result<String> {
+    label(name, "O nome da área", MAX_AREA)
+}
+
 fn service_name(name: &str) -> Result<String> {
-    let name = name.trim();
-    if !(1..=MAX_SERVICE_NAME).contains(&name.chars().count()) {
-        return Err(invalid(format!(
-            "O nome do serviço precisa ter de 1 a {MAX_SERVICE_NAME} caracteres."
-        )));
+    label(name, "O nome do serviço", MAX_SERVICE_NAME)
+}
+
+/// The folder of a service as it is kept: from the one of the project, without
+/// anything that could lead out of it but for links.
+fn service_folder(folder: &str) -> Result<String> {
+    let folder = folder.trim();
+    if folder.chars().count() > MAX_FOLDER || folder.contains(breaks_line) {
+        return Err(invalid("A pasta do serviço é inválida."));
     }
-    if name.contains(breaks_line) {
-        return Err(invalid("O nome do serviço precisa ficar em uma só linha."));
+    let mut names = Vec::new();
+    for part in Path::new(folder).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(name) => names.extend(name.to_str()),
+            _ => return Err(outside()),
+        }
     }
-    Ok(name.into())
+    Ok(names.join("/"))
+}
+
+fn outside() -> RpcError {
+    invalid("A pasta do serviço precisa ficar dentro do projeto.")
+}
+
+fn service_port(port: Option<u16>) -> Result<Option<u16>> {
+    if port == Some(0) {
+        return Err(invalid("A porta precisa ser de 1 a 65535."));
+    }
+    Ok(port)
+}
+
+/// Where a service runs, now.
+fn find_folder(project: &Path, folder: &str) -> Result<PathBuf> {
+    if folder.is_empty() {
+        return Ok(project.into());
+    }
+    let root = resolve_dir(project).ok_or_else(no_folder)?;
+    let found = resolve_dir(&project.join(folder)).ok_or_else(|| {
+        error(
+            "cwd_missing",
+            format!("A pasta {folder} não existe no projeto."),
+        )
+    })?;
+    if !Path::new(&found).starts_with(root) {
+        return Err(outside());
+    }
+    Ok(found.into())
 }
 
 /// The command of a service as it is kept.

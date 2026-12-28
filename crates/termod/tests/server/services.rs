@@ -145,7 +145,10 @@ fn services_are_saved_announced_and_checked() {
     let id = service["id"].as_str().unwrap().to_owned();
     assert_eq!(
         service,
-        json!({"id": id, "projectId": project, "name": "api", "command": "npm run\tdev"})
+        json!({
+            "id": id, "projectId": project, "name": "api", "command": "npm run\tdev",
+            "folder": "", "port": null,
+        })
     );
     let all = json!({"services": [service]});
     assert_eq!(client.event("services.updated"), all);
@@ -263,7 +266,10 @@ fn services_of_a_lost_project_are_kept_and_not_shown() {
     let project = client.add_project(&sandbox.path("work"));
     add(&mut client, &project, "api", "true");
     let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(saved["services"][0], lost);
+    let mut kept = lost;
+    kept["folder"] = json!("");
+    kept["port"] = Value::Null;
+    assert_eq!(saved["services"][0], kept);
     assert_eq!(saved["services"].as_array().unwrap().len(), 2);
 }
 

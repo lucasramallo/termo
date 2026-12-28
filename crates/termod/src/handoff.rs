@@ -24,6 +24,7 @@ use anyhow::{Context, ensure};
 use rustix::io::{FdFlags, fcntl_setfd};
 use serde::{Deserialize, Serialize};
 
+use crate::registry::Contents;
 use crate::{descriptors, paths, registry, session, store};
 
 /// Changes when an older engine writes something that this one cannot read. What
@@ -174,6 +175,12 @@ pub fn check() -> anyhow::Result<()> {
     if !registry.has_contents() {
         store::check(&paths::projects_file()?, &paths::services_file()?)
             .context("cannot read the projects or the services")?;
+    }
+    let contents = registry.contents.as_ref();
+    if !contents.is_some_and(Contents::has_environments) {
+        store::EnvironmentStore::new(paths::environments_file()?)
+            .check()
+            .context("cannot read the environments")?;
     }
     io::stdout().write_all(CHECKED.as_bytes())?;
     Ok(())
@@ -378,6 +385,13 @@ mod tests {
         });
         let old = serde_json::from_value::<State>(old).unwrap();
         assert!(!old.registry.has_contents());
+
+        // From before there were environments.
+        let old = serde_json::json!({"projects": [], "services": [{
+            "id": "s", "projectId": "p", "name": "n", "command": "c",
+        }], "settings": {"codexOwnProcess": true, "autoServices": false}});
+        let old = serde_json::from_value::<Contents>(old).unwrap();
+        assert!(!old.has_environments());
     }
 
     #[test]

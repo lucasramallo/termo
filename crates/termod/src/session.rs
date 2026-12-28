@@ -512,6 +512,13 @@ impl PtySession {
         self.pty.members(table)
     }
 
+    /// Whether the shell of a service got to its command. May be `false` for
+    /// longer if the command itself ignores SIGTERM.
+    #[cfg(unix)]
+    pub fn is_prepared(&self) -> bool {
+        self.pty.is_prepared()
+    }
+
     /// Whether the process `pid` runs in this terminal.
     #[cfg(unix)]
     pub fn has_process(&self, pid: u32) -> bool {

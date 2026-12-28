@@ -171,6 +171,36 @@ impl Meter {
     }
 }
 
+/// Whether any of these processes takes connections in this port. They are only
+/// looked for if somebody does.
+pub fn opens(port: u16, members: impl FnOnce() -> Option<Vec<Member>>) -> bool {
+    if !system::may_be_open(port) {
+        return false;
+    }
+    let pids: Vec<Pid> = members()
+        .into_iter()
+        .flatten()
+        .map(|(pid, _)| pid)
+        .collect();
+    let ports = system::ports(&[&pids]);
+    ports.iter().any(|ports| ports.contains(&port))
+}
+
+/// Who takes the connections of a port of this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Holder {
+    /// None of another user can be found.
+    pub pids: Vec<i32>,
+    pub name: Option<String>,
+    /// Docker does it for a container.
+    pub is_docker: bool,
+}
+
+/// `None` if the port is free.
+pub fn holder(port: u16) -> Option<Holder> {
+    system::holder(port)
+}
+
 /// One decimal place. More would only be noise.
 fn round(percent: f64) -> f64 {
     (percent * 10.0).round() / 10.0
@@ -184,7 +214,7 @@ mod system {
 
     use rustix::process::Pid;
 
-    use super::{Contained, Machine, Process};
+    use super::{Contained, Holder, Machine, Process};
 
     /// Remembers the time that all the cores were busy, and in total.
     #[derive(Default)]
@@ -275,25 +305,104 @@ mod system {
         Some((field(14)? + field(15)?, field(22)?, field(24)?))
     }
 
+    /// Without IPv6 there is no second file.
+    const TABLES: [&str; 2] = ["/proc/net/tcp", "/proc/net/tcp6"];
+
+    pub fn may_be_open(port: u16) -> bool {
+        let mut tables = TABLES
+            .iter()
+            .filter_map(|file| fs::read_to_string(file).ok());
+        tables.any(|table| listening_sockets(&table).values().any(|open| *open == port))
+    }
+
+    pub fn holder(port: u16) -> Option<Holder> {
+        let tables = TABLES
+            .iter()
+            .filter_map(|file| fs::read_to_string(file).ok());
+        let sockets: BTreeSet<u64> = tables
+            .flat_map(|table| local_sockets(&table, port))
+            .collect();
+        if sockets.is_empty() {
+            return None;
+        }
+        let mut holder = Holder::default();
+        let port = port.to_string();
+        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse().ok()) else {
+                continue;
+            };
+            let dir = entry.path();
+            if open_sockets(&dir).any(|socket| sockets.contains(&socket)) {
+                holder.pids.push(pid);
+                let name = || fs::read_to_string(dir.join("comm")).ok();
+                holder.name = holder.name.or_else(|| Some(name()?.trim().to_owned()));
+            }
+            // It belongs to the system, which tells only this about it.
+            let args = fs::read(dir.join("cmdline")).unwrap_or_default();
+            holder.is_docker |= is_proxy_of(&args, &port);
+        }
+        Some(holder)
+    }
+
+    pub(super) fn is_proxy_of(args: &[u8], port: &str) -> bool {
+        let args: Vec<&[u8]> = args.split(|byte| *byte == 0).collect();
+        args[0].ends_with(b"docker-proxy")
+            && args
+                .windows(2)
+                .any(|pair| pair[0] == b"-host-port" && pair[1] == port.as_bytes())
+    }
+
+    fn open_sockets(process: &Path) -> impl Iterator<Item = u64> {
+        let files = fs::read_dir(process.join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        files.filter_map(|file| {
+            let target = fs::read_link(file.path()).ok()?;
+            let socket = target.to_str()?.strip_prefix("socket:[")?;
+            socket.strip_suffix(']')?.parse().ok()
+        })
+    }
+
+    /// The numbers of the sockets that would not let a program of this computer
+    /// take the port. One of a single address of the network, as those of the
+    /// bridges of Docker, does not matter to most.
+    pub(super) fn local_sockets(table: &str, port: u16) -> Vec<u64> {
+        let sockets = table.lines().skip(1).filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let [_, local, _, "0A", _, _, _, _, _, inode, ..] = fields[..] else {
+                return None;
+            };
+            let (address, open) = local.rsplit_once(':')?;
+            let same = u16::from_str_radix(open, 16) == Ok(port);
+            (same && is_local(address)).then_some(inode.parse().ok()?)
+        });
+        sockets.collect()
+    }
+
+    /// Any address, or one of this computer only. Written in groups of 4 bytes,
+    /// each one from the last to the first.
+    fn is_local(address: &str) -> bool {
+        const IPV4: &str = "0000000000000000FFFF0000";
+        let address = address.strip_prefix(IPV4).unwrap_or(address);
+        address.bytes().all(|digit| digit == b'0')
+            || address == "00000000000000000000000001000000"
+            || (address.len() == 8 && address.ends_with("7F"))
+    }
+
     /// The ports of each group of processes.
     pub fn ports(groups: &[&[Pid]]) -> Vec<BTreeSet<u16>> {
         let mut listening = HashMap::new();
         if groups.iter().any(|group| !group.is_empty()) {
-            // Without IPv6 there is no second file.
-            for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            for file in TABLES {
                 listening.extend(listening_sockets(
                     &fs::read_to_string(file).unwrap_or_default(),
                 ));
             }
         }
         let ports_of = |pid: &Pid| {
-            let dir = format!("/proc/{}/fd", pid.as_raw_nonzero());
-            let files = fs::read_dir(dir).into_iter().flatten().flatten();
-            let sockets = files.filter_map(|file| {
-                let target = fs::read_link(file.path()).ok()?;
-                let socket = target.to_str()?.strip_prefix("socket:[")?;
-                socket.strip_suffix(']')?.parse::<u64>().ok()
-            });
+            let dir = format!("/proc/{}", pid.as_raw_nonzero());
+            let sockets = open_sockets(Path::new(&dir));
             let ports = sockets.filter_map(|socket| listening.get(&socket).copied());
             ports.collect::<Vec<u16>>()
         };
@@ -332,7 +441,7 @@ mod system {
 
     use rustix::process::Pid;
 
-    use super::{Contained, Machine, Process};
+    use super::{Contained, Holder, Machine, Process};
     use crate::members::info;
 
     /// `lsof` normally takes much less.
@@ -410,6 +519,23 @@ mod system {
             .collect()
     }
 
+    /// Only `ports` can tell.
+    pub fn may_be_open(_: u16) -> bool {
+        true
+    }
+
+    pub fn holder(port: u16) -> Option<Holder> {
+        let port = format!("-iTCP:{port}");
+        let told = lsof(&["-nP", "-a", &port, "-sTCP:LISTEN", "-Fpc"])?;
+        let field = |name: char| told.lines().filter_map(move |line| line.strip_prefix(name));
+        let holder = Holder {
+            pids: field('p').filter_map(|pid| pid.parse().ok()).collect(),
+            name: field('c').next().map(Into::into),
+            is_docker: field('c').any(|name| name.starts_with("com.docke")),
+        };
+        (!holder.pids.is_empty()).then_some(holder)
+    }
+
     fn listening(groups: &[&[Pid]]) -> Option<HashMap<i32, Vec<u16>>> {
         let pids = groups.iter().flat_map(|group| group.iter());
         let pids: Vec<String> = pids.map(|pid| pid.as_raw_nonzero().to_string()).collect();
@@ -417,9 +543,26 @@ mod system {
             return None;
         }
         // A list of lines `p<pid>`, each followed by its `n<address>:<port>`.
+        let pids = pids.join(",");
+        let told = lsof(&["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpn", "-p", &pids])?;
+        let mut ports: HashMap<i32, Vec<u16>> = HashMap::new();
+        let mut pid = 0;
+        for line in told.lines() {
+            if let Some(number) = line.strip_prefix('p') {
+                pid = number.parse().unwrap_or(0);
+            } else if let Some(address) = line.strip_prefix('n')
+                && let Some((_, port)) = address.rsplit_once(':')
+                && let Ok(port) = port.parse()
+            {
+                ports.entry(pid).or_default().push(port);
+            }
+        }
+        Some(ports)
+    }
+
+    fn lsof(args: &[&str]) -> Option<String> {
         let mut child = Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpn", "-p"])
-            .arg(pids.join(","))
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -434,19 +577,7 @@ mod system {
         }
         // It also fails if only some of them have a port.
         let output = child.wait_with_output().ok()?;
-        let mut ports: HashMap<i32, Vec<u16>> = HashMap::new();
-        let mut pid = 0;
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            if let Some(number) = line.strip_prefix('p') {
-                pid = number.parse().unwrap_or(0);
-            } else if let Some(address) = line.strip_prefix('n')
-                && let Some((_, port)) = address.rsplit_once(':')
-                && let Ok(port) = port.parse()
-            {
-                ports.entry(pid).or_default().push(port);
-            }
-        }
-        Some(ports)
+        Some(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 
@@ -513,5 +644,33 @@ mod tests {
    3: broken";
         let sockets = system::listening_sockets(table);
         assert_eq!(sockets, HashMap::from([(4242, 8080), (4244, 80)]));
+    }
+
+    #[test]
+    fn only_some_addresses_take_a_port_from_the_others() {
+        let zeros = "0".repeat(32);
+        for (address, taken) in [
+            ("00000000", true),
+            ("0100007F", true),
+            ("0101007F", true),
+            // 172.17.0.1, and 127 in another place.
+            ("010011AC", false),
+            ("7F000001", false),
+            (&*zeros, true),
+            ("00000000000000000000000001000000", true),
+            ("0000000000000000FFFF00000100007F", true),
+            ("0000000000000000FFFF0000010011AC", false),
+            ("000080FE00000000FF005450B6AD1DFE", false),
+        ] {
+            let table = format!("head\n 0: {address}:1F90 0:0 0A 0:0 0:0 0 1000 0 42 1\n");
+            let expected: &[u64] = if taken { &[42] } else { &[] };
+            assert_eq!(system::local_sockets(&table, 8080), expected, "{address}");
+            assert!(system::local_sockets(&table, 8081).is_empty());
+        }
+        let proxy =
+            |port: &str| format!("/usr/bin/docker-proxy\0-proto\0tcp\0-host-port\0{port}\0");
+        assert!(system::is_proxy_of(proxy("5432").as_bytes(), "5432"));
+        assert!(!system::is_proxy_of(proxy("543").as_bytes(), "5432"));
+        assert!(!system::is_proxy_of(b"", "5432"));
     }
 }

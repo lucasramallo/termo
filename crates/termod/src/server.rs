@@ -33,6 +33,8 @@ use crate::registry::Saved;
 use crate::registry::{Contents, Counter, Registry, Replacement, Stores};
 #[cfg(unix)]
 use crate::session::{self, Adopted};
+#[cfg(unix)]
+use crate::store::EnvironmentStore;
 use crate::store::{ServiceStore, SettingsStore, Store};
 use crate::{log, paths};
 
@@ -174,8 +176,18 @@ fn prepare(
     let hook = if returned { hook } else { Some(binary) };
     let stores = stores()?;
     let contents = match registry.contents.take() {
-        Some(contents) => contents,
-        // The check found that they can be read.
+        Some(mut contents) => {
+            // The check found that they can be read. They are kept as they are
+            // if not, and nothing else needs them.
+            match stores.complete(&mut contents) {
+                Err(error) if tolerant => {
+                    log::write(format_args!("environments lost: {error}"));
+                }
+                completed => completed.context("cannot read the environments")?,
+            }
+            contents
+        }
+        // Likewise.
         None => match stores.load() {
             Ok(contents) => contents,
             Err(error) if tolerant => {
@@ -214,6 +226,8 @@ fn stores() -> anyhow::Result<Stores> {
         projects: Store::new(paths::projects_file()?),
         services: ServiceStore::new(paths::services_file()?),
         settings: SettingsStore::new(paths::data_dir()?.join("settings.json")),
+        #[cfg(unix)]
+        environments: EnvironmentStore::new(paths::environments_file()?),
     })
 }
 

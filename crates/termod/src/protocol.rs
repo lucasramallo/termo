@@ -176,6 +176,91 @@ pub struct Service {
     pub project_id: String,
     pub name: String,
     pub command: String,
+    /// Where it runs, from the folder of the project. Empty for that one.
+    #[serde(default)]
+    pub folder: String,
+    /// Where it takes connections once it is ready, if it does.
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+/// What starts and stops together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environment {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<EnvironmentItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentItem {
+    pub key: String,
+    /// The keys of those that have to be ready before.
+    #[serde(default)]
+    pub needs: Vec<String>,
+    #[serde(flatten)]
+    pub target: ItemTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ItemTarget {
+    Service {
+        service_id: String,
+    },
+    /// A service of a Compose file.
+    Container {
+        folder: String,
+        /// From the folder. The default ones of Compose if there are none.
+        #[serde(default)]
+        files: Vec<String>,
+        service: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemState {
+    Stopped,
+    /// For what it needs.
+    Waiting,
+    Starting,
+    Ready,
+    Failed,
+    /// What it needs did not start.
+    Blocked,
+}
+
+/// What an environment is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Starting,
+    Stopping,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ItemProgress {
+    pub key: String,
+    pub state: ItemState,
+    /// One line, for the person.
+    pub detail: Option<String>,
+    /// Of a failure that a program may want to tell apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    pub id: String,
+    pub phase: Phase,
+    pub items: Vec<ItemProgress>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

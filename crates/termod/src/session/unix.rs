@@ -638,6 +638,11 @@ impl Pty {
         })
     }
 
+    /// An interactive shell ignores SIGTERM until it is about to run a command.
+    pub fn is_prepared(&self) -> bool {
+        !members::ignores_term(self.shared.pid)
+    }
+
     /// Whether `pid` runs in this terminal. The process of the session is the
     /// leader of a session of its own, so its pid is the id of that session and
     /// all that it starts has it, except for what leaves the terminal.

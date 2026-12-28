@@ -10,6 +10,14 @@ line=
 for arg in "$@"; do line="$line<$arg>"; done
 printf '%s\n' "$line" >>calls
 fail() { cat "$1" >&2; exit 1; }
+# Replaces the container of the service $1 with the one in the file $2.
+become() {
+  until mkdir lock 2>/dev/null; do sleep 0.01; done
+  { grep -vF "\"com.docker.compose.service\":\"$1\"" containers; cat "$2"; } >changed
+  mv changed containers
+  echo '"start"' >>events
+  rmdir lock
+}
 case "$1" in
   ps | inspect | events | stats)
     if [ -e hang ]; then echo $$ >>hung; exec sleep 1000; fi
@@ -33,7 +41,20 @@ case "$1" in
       echo done >acted
     fi
     [ ! -e refuse ] || fail refuse
+    if [ -e "$1-$2" ]; then become "$(cat "of-$2")" "$1-$2"; fi
     echo "$2" ;;
+  compose)
+    for service in "$@"; do :; done
+    case "$line" in *"<stop>"*) verb=stop ;; *) verb=up ;; esac
+    if [ -e "wait-$verb-$service" ]; then
+      echo $$ >"waiting-$service"
+      echo " Image $service Pulling" >&2
+      while [ -e "wait-$verb-$service" ]; do sleep 0.02; done
+      echo " Image $service Pulled" >&2
+    fi
+    [ ! -e "fail-$service" ] || fail "fail-$service"
+    [ -e "$verb-$service" ] || { echo "no such service: $service" >&2; exit 1; }
+    become "$service" "$verb-$service" ;;
   logs)
     echo $$ >logging
     printf 'one\ntwo %s\n' "$DOCKER_CONTEXT"
@@ -43,7 +64,7 @@ esac
 "#;
 
 const PS: &str = "<ps>";
-const RETRY: (&str, &str) = ("TERMO_DOCKER_RETRY_MS", "20");
+pub const RETRY: (&str, &str) = ("TERMO_DOCKER_RETRY_MS", "20");
 
 pub struct FakeDocker {
     dir: PathBuf,
@@ -58,7 +79,9 @@ impl FakeDocker {
         fs::write(sandbox.path("home/bin/docker"), FAKE_DOCKER).unwrap();
         // The programs of the person, without a real `docker` after them.
         fs::create_dir(sandbox.path("home/tools")).unwrap();
-        for tool in ["sh", "cat", "grep", "cut", "tail", "sleep"] {
+        for tool in [
+            "sh", "cat", "grep", "cut", "tail", "sleep", "mkdir", "rmdir", "mv",
+        ] {
             let found = ["/usr/bin", "/bin"].map(|dir| Path::new(dir).join(tool));
             let found = found.iter().find(|path| path.exists()).unwrap();
             std::os::unix::fs::symlink(found, sandbox.path("home/tools").join(tool)).unwrap();
@@ -79,6 +102,18 @@ impl FakeDocker {
         self.tell("start");
     }
 
+    /// What Compose makes of a service: `running` with `up`, and `stopped` after
+    /// a stop, which is no clean end.
+    pub fn define(&self, service: &str, running: &Value) {
+        let mut stopped = running.clone();
+        stopped["state"] = json!({"Status": "exited", "Pid": 0, "ExitCode": 137});
+        let docker = running["id"].as_str().unwrap();
+        self.write(&format!("up-{service}"), &format!("{running}\n"));
+        self.write(&format!("start-{docker}"), &format!("{running}\n"));
+        self.write(&format!("of-{docker}"), service);
+        self.write(&format!("stop-{service}"), &format!("{stopped}\n"));
+    }
+
     fn set_quietly(&self, containers: &[Value]) {
         let lines = containers.iter().map(|each| format!("{each}\n"));
         self.write("containers", &lines.collect::<String>());
@@ -95,12 +130,12 @@ impl FakeDocker {
     }
 
     /// At once.
-    fn write(&self, name: &str, contents: &str) {
+    pub fn write(&self, name: &str, contents: &str) {
         fs::write(self.dir.join("new"), contents).unwrap();
         fs::rename(self.dir.join("new"), self.dir.join(name)).unwrap();
     }
 
-    fn remove(&self, name: &str) {
+    pub fn remove(&self, name: &str) {
         fs::remove_file(self.dir.join(name)).unwrap();
     }
 
@@ -113,12 +148,12 @@ impl FakeDocker {
         calls.lines().map(str::to_owned).collect()
     }
 
-    fn count(&self, start: &str) -> usize {
+    pub fn count(&self, start: &str) -> usize {
         let calls = self.calls();
         calls.iter().filter(|call| call.starts_with(start)).count()
     }
 
-    fn pid(&self, name: &str) -> i32 {
+    pub fn pid(&self, name: &str) -> i32 {
         let mut pid = None;
         eventually(name, || {
             let file = fs::read_to_string(self.dir.join(name)).unwrap_or_default();
@@ -151,7 +186,7 @@ pub fn container(service: &str, docker: char, folder: &Path, status: &str) -> Va
     })
 }
 
-fn with_health(mut container: Value, health: &str) -> Value {
+pub fn with_health(mut container: Value, health: &str) -> Value {
     container["state"]["Health"] = json!({"Status": health, "Log": []});
     container
 }
@@ -825,7 +860,7 @@ fn a_docker_that_hangs_does_not_hold_a_replacement() {
 }
 
 /// Removes the container that a test created, and nothing else.
-struct Created(String);
+pub struct Created(pub String);
 
 impl Drop for Created {
     fn drop(&mut self) {

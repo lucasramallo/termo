@@ -55,6 +55,10 @@ pub(super) struct Containers {
     seen: BTreeSet<String>,
     /// What the clients were told.
     pub shown: Vec<Container>,
+    /// Those that Termo stopped: however they end, it is no failure.
+    stopped: BTreeSet<String>,
+    /// Why nothing is known about them.
+    problem: Option<String>,
     /// Ends the task that follows them, if there is one.
     following: Option<CancellationToken>,
     /// By container, cancelled once the last action that was asked for is done.
@@ -66,6 +70,10 @@ pub(super) struct Containers {
 pub(super) struct SavedContainers {
     known: Vec<Found>,
     seen: BTreeSet<String>,
+    #[serde(default)]
+    stopped: BTreeSet<String>,
+    #[serde(default)]
+    problem: Option<String>,
     /// Programs that change one, which only a parent can wait for.
     acting: Vec<i32>,
 }
@@ -121,7 +129,35 @@ fn project_of(projects: &[Project], place: &str) -> Option<String> {
 impl State {
     /// Whether somebody has a use for the containers now.
     fn needs_containers(&self) -> bool {
-        self.settings.auto_services && !self.clients.is_empty() && !self.shutting_down
+        let wanted = self.may_show_containers() && !self.clients.is_empty();
+        (wanted || self.uses_containers(true)) && !self.shutting_down
+    }
+
+    /// Whether there may be any to show.
+    fn may_show_containers(&self) -> bool {
+        self.settings.auto_services || self.uses_containers(false)
+    }
+
+    /// All those of Compose, at the last look.
+    pub(super) fn known_containers(&self) -> &[Found] {
+        &self.containers.known
+    }
+
+    /// Why nothing is known about them, if something is wrong.
+    pub(super) fn docker_problem(&self) -> Option<&str> {
+        self.containers.problem.as_deref()
+    }
+
+    pub(super) fn was_stopped(&self, container: &str) -> bool {
+        self.containers.stopped.contains(container)
+    }
+
+    pub(super) fn expect_stopped(&mut self, container: &str) {
+        self.containers.stopped.insert(container.into());
+    }
+
+    pub(super) fn expect_running(&mut self, container: &str) {
+        self.containers.stopped.remove(container);
     }
 
     fn with_project(&self, found: &Found) -> Container {
@@ -135,11 +171,14 @@ impl State {
     pub(super) fn refresh_containers(&mut self) {
         let known = self.containers.known.iter().filter(|found| {
             let container = &found.container;
-            self.settings.auto_services
-                && (container.state.is_active() || self.containers.seen.contains(&container.id))
+            let recent =
+                container.state.is_active() || self.containers.seen.contains(&container.id);
+            let found_by_itself = self.settings.auto_services
+                && recent
+                && project_of(&self.projects, &found.place).is_some();
+            found_by_itself || self.is_in_environment(found)
         });
-        let shown = known.map(|found| self.with_project(found));
-        let shown: Vec<_> = shown.filter(|each| each.project_id.is_some()).collect();
+        let shown: Vec<_> = known.map(|found| self.with_project(found)).collect();
         if shown != self.containers.shown {
             self.containers.shown = shown;
             let data = json!({"containers": self.containers.shown});
@@ -147,8 +186,19 @@ impl State {
         }
     }
 
-    fn know_containers(&mut self, known: Vec<Found>) {
+    pub(super) fn know_containers(&mut self, known: Vec<Found>) {
         let containers = &mut self.containers;
+        containers.problem = None;
+        let runs = |all: &[Found], id: &str| {
+            let mut all = all.iter();
+            let found = all.find(|found| found.container.id == id);
+            found.map(|found| found.container.state.is_active())
+        };
+        // Somebody started them since, or they are gone.
+        containers.stopped.retain(|id| match runs(&known, id) {
+            Some(now) => !now || runs(&containers.known, id) != Some(false),
+            None => false,
+        });
         containers.seen.retain(|id| {
             let mut known = known.iter();
             known.any(|found| found.container.id == *id)
@@ -162,7 +212,8 @@ impl State {
 
     /// Docker does not answer. Once it does, those that stopped along with it are
     /// to be shown.
-    fn lose_containers(&mut self) {
+    fn lose_containers(&mut self, problem: String) {
+        self.containers.problem = Some(problem);
         self.containers.known.clear();
         self.refresh_containers();
     }
@@ -175,9 +226,11 @@ impl State {
         if let Some(following) = self.containers.following.take() {
             following.cancel();
         }
-        if !self.settings.auto_services {
+        if !self.may_show_containers() {
             self.containers.known.clear();
             self.containers.seen.clear();
+            self.containers.stopped.clear();
+            self.containers.problem = None;
             self.refresh_containers();
         }
     }
@@ -186,6 +239,8 @@ impl State {
         SavedContainers {
             known: self.containers.known.clone(),
             seen: self.containers.seen.clone(),
+            stopped: self.containers.stopped.clone(),
+            problem: self.containers.problem.clone(),
             acting,
         }
     }
@@ -253,7 +308,7 @@ impl Registry {
 
     /// Looks at the containers whenever Docker tells that something happened,
     /// until it cannot.
-    async fn watch_containers(&self, stop: &CancellationToken) -> Failure {
+    async fn watch_containers(self: &Arc<Self>, stop: &CancellationToken) -> Failure {
         let turn = stop.child_token();
         let changed = Notify::new();
         let listen = async {
@@ -269,6 +324,7 @@ impl Registry {
                         // Another task may already be doing this.
                         if !stop.is_cancelled() {
                             state.know_containers(known);
+                            self.mind_environments(&mut state);
                         }
                     }
                     Err(failure) => break failure,
@@ -284,7 +340,8 @@ impl Registry {
             if !matches!(failure, Failure::Cancelled | Failure::TimedOut) {
                 let mut state = lock(&self.state);
                 if !stop.is_cancelled() {
-                    state.lose_containers();
+                    state.lose_containers(failure.message());
+                    self.mind_environments(&mut state);
                 }
             }
             turn.cancel();
@@ -344,7 +401,13 @@ impl Registry {
 
     async fn act(&self, id: &str, verb: Verb) -> Result<Value> {
         let found = self.find_container(id).await?;
+        if !matches!(verb, Verb::Start) {
+            lock(&self.state).expect_stopped(id);
+        }
         let acted = self.docker.act(&[verb.as_str(), &found.docker]).await;
+        if !matches!(verb, Verb::Stop) || acted.is_err() {
+            lock(&self.state).expect_running(id);
+        }
         acted.map_err(|failure| docker_failed(&failure))?;
         Ok(json!({}))
     }
@@ -449,10 +512,10 @@ impl Registry {
     pub(super) fn resume_containers(&self, state: &mut State, saved: SavedContainers) {
         state.containers.known = saved.known;
         state.containers.seen = saved.seen;
+        state.containers.stopped = saved.stopped;
+        state.containers.problem = saved.problem;
         state.refresh_containers();
-        for pid in saved.acting {
-            tokio::spawn(self.docker.clone().adopt(pid));
-        }
+        self.docker.adopt(saved.acting);
     }
 
     /// The latest that Docker told about these, which are asked for again

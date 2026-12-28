@@ -21,6 +21,8 @@ use tokio_util::codec::{Decoder, Encoder};
 mod agents;
 #[path = "server/containers.rs"]
 mod containers;
+#[path = "server/environments.rs"]
+mod environments;
 // Only there can an engine be replaced.
 #[cfg(target_os = "linux")]
 #[path = "server/handoff.rs"]
@@ -479,6 +481,7 @@ fn hello_is_required_first() {
         client.ok("state", json!({})),
         json!({
             "projects": [], "services": [], "sessions": [], "limits": [], "containers": [],
+            "environments": [], "environmentProgress": [],
             "settings": {"codexOwnProcess": true, "autoServices": false},
         })
     );

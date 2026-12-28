@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
+use crate::protocol::Environment;
 use crate::protocol::{Project, Service, Settings};
 
 const FORMAT: u32 = 1;
@@ -74,6 +76,58 @@ impl ServiceStore {
         let contents = ServiceContents {
             version: FORMAT,
             services,
+        };
+        replace(&self.file, &contents)
+    }
+}
+
+/// Also in a file of their own.
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub struct EnvironmentStore {
+    file: PathBuf,
+}
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+struct EnvironmentContents {
+    version: u32,
+    environments: Vec<Environment>,
+}
+
+#[cfg(unix)]
+impl EnvironmentContents {
+    /// One that makes no sense, such as one whose items wait for each other,
+    /// counts as another format.
+    fn parts(self) -> (u32, Vec<Environment>) {
+        let mut environments = self.environments.iter();
+        let valid = environments.all(|each| crate::environment::check(&each.items).is_ok());
+        let version = if valid { self.version } else { 0 };
+        (version, self.environments)
+    }
+}
+
+#[cfg(unix)]
+impl EnvironmentStore {
+    pub fn new(file: PathBuf) -> Self {
+        Self { file }
+    }
+
+    /// A file that cannot be understood is kept under another name.
+    pub fn load(&self) -> io::Result<Vec<Environment>> {
+        load_or_keep(&self.file, EnvironmentContents::parts)
+    }
+
+    /// Whether [`load`](Self::load) would work. Changes nothing.
+    pub fn check(&self) -> io::Result<()> {
+        read(&self.file, EnvironmentContents::parts).map(drop)
+    }
+
+    /// Calls must not overlap.
+    pub fn save(&self, environments: Vec<Environment>) -> io::Result<()> {
+        let contents = EnvironmentContents {
+            version: FORMAT,
+            environments,
         };
         replace(&self.file, &contents)
     }

@@ -71,6 +71,11 @@ pub fn services_file() -> io::Result<PathBuf> {
     Ok(data_dir()?.join("services.json"))
 }
 
+#[cfg(unix)]
+pub fn environments_file() -> io::Result<PathBuf> {
+    Ok(data_dir()?.join("environments.json"))
+}
+
 #[cfg(windows)]
 fn user_name() -> String {
     var("USERNAME").map_or_else(
