@@ -2,6 +2,21 @@
 
 Terminal de desktop para trabalhar com agents de código: projetos na lateral, até quatro painéis com terminal, Claude Code ou Codex, e sessões que continuam vivas quando a janela fecha. A janela é feita com Electron, React e xterm.js; o motor, `termod`, é escrito em Rust.
 
+![Termo com quatro painéis de um projeto: dois do Claude Code, um do Codex e um terminal, cada agent com o seu status](docs/assets/termo.png)
+
+## Destaques
+
+- **Projetos e painéis:** até quatro sessões na tela, com [áreas](#áreas) para separar trabalho e pessoal.
+- **[Status dos agents](#status-dos-agents):** veja quem precisa de você, quem trabalha e quem terminou.
+- **[Sessões que continuam vivas](#sessões):** fechar a janela não encerra nada.
+- **[Serviços](#serviços) e [limites](#limites-dos-agents):** porta, CPU, memória, logs e o uso do seu plano.
+
+A tela **Agora** reúne o que espera por você em todos os projetos:
+
+![Tela Agora, com uma sessão que precisa de resposta, uma trabalhando e uma pronta para revisar](docs/assets/agora.png)
+
+<sub>As imagens usam projetos de demonstração e programas falsos no lugar do Claude Code e do Codex.</sub>
+
 ## Requisitos
 
 - Node 24 (a versão está em `.nvmrc`) e npm
@@ -10,9 +25,9 @@ Terminal de desktop para trabalhar com agents de código: projetos na lateral, a
 
 ## Instalar no Fedora
 
-Na raiz do repositório:
-
 ```sh
+git clone https://github.com/lucasramallo/termo.git
+cd termo
 nvm install                      # ou outra forma de ter o Node 24
 cd app
 npm ci
