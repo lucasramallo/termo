@@ -147,10 +147,10 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 2: skill e plugins
 
-- [ ] Skill no plugin do Claude Code, com versão nova.
-- [ ] Segundo plugin do Codex, só com a skill. O dos avisos continua igual byte a byte.
-- [ ] Instalar, atualizar e remover o segundo plugin.
-- [ ] Testes com agents falsos.
+- [x] Skill no plugin do Claude Code, com versão nova.
+- [x] Segundo plugin do Codex, só com a skill. O dos avisos continua igual byte a byte.
+- [x] Instalar, atualizar e remover o segundo plugin.
+- [x] Testes com agents falsos.
 
 ## Tarefa 3: ambientes no motor
 
