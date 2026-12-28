@@ -2,6 +2,7 @@
 //! readings, so the first one only prepares the next.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::time::Instant;
 
 use rustix::process::Pid;
@@ -13,6 +14,7 @@ use crate::members::Member;
 pub struct Sample {
     pub machine: Machine,
     pub sessions: Vec<Usage>,
+    pub containers: Vec<ContainerUsage>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +39,33 @@ pub struct Usage {
     pub ports: BTreeSet<u16>,
 }
 
+/// A container to measure.
+#[derive(Debug, Clone)]
+pub struct Contained {
+    pub id: String,
+    /// The id that Docker gave it.
+    pub docker: String,
+    /// Says nothing where they run in a virtual machine.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub pid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContainerUsage {
+    pub id: String,
+    /// 100 is one core.
+    pub cpu: f64,
+    /// In bytes, without what the system only keeps in case it is read again.
+    pub memory: u64,
+}
+
+impl ContainerUsage {
+    pub fn new(id: String, cpu: f64, memory: u64) -> Self {
+        let cpu = round(cpu);
+        Self { id, cpu, memory }
+    }
+}
+
 /// A process: another one with the same pid started at another time.
 type Key = (i32, u64);
 
@@ -56,9 +85,40 @@ struct Reading {
 pub struct Meter {
     system: system::System,
     last: Option<Reading>,
+    /// When each container was read, by the id that Docker gave it, and the
+    /// microseconds of CPU that it had used.
+    containers: HashMap<String, (Instant, u64)>,
 }
 
 impl Meter {
+    /// Also returns those that the system does not tell about. One that was not
+    /// read before is in neither.
+    pub fn read_containers(
+        &mut self,
+        containers: Vec<Contained>,
+    ) -> (Vec<ContainerUsage>, Vec<Contained>) {
+        let mut read = HashMap::new();
+        let mut usage = Vec::new();
+        let mut unknown = Vec::new();
+        for container in containers {
+            let Some((cpu, memory)) = system::container(Path::new("/"), &container) else {
+                unknown.push(container);
+                continue;
+            };
+            let at = Instant::now();
+            if let Some((before, used)) = self.containers.get(&container.docker) {
+                let elapsed = (at - *before).as_micros().max(1) as f64;
+                // It starts over along with the container.
+                let used = cpu.checked_sub(*used).unwrap_or(cpu) as f64;
+                let share = used / elapsed * 100.0;
+                usage.push(ContainerUsage::new(container.id, share, memory));
+            }
+            read.insert(container.docker, (at, cpu));
+        }
+        self.containers = read;
+        (usage, unknown)
+    }
+
     /// `sessions` are the id of each one and its processes. Takes a while, and
     /// must not run twice at a time. `None` if there is nothing to compare with,
     /// or if the system does not tell.
@@ -106,6 +166,7 @@ impl Meter {
                 ..machine
             },
             sessions: sessions.collect(),
+            containers: Vec::new(),
         })
     }
 }
@@ -119,10 +180,11 @@ fn round(percent: f64) -> f64 {
 mod system {
     use std::collections::{BTreeSet, HashMap};
     use std::fs;
+    use std::path::Path;
 
     use rustix::process::Pid;
 
-    use super::{Machine, Process};
+    use super::{Contained, Machine, Process};
 
     /// Remembers the time that all the cores were busy, and in total.
     #[derive(Default)]
@@ -154,6 +216,35 @@ mod system {
                 memory: pages * rustix::param::page_size() as u64,
             })
         }
+    }
+
+    /// The microseconds of CPU and the memory of a container, from the second
+    /// version of cgroups. `root` is where the file systems are.
+    pub fn container(root: &Path, container: &Contained) -> Option<(u64, u64)> {
+        let Contained { docker, pid, .. } = container;
+        let groups = fs::read_to_string(root.join(format!("proc/{pid}/cgroup"))).ok()?;
+        let group = container_group(&groups, docker)?;
+        let group = root.join("sys/fs/cgroup").join(group);
+        let read = |name: &str| fs::read_to_string(group.join(name)).ok();
+        let field = |text: &str, name: &str| {
+            let mut lines = text.lines();
+            lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')?.parse().ok())
+        };
+        let cpu: u64 = field(&read("cpu.stat")?, "usage_usec")?;
+        let memory: u64 = read("memory.current")?.trim().parse().ok()?;
+        // As Docker does.
+        let cache = read("memory.stat").and_then(|stat| field(&stat, "inactive_file"));
+        Some((cpu, memory.saturating_sub(cache.unwrap_or(0))))
+    }
+
+    /// The group of the whole container, which may have others inside. The pid
+    /// may be of something else here if Docker runs in another machine, and then
+    /// there is none.
+    fn container_group<'a>(groups: &'a str, docker: &str) -> Option<&'a str> {
+        let path = groups.lines().find_map(|line| line.strip_prefix("0::/"))?;
+        let at = path.find(docker).filter(|_| !docker.is_empty())?;
+        let end = path[at..].find('/').map_or(path.len(), |end| at + end);
+        Some(&path[..end])
     }
 
     pub(super) fn cpu_times(stat: &str) -> Option<(u64, u64)> {
@@ -235,12 +326,13 @@ mod system {
 #[cfg(not(target_os = "linux"))]
 mod system {
     use std::collections::{BTreeSet, HashMap};
+    use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     use rustix::process::Pid;
 
-    use super::{Machine, Process};
+    use super::{Contained, Machine, Process};
     use crate::members::info;
 
     /// `lsof` normally takes much less.
@@ -288,6 +380,11 @@ mod system {
                 memory: task.pti_resident_size,
             })
         }
+    }
+
+    /// They run in a virtual machine.
+    pub fn container(_: &Path, _: &Contained) -> Option<(u64, u64)> {
+        None
     }
 
     // The crate that it is said to be replaced by is not a dependency.
@@ -356,6 +453,47 @@ mod system {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_group_of_a_container_is_measured() {
+        let root = tempfile::tempdir().unwrap();
+        let docker = "ab".repeat(32);
+        let group = format!("system.slice/docker-{docker}.scope");
+        let dir = root.path().join("sys/fs/cgroup").join(&group);
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(root.path().join("proc/7")).unwrap();
+        let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+        write("cpu.stat", "usage_usec 1500\nuser_usec 1000\n");
+        write("memory.current", "5000\n");
+        let container = Contained {
+            id: "c".into(),
+            docker,
+            pid: 7,
+        };
+        let read = |groups: &str| {
+            fs::write(root.path().join("proc/7/cgroup"), groups).unwrap();
+            system::container(root.path(), &container)
+        };
+        assert_eq!(read(&format!("0::/{group}\n")), Some((1500, 5000)));
+        write(
+            "memory.stat",
+            "anon 9\ninactive_file_x 1\ninactive_file 1200\n",
+        );
+        for groups in [
+            format!("0::/{group}\n"),
+            format!("1:name=systemd:/x\n0::/{group}/init.scope\n"),
+        ] {
+            assert_eq!(read(&groups), Some((1500, 3800)), "{groups}");
+        }
+        // Of something else, or of the first version.
+        for groups in [
+            "0::/user.slice\n".into(),
+            format!("4:memory:/docker/{group}\n"),
+        ] {
+            assert_eq!(read(&groups), None, "{groups}");
+        }
+    }
 
     #[test]
     fn the_files_of_linux_are_understood() {

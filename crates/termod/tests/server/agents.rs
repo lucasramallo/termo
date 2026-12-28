@@ -713,7 +713,7 @@ fn settings_are_kept_and_apply_to_new_sessions() {
     let project = client.add_project(&sandbox.path("work"));
     let before = client.create(&project, "shell");
 
-    let off = json!({"codexOwnProcess": false});
+    let off = json!({"codexOwnProcess": false, "autoServices": false});
     assert_eq!(client.ok("settings.set", off.clone()), off);
     assert_eq!(client.event("settings.updated"), off);
     assert_eq!(client.ok("state", json!({}))["settings"], off);
@@ -742,11 +742,20 @@ fn settings_are_kept_and_apply_to_new_sessions() {
     engine.signal("-TERM");
     engine.wait();
     let file = sandbox.path("data/settings.json");
+    // As an older engine saved it.
+    fs::write(&file, r#"{"version": 1, "codexOwnProcess": false}"#).unwrap();
+    let mut engine = sandbox.start();
+    assert_eq!(sandbox.client().ok("state", json!({}))["settings"], off);
+    engine.signal("-TERM");
+    engine.wait();
     for invalid in ["", "{}", r#"{"version": 2, "codexOwnProcess": false}"#] {
         fs::write(&file, invalid).unwrap();
         let _engine = sandbox.start();
         let state = sandbox.client().ok("state", json!({}));
-        assert_eq!(state["settings"], json!({"codexOwnProcess": true}));
+        assert_eq!(
+            state["settings"],
+            json!({"codexOwnProcess": true, "autoServices": false})
+        );
     }
 }
 
@@ -754,8 +763,11 @@ fn settings_are_kept_and_apply_to_new_sessions() {
 fn settings_that_cannot_be_saved_do_not_change() {
     let (sandbox, _engine, mut client, _) = setup();
     fs::create_dir_all(sandbox.path("data/settings.json/x")).unwrap();
-    let off = json!({"codexOwnProcess": false});
+    let off = json!({"codexOwnProcess": false, "autoServices": false});
     assert_eq!(client.err("settings.set", off), "internal");
     let state = client.ok("state", json!({}));
-    assert_eq!(state["settings"], json!({"codexOwnProcess": true}));
+    assert_eq!(
+        state["settings"],
+        json!({"codexOwnProcess": true, "autoServices": false})
+    );
 }

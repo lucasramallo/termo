@@ -19,6 +19,8 @@ use tokio_util::codec::{Decoder, Encoder};
 
 #[path = "server/agents.rs"]
 mod agents;
+#[path = "server/containers.rs"]
+mod containers;
 // Only there can an engine be replaced.
 #[cfg(target_os = "linux")]
 #[path = "server/handoff.rs"]
@@ -51,8 +53,8 @@ impl Sandbox {
             "PS1='$ '\nPATH=\"$HOME/bin:$PATH\"\nunset HISTFILE\n",
         )
         .unwrap();
-        // Never the real agents.
-        for agent in ["claude", "codex"] {
+        // Never the real agents, nor the real Docker.
+        for agent in ["claude", "codex", "docker"] {
             let path = root.path().join("home/bin").join(agent);
             fs::write(&path, format!("#!/bin/sh\necho \"fake {agent}\"\nread _\n")).unwrap();
             fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
@@ -476,8 +478,8 @@ fn hello_is_required_first() {
     assert_eq!(
         client.ok("state", json!({})),
         json!({
-            "projects": [], "services": [], "sessions": [], "limits": [],
-            "settings": {"codexOwnProcess": true},
+            "projects": [], "services": [], "sessions": [], "limits": [], "containers": [],
+            "settings": {"codexOwnProcess": true, "autoServices": false},
         })
     );
     assert_eq!(client.err("nope", json!({})), "unknown_method");

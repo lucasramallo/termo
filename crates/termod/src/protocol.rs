@@ -164,6 +164,8 @@ pub enum SessionKind {
     Claude,
     Codex,
     Service,
+    /// Of a container. Only those who asked for one know about it.
+    Logs,
 }
 
 /// A command of a project, whether it is running or not.
@@ -216,14 +218,65 @@ pub struct Agent {
 pub struct Settings {
     /// Run Codex without the server that all the terminals share.
     pub codex_own_process: bool,
+    /// Show what was not started here, such as the containers of Docker.
+    #[serde(default)]
+    pub auto_services: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             codex_own_process: true,
+            auto_services: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContainerState {
+    Running,
+    Paused,
+    Restarting,
+    /// Or never started.
+    Exited,
+}
+
+impl ContainerState {
+    pub fn is_active(self) -> bool {
+        self != Self::Exited
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    Starting,
+    Healthy,
+    Unhealthy,
+}
+
+/// One that Docker Compose created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Container {
+    /// The Compose project, the service and the number, which stay the same when
+    /// it is created again.
+    pub id: String,
+    /// The closest project that has its folder.
+    pub project_id: Option<String>,
+    pub compose_project: String,
+    pub service: String,
+    /// As Compose was given it, which may be through a link: the name of the
+    /// Compose project can come from it.
+    pub folder: String,
+    pub files: Vec<String>,
+    pub state: ContainerState,
+    /// `None` without a check.
+    pub health: Option<Health>,
+    pub exit_code: Option<i32>,
+    /// On this computer.
+    pub ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

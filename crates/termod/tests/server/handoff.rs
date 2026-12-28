@@ -27,7 +27,7 @@ fn other_build(path: &Path) {
     );
 }
 
-fn write_script(path: &Path, script: &str) {
+pub fn write_script(path: &Path, script: &str) {
     shell(
         r#"printf '%s\n' "$1" >"$2" && chmod 755 "$2""#,
         &[Path::new(script), path],
@@ -64,7 +64,7 @@ fn assert_replaced(mut client: Client, request: u64) {
 }
 
 /// Returns a client of the new engine.
-fn replace(sandbox: &Sandbox, mut client: Client, binary: &Path) -> Client {
+pub fn replace(sandbox: &Sandbox, mut client: Client, binary: &Path) -> Client {
     let request = ask_replace(&mut client, binary);
     assert_replaced(client, request);
     sandbox.client()

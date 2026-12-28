@@ -209,19 +209,19 @@ const TRAPPING_SHELLS: [&str; 7] = ["bash", "zsh", "sh", "dash", "ash", "ksh", "
 
 /// `-i` as in [`program_for`].
 #[cfg(unix)]
-fn service_shell(env: &Env) -> (OsString, Vec<OsString>) {
+pub fn service_shell(env: &Env) -> (OsString, Vec<OsString>) {
     let args = ["-l", "-i", "-c"].map(Into::into);
     (login_shell(env), args.into())
 }
 
 #[cfg(windows)]
-fn service_shell(env: &Env) -> (OsString, Vec<OsString>) {
+pub fn service_shell(env: &Env) -> (OsString, Vec<OsString>) {
     let args = ["-NoLogo", "-Command"].map(Into::into);
     (powershell(env).into(), args.into())
 }
 
 /// The environment of the engine as a session gets it.
-fn session_env(env: &Env) -> Env {
+pub fn session_env(env: &Env) -> Env {
     let mut env: Env = env
         .iter()
         .filter(|(name, _)| !is_private_var(name))
@@ -270,7 +270,8 @@ fn login_shell(env: &Env) -> OsString {
         .unwrap_or_else(|| "/bin/bash".into())
 }
 
-/// Services have a command of their own, see [`service_command`].
+/// Services have a command of their own, see [`service_command`], and logs come
+/// from Docker.
 #[cfg(unix)]
 fn program_for(
     kind: SessionKind,
@@ -280,7 +281,7 @@ fn program_for(
     // Agents are often installed by version managers set up in the shell's
     // interactive startup files, hence `-i`.
     let args: &[&str] = match kind {
-        SessionKind::Shell | SessionKind::Service => &["-l"],
+        SessionKind::Shell | SessionKind::Service | SessionKind::Logs => &["-l"],
         SessionKind::Claude => &["-l", "-i", "-c", RUN_CLAUDE],
         SessionKind::Codex if codex_own_process => &["-l", "-i", "-c", RUN_OWN_CODEX],
         SessionKind::Codex => &["-l", "-i", "-c", RUN_CODEX],
@@ -310,7 +311,9 @@ fn program_for(
     _codex_own_process: bool,
 ) -> (OsString, &'static [&'static str]) {
     match kind {
-        SessionKind::Shell | SessionKind::Service => (powershell(env).into(), &["-NoLogo"]),
+        SessionKind::Shell | SessionKind::Service | SessionKind::Logs => {
+            (powershell(env).into(), &["-NoLogo"])
+        }
         // Leaves a prompt when the agent ends.
         SessionKind::Claude => ("cmd.exe".into(), &["/k", "claude"]),
         SessionKind::Codex => ("cmd.exe".into(), &["/k", "codex"]),

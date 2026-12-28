@@ -10,9 +10,7 @@
 //! A service that runs is a session, and there is never more than one of it: the
 //! next one waits in `starts` until the last one ended.
 
-use std::collections::BTreeMap;
-#[cfg(unix)]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -31,6 +29,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::agent::{Activity, AgentEvent};
 use crate::client::{Client, ClientId, Terminal, encode};
 #[cfg(unix)]
+use crate::docker::Docker;
+#[cfg(unix)]
 use crate::handoff::{self, Writer};
 #[cfg(unix)]
 use crate::process::{Identity, Processes};
@@ -46,8 +46,18 @@ use crate::session::{
 };
 use crate::store::{ServiceStore, SettingsStore, Store};
 #[cfg(unix)]
-use crate::{descriptors, limits, members::Table, monitor::Meter, protocol::LimitWindow};
+use crate::{
+    descriptors, limits,
+    members::Table,
+    monitor::{Meter, Sample},
+    protocol::LimitWindow,
+};
 use crate::{lock, log, now_ms, paths};
+
+#[cfg(unix)]
+mod containers;
+#[cfg(unix)]
+use containers::{Containers, SavedContainers, Stats, Verb};
 
 const PROTOCOL: u32 = 1;
 
@@ -172,7 +182,7 @@ fn parse<T: DeserializeOwned>(params: Value) -> Result<T> {
 }
 
 /// Counts things that are alive.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Counter(watch::Sender<usize>);
 
 pub struct CounterGuard(watch::Sender<usize>);
@@ -208,6 +218,8 @@ pub struct Registry {
     replacements: mpsc::Sender<Replacement>,
     #[cfg(unix)]
     running: Processes,
+    #[cfg(unix)]
+    docker: Arc<Docker>,
     /// There is somebody new to send samples to.
     #[cfg(unix)]
     sample_asked: tokio::sync::Notify,
@@ -274,6 +286,8 @@ struct State {
     /// There is a task to take them.
     #[cfg(unix)]
     sampling: bool,
+    #[cfg(unix)]
+    containers: Containers,
     shutting_down: bool,
 }
 
@@ -318,6 +332,9 @@ struct Entry {
     asked_to_stop: bool,
     /// Its session is to be closed once it ends.
     closes: bool,
+    /// Of logs, the clients that asked for them or saw them. Nobody else hears
+    /// about them.
+    viewers: BTreeSet<ClientId>,
 }
 
 #[cfg(unix)]
@@ -340,6 +357,8 @@ pub struct Saved<P> {
     starts: Vec<SavedStart>,
     #[serde(default)]
     limits: Vec<AgentLimits>,
+    #[serde(default)]
+    containers: SavedContainers,
     /// Older engines leave it out, and then the files are read.
     #[serde(default)]
     pub contents: Option<Contents>,
@@ -379,6 +398,7 @@ impl<P> Default for Saved<P> {
             closing: Vec::new(),
             starts: Vec::new(),
             limits: Vec::new(),
+            containers: SavedContainers::default(),
             contents: Some(Contents::default()),
         }
     }
@@ -405,6 +425,7 @@ impl<P> Saved<P> {
             next_session: self.next_session,
             starts: self.starts,
             limits: self.limits,
+            containers: self.containers,
             contents: self.contents,
             ..Saved::default()
         };
@@ -428,6 +449,17 @@ impl<P> Saved<P> {
             }
         }
         Ok(changed)
+    }
+}
+
+fn send<'a>(
+    clients: impl Iterator<Item = &'a Arc<Client>>,
+    event: &str,
+    data: impl serde::Serialize,
+) {
+    match encode(json!({"event": event, "data": data})) {
+        Ok(message) => clients.for_each(|client| client.send_event(message.clone())),
+        Err(error) => log::write(format_args!("event {event}: {error}")),
     }
 }
 
@@ -475,13 +507,30 @@ impl Entry {
 
 impl State {
     fn broadcast(&self, event: &str, data: impl serde::Serialize) {
-        match encode(json!({"event": event, "data": data})) {
-            Ok(message) => {
-                for client in self.clients.values() {
-                    client.send_event(message.clone());
-                }
-            }
-            Err(error) => log::write(format_args!("event {event}: {error}")),
+        send(self.clients.values(), event, data);
+    }
+
+    /// Announces something about a session. That there are logs is only told to
+    /// their `viewers`.
+    fn tell(
+        &self,
+        kind: SessionKind,
+        viewers: &BTreeSet<ClientId>,
+        event: &str,
+        data: impl serde::Serialize,
+    ) {
+        if kind == SessionKind::Logs {
+            let clients = viewers.iter().filter_map(|id| self.clients.get(id));
+            send(clients, event, data);
+        } else {
+            self.broadcast(event, data);
+        }
+    }
+
+    /// Announces a change in a session.
+    fn update_session(&self, info: &Session) {
+        if let Some(entry) = self.sessions.get(&info.id) {
+            self.tell(info.kind, &entry.viewers, "session.updated", info);
         }
     }
 
@@ -537,7 +586,7 @@ impl State {
         entry.terminal.pty.stop();
         let info = entry.info.clone();
         if news {
-            self.broadcast("session.updated", info);
+            self.update_session(&info);
         }
     }
 
@@ -569,7 +618,7 @@ impl State {
         let (changed, attention) = entry.show_agent(shown, asked);
         if changed {
             let info = entry.info.clone();
-            self.broadcast("session.updated", info);
+            self.update_session(&info);
         }
         self.call_attention(id, attention);
     }
@@ -597,6 +646,16 @@ impl State {
         }
     }
 
+    /// Nobody is attached to it anymore.
+    fn leave_terminal(&mut self, terminal: &Terminal) {
+        let entry = self.sessions.get(&terminal.id);
+        if entry.is_some_and(|entry| entry.info.kind == SessionKind::Logs) {
+            let _ = self.close_session(terminal.id);
+        } else {
+            terminal.pty.blur();
+        }
+    }
+
     /// Removes the session and ends its process.
     fn close_session(&mut self, id: u32) -> Result<()> {
         let entry = self.sessions.remove(&id).ok_or_else(no_session)?;
@@ -606,9 +665,14 @@ impl State {
         entry.terminal.pty.kill();
         // Otherwise there is nobody left to take it out.
         if !entry.terminal.pty.is_gone() {
-            self.closing.insert(id, entry.terminal);
+            self.closing.insert(id, entry.terminal.clone());
         }
-        self.broadcast("session.closed", json!({"id": id}));
+        self.tell(
+            entry.info.kind,
+            &entry.viewers,
+            "session.closed",
+            json!({"id": id}),
+        );
         Ok(())
     }
 }
@@ -659,6 +723,14 @@ struct StartService {
     id: String,
     cols: u16,
     rows: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSettings {
+    codex_own_process: bool,
+    /// Stays as it is if left out, as by an older window.
+    auto_services: Option<bool>,
 }
 
 #[cfg(unix)]
@@ -756,6 +828,14 @@ impl Reply<'_> {
             .send_reply(json!({"id": self.id, "error": error}));
     }
 
+    #[cfg(unix)]
+    fn finish(&self, result: Result<impl serde::Serialize>) {
+        match result {
+            Ok(result) => self.ok(result),
+            Err(failure) => self.fail(&failure),
+        }
+    }
+
     /// To answer later, while other requests of the client are handled.
     fn keep(&self) -> (Arc<Client>, Value) {
         (self.client.clone(), self.id.clone())
@@ -772,6 +852,7 @@ impl Registry {
         hook: Option<PathBuf>,
         replacements: mpsc::Sender<Replacement>,
     ) -> Self {
+        let processes = Counter::default();
         Self {
             state: Mutex::new(State {
                 projects: contents.projects,
@@ -790,6 +871,8 @@ impl Registry {
                 watching: BTreeSet::new(),
                 #[cfg(unix)]
                 sampling: false,
+                #[cfg(unix)]
+                containers: Containers::default(),
                 shutting_down: false,
             }),
             store: stores.projects,
@@ -801,10 +884,12 @@ impl Registry {
             #[cfg(unix)]
             running: Processes::new(),
             #[cfg(unix)]
+            docker: Arc::new(Docker::new(processes.clone())),
+            #[cfg(unix)]
             sample_asked: tokio::sync::Notify::new(),
             saving: tokio::sync::Mutex::default(),
             spawning: tokio::sync::RwLock::default(),
-            processes: Counter::default(),
+            processes,
         }
     }
 
@@ -851,6 +936,25 @@ impl Registry {
             "service.start" => self.start_service(&reply, params, false),
             "service.restart" => self.start_service(&reply, params, true),
             "service.stop" => self.stop_service(&reply, params),
+            #[cfg(unix)]
+            "container.list" => {
+                self.list_containers(&reply);
+                Ok(())
+            }
+            #[cfg(unix)]
+            "container.start" => self.act_on_container(&reply, params, Verb::Start),
+            #[cfg(unix)]
+            "container.stop" => self.act_on_container(&reply, params, Verb::Stop),
+            #[cfg(unix)]
+            "container.restart" => self.act_on_container(&reply, params, Verb::Restart),
+            #[cfg(unix)]
+            "container.logs" => self.open_logs(&reply, params),
+            #[cfg(windows)]
+            "container.list" | "container.start" | "container.stop" | "container.restart"
+            | "container.logs" => Err(error(
+                "unsupported",
+                "Os contêineres ainda não funcionam no Windows.",
+            )),
             "monitor.watch" => self.watch_monitor(&reply, params),
             "session.ack" => self.ack_session(&reply, params),
             "engine.replace" => self.replace_engine(params).await,
@@ -874,7 +978,11 @@ impl Registry {
                 return Err(InputError::HelloRequired);
             }
             let entry = state.sessions.get(&session);
-            let pty = entry.ok_or(InputError::NotFound)?.terminal.pty.clone();
+            let entry = entry.ok_or(InputError::NotFound)?;
+            if entry.info.kind == SessionKind::Logs {
+                return Err(InputError::ReadOnly);
+            }
+            let pty = entry.terminal.pty.clone();
             // An answer is a single key.
             if data.len() == 1 {
                 // Before the agent can react to it, and report that.
@@ -895,8 +1003,10 @@ impl Registry {
         state.watching.remove(&client.id);
         // Not through `input`: it is no answer of the person.
         for terminal in client.detach_all() {
-            terminal.pty.blur();
+            state.leave_terminal(&terminal);
         }
+        #[cfg(unix)]
+        state.leave_containers();
     }
 
     /// Ends every session and refuses new ones. `processes` reaches zero when
@@ -907,9 +1017,14 @@ impl Registry {
         for entry in state.sessions.values() {
             entry.terminal.pty.kill();
         }
+        #[cfg(unix)]
+        {
+            state.leave_containers();
+            self.docker.close();
+        }
     }
 
-    fn hello(&self, reply: &Reply, params: Value) -> Result<()> {
+    fn hello(self: &Arc<Self>, reply: &Reply, params: Value) -> Result<()> {
         let Hello { protocol } = parse(params)?;
         if protocol != PROTOCOL {
             return Err(error(
@@ -926,18 +1041,28 @@ impl Registry {
             "canReplace": CAN_REPLACE,
         }));
         state.clients.insert(reply.client.id, reply.client.clone());
+        #[cfg(unix)]
+        self.follow_containers(&mut state);
         Ok(())
     }
 
     fn snapshot(&self, reply: &Reply) {
         let state = lock(&self.state);
-        let sessions: Vec<&Session> = state.sessions.values().map(|entry| &entry.info).collect();
+        let sessions = state.sessions.values().map(|entry| &entry.info);
+        let sessions: Vec<_> = sessions
+            .filter(|info| info.kind != SessionKind::Logs)
+            .collect();
+        #[cfg(unix)]
+        let containers = &state.containers.shown;
+        #[cfg(windows)]
+        let containers = json!([]);
         reply.ok(json!({
             "projects": state.projects,
             "services": state.services(),
             "sessions": sessions,
             "settings": state.settings,
             "limits": state.limits,
+            "containers": containers,
         }));
     }
 
@@ -969,6 +1094,8 @@ impl Registry {
         state.broadcast("project.added", &project);
         reply.ok(&project);
         state.projects.push(project);
+        #[cfg(unix)]
+        state.refresh_containers();
         Ok(())
     }
 
@@ -1019,7 +1146,13 @@ impl Registry {
                 ));
             }
             let running = state.sessions.values().any(|entry| {
-                entry.info.project_id == id && entry.info.status == SessionStatus::Running
+                let Session {
+                    project_id,
+                    kind,
+                    status,
+                    ..
+                } = &entry.info;
+                *project_id == id && *kind != SessionKind::Logs && *status == SessionStatus::Running
             });
             if running || state.starting.contains(&id) {
                 return Err(error(
@@ -1043,13 +1176,14 @@ impl Registry {
         let mut state = lock(&self.state);
         state.removing = None;
         saved?;
-        let ended: Vec<u32> = state
+        // All of them ended, but for logs.
+        let left: Vec<u32> = state
             .sessions
             .values()
             .filter(|entry| entry.info.project_id == id)
             .map(|entry| entry.info.id)
             .collect();
-        for session in ended {
+        for session in left {
             state.close_session(session)?;
         }
         state.projects.retain(|project| project.id != id);
@@ -1058,6 +1192,8 @@ impl Registry {
             state.broadcast_services();
         }
         state.broadcast("project.removed", json!({"id": id}));
+        #[cfg(unix)]
+        state.refresh_containers();
         reply.ok(json!({}));
         Ok(())
     }
@@ -1160,7 +1296,7 @@ impl Registry {
         {
             entry.info.title = service.name.clone();
             let info = entry.info.clone();
-            state.broadcast("session.updated", info);
+            state.update_session(&info);
         }
         reply.ok(service);
         Ok(())
@@ -1388,8 +1524,9 @@ impl Registry {
         let mut meter = Meter::default();
         // What this returns is of no use, but the next one compares with it.
         let mut wait = SHORTEST_READING;
+        let stats = Arc::new(Mutex::new(Stats::default()));
         loop {
-            let services: Vec<_> = {
+            let (services, containers): (Vec<_>, _) = {
                 let mut state = lock(&self.state);
                 if state.watching.is_empty() {
                     state.sampling = false;
@@ -1399,7 +1536,8 @@ impl Registry {
                     .sessions
                     .values()
                     .filter(|entry| entry.is_live_service());
-                entries.map(|entry| entry.terminal.clone()).collect()
+                let services = entries.map(|entry| entry.terminal.clone()).collect();
+                (services, state.running_containers())
             };
             let read = blocking(move || {
                 let mut table = Table::read();
@@ -1408,12 +1546,17 @@ impl Registry {
                 });
                 let services: Vec<_> = services.collect();
                 let sample = meter.read(&services);
-                (meter, sample)
+                let containers = meter.read_containers(containers);
+                (meter, sample, containers)
             });
             let sample = match read.await {
-                Ok((used, sample)) => {
+                Ok((used, sample, (mut containers, unknown))) => {
                     meter = used;
-                    sample
+                    containers.extend(self.ask_stats(&stats, unknown));
+                    sample.map(|sample| Sample {
+                        containers,
+                        ..sample
+                    })
                 }
                 // It panicked, which is in the log.
                 Err(_) => {
@@ -1428,6 +1571,9 @@ impl Registry {
                     entry.is_some_and(Entry::is_live_service)
                 };
                 sample.sessions.retain(|usage| live(usage.id));
+                let running = state.running_containers();
+                let runs = |id: &str| running.iter().any(|container| container.id == id);
+                sample.containers.retain(|usage| runs(&usage.id));
                 let event = json!({"event": "monitor.sample", "data": sample});
                 match encode(event) {
                     Ok(message) => {
@@ -1482,6 +1628,9 @@ impl Registry {
         check_size(cols, rows)?;
         if kind == SessionKind::Service {
             return Err(invalid("Um serviço é iniciado pelo cadastro dele."));
+        }
+        if kind == SessionKind::Logs {
+            return Err(invalid("Os logs são abertos pelo contêiner."));
         }
 
         let key = random_key()?;
@@ -1570,7 +1719,9 @@ impl Registry {
         }
         let id = info.id;
         let terminal = Arc::new(Terminal::new(id, pty));
-        state.broadcast("session.created", &info);
+        if info.kind != SessionKind::Logs {
+            state.broadcast("session.created", &info);
+        }
         state.sessions.insert(
             id,
             Entry {
@@ -1582,6 +1733,7 @@ impl Registry {
                 owner: None,
                 asked_to_stop: false,
                 closes: false,
+                viewers: BTreeSet::new(),
             },
         );
         tokio::spawn(self.clone().follow(terminal, process));
@@ -1602,7 +1754,7 @@ impl Registry {
                     && !std::mem::replace(&mut entry.info.stopping, true)
                 {
                     let info = entry.info.clone();
-                    state.broadcast("session.updated", info);
+                    state.update_session(&info);
                 }
             }
             if tick.status == SessionStatus::Exited || ticks.changed().await.is_err() {
@@ -1630,7 +1782,7 @@ impl Registry {
                 let failed = failure_of(entry.info.kind, code);
                 let (_, attention) = entry.show_agent(failed, false);
                 let info = entry.info.clone();
-                state.broadcast("session.updated", info);
+                state.update_session(&info);
                 state.call_attention(terminal.id, attention);
                 if closes {
                     let _ = state.close_session(terminal.id);
@@ -1723,7 +1875,7 @@ impl Registry {
         }
         let (_, attention) = entry.show_agent(failure_of(kind, Some(code)), false);
         let info = entry.info.clone();
-        state.broadcast("session.updated", info);
+        state.update_session(&info);
         state.call_attention(session, attention);
         Ok(())
     }
@@ -1797,7 +1949,11 @@ impl Registry {
     pub async fn hand_over(&self, binary: &Path, lock_file: RawFd, listener: RawFd) -> RpcError {
         // What is being saved or started has to finish, and nothing new begins.
         let settled = tokio::time::timeout(SETTLE_LIMIT, async {
-            (self.saving.lock().await, self.spawning.write().await)
+            (
+                self.saving.lock().await,
+                self.spawning.write().await,
+                self.docker.hold().await,
+            )
         });
         let Ok(_settled) = settled.await else {
             return update_failed("O motor está ocupado. Tente de novo.");
@@ -1883,6 +2039,7 @@ impl Registry {
             closing: closing.collect::<std::io::Result<_>>()?,
             starts: starts.collect(),
             limits: state.limits.clone(),
+            containers: state.save_containers(self.docker.acting()),
             contents: Some(Contents {
                 projects: state.projects.clone(),
                 services: state.services.clone(),
@@ -1906,7 +2063,9 @@ impl Registry {
         for saved in saved.sessions {
             let id = saved.info.id;
             let terminal = Arc::new(Terminal::new(id, saved.pty.start(patience)));
-            if saved.watched {
+            if saved.info.kind == SessionKind::Logs {
+                self.expect_viewer(id);
+            } else if saved.watched {
                 // The clients that showed it are gone, as in `disconnect`.
                 terminal.pty.blur();
             }
@@ -1927,6 +2086,7 @@ impl Registry {
                 owner,
                 asked_to_stop: saved.asked_to_stop,
                 closes: saved.closes,
+                viewers: BTreeSet::new(),
             };
             state.sessions.insert(id, entry);
             if lost_owner {
@@ -1935,6 +2095,7 @@ impl Registry {
             // Ends at once if there is nothing left to wait for.
             tokio::spawn(self.clone().follow(terminal, self.processes.enter()));
         }
+        self.resume_containers(&mut state, saved.containers);
         for SavedStart {
             service,
             cols,
@@ -1963,15 +2124,22 @@ impl Registry {
         let entry = state.entry(id)?;
         if std::mem::take(&mut entry.info.unread) {
             let info = entry.info.clone();
-            state.broadcast("session.updated", info);
+            state.update_session(&info);
         }
         reply.ok(json!({}));
         Ok(())
     }
 
-    async fn set_settings(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
-        let settings: Settings = parse(params)?;
+    async fn set_settings(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let SetSettings {
+            codex_own_process,
+            auto_services,
+        } = parse(params)?;
         let _saving = self.saving.lock().await;
+        let settings = Settings {
+            codex_own_process,
+            auto_services: auto_services.unwrap_or(lock(&self.state).settings.auto_services),
+        };
         let store = self.settings_store.clone();
         blocking(move || store.save(settings))
             .await?
@@ -1986,6 +2154,11 @@ impl Registry {
         if state.settings != settings {
             state.settings = settings;
             state.broadcast("settings.updated", settings);
+            #[cfg(unix)]
+            {
+                self.follow_containers(&mut state);
+                state.refresh_containers();
+            }
         }
         reply.ok(settings);
         Ok(())
@@ -2004,9 +2177,12 @@ impl Registry {
         if entry.info.kind == SessionKind::Service {
             return Err(invalid("O título é o nome do serviço."));
         }
+        if entry.info.kind == SessionKind::Logs {
+            return Err(invalid("O título é o nome do contêiner."));
+        }
         entry.info.title = title.into();
         let info = entry.info.clone();
-        state.broadcast("session.updated", &info);
+        state.update_session(&info);
         reply.ok(info);
         Ok(())
     }
@@ -2043,7 +2219,7 @@ impl Registry {
             })?;
             (info.cols, info.rows) = (cols, rows);
             let info = info.clone();
-            state.broadcast("session.updated", info);
+            state.update_session(&info);
         }
         reply.ok(json!({}));
         Ok(())
@@ -2054,6 +2230,11 @@ impl Registry {
         let mut state = lock(&self.state);
         let entry = state.entry(id)?;
         reply.client.attach(&reply.id, &entry.terminal);
+        if entry.info.kind == SessionKind::Logs && entry.viewers.insert(reply.client.id) {
+            // Another engine may have opened it, so it cannot know how it is.
+            let viewer = std::iter::once(reply.client);
+            send(viewer, "session.updated", &entry.info);
+        }
         Ok(())
     }
 
@@ -2062,7 +2243,7 @@ impl Registry {
         let mut state = lock(&self.state);
         state.entry(id)?;
         if let Some(terminal) = reply.client.detach(id) {
-            terminal.pty.blur();
+            state.leave_terminal(&terminal);
         }
         reply.ok(json!({}));
         Ok(())
@@ -2084,6 +2265,8 @@ pub enum InputError {
     HelloRequired,
     #[error("the session does not exist")]
     NotFound,
+    #[error("the session is only to be read")]
+    ReadOnly,
     #[error(transparent)]
     Write(#[from] WriteError),
 }
@@ -2270,6 +2453,7 @@ fn initial_title(kind: SessionKind) -> &'static str {
         SessionKind::Claude => "Claude Code",
         SessionKind::Codex => "Codex",
         SessionKind::Service => "Serviço",
+        SessionKind::Logs => "Logs",
     }
 }
 
@@ -2282,7 +2466,7 @@ fn failure_of(kind: SessionKind, code: Option<i32>) -> Shown {
 
 fn agent_of(kind: SessionKind) -> Option<AgentName> {
     match kind {
-        SessionKind::Shell | SessionKind::Service => None,
+        SessionKind::Shell | SessionKind::Service | SessionKind::Logs => None,
         SessionKind::Claude => Some(AgentName::Claude),
         SessionKind::Codex => Some(AgentName::Codex),
     }

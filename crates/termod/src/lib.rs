@@ -3,6 +3,8 @@ pub mod client;
 #[cfg(unix)]
 mod descriptors;
 #[cfg(unix)]
+mod docker;
+#[cfg(unix)]
 pub mod handoff;
 pub mod history;
 pub mod hook;
