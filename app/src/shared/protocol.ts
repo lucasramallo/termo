@@ -5,10 +5,11 @@ export const PROTOCOL_VERSION = 1
 /** Largest value accepted in the length prefix (type byte plus payload). */
 export const MAX_FRAME_LEN = 8 * 1024 * 1024
 
-export type SessionKind = 'shell' | 'claude' | 'codex' | 'service'
+/** `logs` are those of a container. Only who asked for them, or sees them, knows about such a session. */
+export type SessionKind = 'shell' | 'claude' | 'codex' | 'service' | 'logs'
 
 /** The ones that are opened by themselves. A service has a session when it starts. */
-export type OpenKind = Exclude<SessionKind, 'service'>
+export type OpenKind = Exclude<SessionKind, 'service' | 'logs'>
 
 export type AgentName = Exclude<OpenKind, 'shell'>
 
@@ -47,6 +48,8 @@ export interface AgentLimits {
 export interface Settings {
   /** Run Codex without the server that all the terminals share. */
   codexOwnProcess: boolean
+  /** Show what was not started here, and let the agents create services. An engine from before it does not send it. */
+  autoServices?: boolean
 }
 
 export interface Project {
@@ -102,11 +105,39 @@ export interface Usage {
   ports: number[]
 }
 
+/** One that Docker Compose created. */
+export interface Container {
+  /** The Compose project, the service and the number, which stay the same when it is created again. */
+  id: string
+  /** The closest project that has its folder. */
+  projectId: string | null
+  composeProject: string
+  service: string
+  folder: string
+  files: string[]
+  /** `exited` also if it never started. */
+  state: 'running' | 'paused' | 'restarting' | 'exited'
+  /** Null without a check. */
+  health: 'starting' | 'healthy' | 'unhealthy' | null
+  exitCode: number | null
+  /** On this computer. */
+  ports: number[]
+}
+
+export interface ContainerUsage {
+  id: string
+  /** As in `Usage`. */
+  cpu: number
+  memory: number
+}
+
 export interface MonitorSample {
   /** `cpu` is a percentage of all of it, and the memory is in bytes. */
   machine: { cpu: number; memoryUsed: number; memoryTotal: number }
   /** Only the services that run. */
   sessions: Usage[]
+  /** Only those that run. An engine from before there were containers does not send it. */
+  containers?: ContainerUsage[]
 }
 
 /** What `state` answers. */
@@ -119,6 +150,8 @@ export interface EngineSnapshot {
   limits?: AgentLimits[]
   /** An engine from before there were services does not send it. */
   services?: Service[]
+  /** Those to show, which the settings decide. An engine from before them does not send it. */
+  containers?: Container[]
 }
 
 export type DaemonEvent =
@@ -136,6 +169,8 @@ export type DaemonEvent =
   | { event: 'limits.updated'; data: { limits: AgentLimits[] } }
   /** All of them. */
   | { event: 'services.updated'; data: { services: Service[] } }
+  /** All of them. */
+  | { event: 'containers.updated'; data: { containers: Container[] } }
   /** Every 2 s, only to who asked for it. */
   | { event: 'monitor.sample'; data: MonitorSample }
   /**

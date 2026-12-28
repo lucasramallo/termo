@@ -9,6 +9,7 @@ import type {
   AreaChange,
   CodexLimits,
   ConnectionStatus,
+  Container,
   DaemonEvent,
   EngineSnapshot,
   Layout,
@@ -42,6 +43,21 @@ export const service = (id: string, projectId: string, more: Partial<Service> = 
   projectId,
   name: id,
   command: `npm run ${id}`,
+  ...more
+})
+
+/** One that runs, of the Compose project `infra`. */
+export const container = (service: string, projectId: string | null, more: Partial<Container> = {}): Container => ({
+  id: `infra/${service}/1`,
+  projectId,
+  composeProject: 'infra',
+  service,
+  folder: `/work/${projectId}`,
+  files: [`/work/${projectId}/compose.yaml`],
+  state: 'running',
+  health: null,
+  exitCode: null,
+  ports: [],
   ...more
 })
 
@@ -81,6 +97,10 @@ export class FakeTermo implements TermoApi {
   settings: Settings | undefined
   /** Without them, it is one from before there were services. */
   services: Service[] | undefined
+  /** Without them, it is one from before there were containers. */
+  containers: Container[] | undefined
+  /** The sessions with their logs, which the state does not have. */
+  logs: Session[] = []
   /** Those of Claude Code. Without them, it is one from before there were limits. */
   limits: AgentLimits[] | undefined
   /** What a start or a stop waits for, as those of a real engine do. */
@@ -128,6 +148,7 @@ export class FakeTermo implements TermoApi {
   /** As when the engine dies: a new one knows the projects, but no session. */
   crash(): void {
     this.sessions = []
+    this.logs = []
     this.setStatus('lost')
   }
 
@@ -146,6 +167,7 @@ export class FakeTermo implements TermoApi {
         sessions: [...this.sessions],
         ...(this.settings && { settings: this.settings }),
         ...(this.services && { services: [...this.services] }),
+        ...(this.containers && { containers: [...this.containers] }),
         ...(this.limits && { limits: [...this.limits] })
       })
     )
@@ -203,7 +225,7 @@ export class FakeTermo implements TermoApi {
   }
 
   closeSession(id: number) {
-    return this.answer('closeSession', [id], () => this.drop(id))
+    return this.answer('closeSession', [id], () => (this.logOf(id) ? this.closeLog(id) : this.drop(id)))
   }
 
   addService(params: Parameters<TermoApi['addService']>[0]) {
@@ -246,6 +268,66 @@ export class FakeTermo implements TermoApi {
       const session = this.sessionOf(id)
       if (session?.status === 'running') this.update(session.id, { stopping: true })
     })
+  }
+
+  /** What it does to the container is up to the test. */
+  startContainer(id: string) {
+    return this.act('startContainer', id)
+  }
+
+  stopContainer(id: string) {
+    return this.act('stopContainer', id)
+  }
+
+  restartContainer(id: string) {
+    return this.act('restartContainer', id)
+  }
+
+  private async act(name: 'startContainer' | 'stopContainer' | 'restartContainer', id: string): Promise<Result<void>> {
+    const { held } = this
+    const answer = this.answer(name, [id], () => undefined)
+    await held
+    return answer
+  }
+
+  changeContainer(id: string, change: Partial<Container>): void {
+    this.setContainers(this.containers!.map((one) => (one.id === id ? { ...one, ...change } : one)))
+  }
+
+  setContainers(containers: Container[]): void {
+    this.containers = containers
+    this.emit({ event: 'containers.updated', data: { containers } })
+  }
+
+  async openContainerLogs(params: Parameters<TermoApi['openContainerLogs']>[0]): Promise<Result<Session>> {
+    const { held } = this
+    const answer = await this.answer('openContainerLogs', [params], () => {
+      const { service, projectId } = this.containers!.find(({ id }) => id === params.id)!
+      const { cols, rows } = params
+      this.lastLog += 1
+      const opened = session(this.lastLog, projectId!, { kind: 'logs', title: service, cols, rows })
+      this.logs.push(opened)
+      return opened
+    })
+    await held
+    return answer
+  }
+
+  private lastLog = 100
+
+  private logOf = (id: number) => this.logs.find((log) => log.id === id)
+
+  /** As when the container stops. */
+  endLog(id: number): void {
+    const ended: Session = { ...this.logOf(id)!, status: 'exited', exitCode: 0 }
+    this.logs = this.logs.map((log) => (log.id === id ? ended : log))
+    this.emit({ event: 'session.updated', data: ended })
+  }
+
+  /** As when nobody is attached to it. */
+  closeLog(id: number): void {
+    this.logs = this.logs.filter((log) => log.id !== id)
+    this.emit({ event: 'session.closed', data: { id } })
   }
 
   watchMonitor(on: boolean) {
@@ -422,7 +504,10 @@ export class FakeTermo implements TermoApi {
   readonly refreshCodexLimits = this.record('refreshCodexLimits')
   readonly seen = this.record('seen')
   readonly resize = this.record('resize')
-  readonly detach = this.record('detach')
+  readonly detach = (id: number) => {
+    this.calls.push(['detach', id])
+    if (this.logOf(id)) this.closeLog(id)
+  }
   readonly ack = this.record('ack')
   readonly input = this.record('input')
   readonly copy = this.record('copy')

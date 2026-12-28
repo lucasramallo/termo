@@ -422,6 +422,7 @@ describe('Agora', () => {
 
     it('offers the services of Codex apart from its notices', async () => {
       termo.plugins = { claude: 'absent', codex: 'active' }
+      termo.settings = { codexOwnProcess: true, autoServices: true }
       termo.codexServices = 'available'
       await open()
       await openSettings()
@@ -446,6 +447,69 @@ describe('Agora', () => {
       await user.click(dialog().getByRole('button', { name: 'Verificar de novo' }))
       expect(dialog().getByRole('button', { name: 'Atualizar: Serviços pelo Codex' })).toBeTruthy()
       expect(row().textContent).toContain('sem mudar os avisos')
+    })
+
+    describe('the automatic services', () => {
+      const services = () => dialog().getByRole<HTMLInputElement>('switch', { name: 'Serviços automáticos' })
+      const row = () => dialog().getByText('Serviços pelo Codex').closest('li')!
+
+      it('are off until they are turned on, and those of Codex need them', async () => {
+        termo.settings = { codexOwnProcess: false, autoServices: false }
+        termo.plugins = { claude: 'active', codex: 'active' }
+        termo.codexServices = 'available'
+        await open()
+        await openSettings()
+        expect(services().checked).toBe(false)
+        expect(services().getAttribute('aria-describedby')).toBeTruthy()
+        expect(dialog().getByText(/^Os contêineres do Docker Compose.*sempre com a sua autorização/)).toBeTruthy()
+        expect(row().textContent).toContain('Precisa dos serviços automáticos e do processo próprio.')
+        await user.click(toggle())
+        expect(termo.settings).toEqual({ codexOwnProcess: true, autoServices: false })
+        expect(row().textContent).toContain('Precisa dos serviços automáticos.')
+        expect(within(row()).queryByRole('button')).toBeNull()
+        await user.click(services())
+        expect(termo.settings).toEqual({ codexOwnProcess: true, autoServices: true })
+        await user.click(within(row()).getByRole('button', { name: 'Ativar: Serviços pelo Codex' }))
+        await user.click(services())
+        expect(row().textContent).toContain('sem efeito enquanto os serviços automáticos estiverem desligados')
+        expect(within(row()).getByRole('button', { name: 'Remover: Serviços pelo Codex' })).toBeTruthy()
+      })
+
+      it('say why they were not turned on, under their switch', async () => {
+        termo.settings = { codexOwnProcess: true, autoServices: false }
+        termo.errors.setSettings = 'disco cheio'
+        await open()
+        await openSettings()
+        await user.click(services())
+        expect(services().checked).toBe(false)
+        expect(dialog().getByRole('alert').closest('section')!.contains(services())).toBe(true)
+      })
+
+      it.each([
+        ['available', /criar serviços, ative os avisos dele/],
+        ['outdated', /criar serviços, atualize os avisos dele/]
+      ] as const)('tell what is missing in Claude Code when its plugin is %s', async (state, text) => {
+        termo.settings = { codexOwnProcess: true, autoServices: true }
+        termo.plugins = { claude: state, codex: 'absent' }
+        await open()
+        await openSettings()
+        expect(dialog().getByText(text)).toBeTruthy()
+        await user.click(dialog().getByRole('button', { name: /^(Ativar|Atualizar): Claude Code/ }))
+        expect(dialog().queryByText(text)).toBeNull()
+      })
+
+      it.each([
+        ['with an engine from before them', 'linux', { codexOwnProcess: true }],
+        ['on Windows', 'win32', { codexOwnProcess: true, autoServices: false }]
+      ] as const)('are not there %s', async (_, platform, settings) => {
+        termo.platform = platform
+        termo.settings = settings
+        termo.codexServices = 'available'
+        await open()
+        await openSettings()
+        expect(dialog().getAllByRole('switch')).toEqual([toggle()])
+        expect(dialog().queryByText('Serviços pelo Codex')).toBeNull()
+      })
     })
 
     it('puts the switch back when it is not saved, and says why', async () => {

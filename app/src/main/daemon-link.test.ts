@@ -76,7 +76,9 @@ async function openShell(): Promise<Session> {
 describe('DaemonLink', () => {
   it('makes state() wait for the first connection', async () => {
     void link.connect()
-    const value = { projects: [], sessions: [], settings: { codexOwnProcess: true }, services: [], limits: [] }
+    const settings = { codexOwnProcess: true, autoServices: false }
+    const lists = { projects: [], sessions: [], services: [], containers: [], limits: [] }
+    const value = { ...lists, settings, environments: [], environmentProgress: [] }
     await expect(link.state()).resolves.toEqual({ ok: true, value })
     expect(states).toEqual([value])
     expect(link.status).toBe('connected')

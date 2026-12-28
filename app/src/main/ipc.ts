@@ -118,7 +118,8 @@ export function registerIpc(deps: IpcDependencies): void {
   )
   for (const [channel, method] of [
     [channels.startService, 'service.start'],
-    [channels.restartService, 'service.restart']
+    [channels.restartService, 'service.restart'],
+    [channels.openContainerLogs, 'container.logs']
   ] as const) {
     handle(channel, invalid, (params) => {
       const { id, cols, rows } = (params ?? {}) as Record<string, unknown>
@@ -126,12 +127,23 @@ export function registerIpc(deps: IpcDependencies): void {
     })
   }
   handle(channels.stopService, invalid, (id) => (isString(id) ? voided(link.request('service.stop', { id })) : invalid))
+  for (const [channel, method] of [
+    [channels.startContainer, 'container.start'],
+    [channels.stopContainer, 'container.stop'],
+    [channels.restartContainer, 'container.restart']
+  ] as const) {
+    handle(channel, invalid, (id) => (isString(id) ? voided(link.request(method, { id })) : invalid))
+  }
   handle(channels.watchMonitor, invalid, (on) =>
     typeof on === 'boolean' ? voided(link.watchMonitor(on)) : invalid
   )
   handle(channels.setSettings, invalid, (settings) => {
-    const { codexOwnProcess } = (settings ?? {}) as Record<string, unknown>
-    return typeof codexOwnProcess === 'boolean' ? link.request<Settings>('settings.set', { codexOwnProcess }) : invalid
+    const { codexOwnProcess, autoServices } = (settings ?? {}) as Record<string, unknown>
+    if (typeof codexOwnProcess !== 'boolean') return invalid
+    // Left out, the engine keeps what it has, or does not know it.
+    if (autoServices === undefined) return link.request<Settings>('settings.set', { codexOwnProcess })
+    if (typeof autoServices !== 'boolean') return invalid
+    return link.request<Settings>('settings.set', { codexOwnProcess, autoServices })
   })
   handle(channels.pluginStates, invalid, async () => ({ ok: true, value: await deps.plugins.states() }))
   handle(channels.installPlugin, invalid, (name) => (isPlugin(name) ? deps.plugins.install(name) : invalid))

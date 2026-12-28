@@ -37,6 +37,8 @@ export interface SessionTerminalOptions {
   onOpen: () => void
   /** Something to tell the person. */
   onError: (message: string) => void
+  /** It could not attach, for this reason. */
+  onRefused: (message: string) => void
 }
 
 let fonts: Promise<unknown> | undefined
@@ -261,7 +263,7 @@ export class SessionTerminal {
   }
 
   private async attach(): Promise<void> {
-    const { api, id, onError } = this.options
+    const { api, id, onRefused } = this.options
     const stops = [
       api.onOutput((session, offset, data) => {
         if (session === id) this.stream.receive(offset, data)
@@ -285,8 +287,9 @@ export class SessionTerminal {
     // The next fit tries again, without repeating the message.
     this.stopOutput()
     this.stopOutput = undefined
-    if (!this.attachFailed) onError(result.message)
+    const isFirst = !this.attachFailed
     this.attachFailed = true
+    if (isFirst) onRefused(result.message)
   }
 
   private hold(key: string): void {

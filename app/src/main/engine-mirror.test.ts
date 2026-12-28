@@ -73,6 +73,31 @@ describe('EngineMirror', () => {
     ])
   })
 
+  it('tells of the containers, and never of their logs', () => {
+    const mirror = new EngineMirror()
+    const container = {
+      id: 'infra/db/1',
+      projectId: 'p',
+      composeProject: 'infra',
+      service: 'db',
+      folder: '/p',
+      files: [],
+      state: 'running' as const,
+      health: null,
+      exitCode: null,
+      ports: []
+    }
+    mirror.learn(snapshot([], { containers: [] }))
+    mirror.receive({ event: 'session.updated', data: session(5, { kind: 'logs' }) })
+    mirror.receive({ event: 'containers.updated', data: { containers: [container] } })
+    expect(mirror.catchUp(snapshot([], { containers: [structuredClone(container)] }))).toEqual([])
+    expect(mirror.catchUp(snapshot([], { containers: [] }))).toEqual([
+      { event: 'containers.updated', data: { containers: [] } }
+    ])
+    // An engine from before them has nothing to tell.
+    expect(mirror.catchUp(snapshot([]))).toEqual([])
+  })
+
   it('calls the person again only for what happened meanwhile', () => {
     const mirror = new EngineMirror()
     mirror.learn(snapshot([session(1, calling('needs')), session(2, calling('needs')), session(3)]))

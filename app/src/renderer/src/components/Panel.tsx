@@ -1,12 +1,14 @@
 import { useEffect, useRef } from 'react'
+import type { Container, Service, Session } from '../../../shared/api'
+import { containerName, containersOf } from '../state/containers'
 import { useMeasures } from '../state/monitor'
 import { servicesOf, sessionOf } from '../state/services'
-import { currentProject, loggedService, useStore } from '../state/store'
+import { currentProject, loggedContainer, loggedService, useStore, useStoreContext } from '../state/store'
 import { TerminalView } from '../terminal/TerminalView'
 import { Icon } from './Icon'
-import { ServiceRow } from './Services'
+import { ContainerRow, ServiceRow } from './Services'
 
-/** The services of the current project, and the log of one of them. */
+/** The services and the containers of the current project, and the log of one of them. */
 export function Panel() {
   const { state, actions } = useStore()
   const { focusRequest, sessions } = state
@@ -17,7 +19,8 @@ export function Panel() {
   const project = currentProject(state)
   const services = servicesOf(state.services, project?.id ?? null)
   const logged = loggedService(state)
-  const session = logged && sessionOf(sessions, logged.id)
+  const containers = containersOf(state.containers, project?.id ?? null)
+  const loggedOne = loggedContainer(state)
 
   // The focus would stay in a terminal that is hidden, or be nowhere after what
   // had it is gone.
@@ -25,7 +28,7 @@ export function Panel() {
     if (!onScreen) return
     const active = document.activeElement
     if (active === document.body || active?.closest('[hidden]')) page.current?.focus({ preventScroll: true })
-  }, [onScreen, focusRequest, sessions, state.services])
+  }, [onScreen, focusRequest, sessions, state.services, state.containers])
 
   if (!project) return null
   return (
@@ -39,7 +42,7 @@ export function Panel() {
               Adicionar serviço
             </button>
           </header>
-          {services.length === 0 && (
+          {services.length + containers.length === 0 && (
             <p>
               Nenhum serviço neste projeto. Abra uma sessão do tipo Serviço para acompanhar porta, CPU e logs aqui.
             </p>
@@ -54,31 +57,84 @@ export function Panel() {
               onOpen={() => actions.showLog(service.id)}
             />
           ))}
+          {containers.map((container) => (
+            <ContainerRow
+              key={container.id}
+              container={container}
+              current={container === loggedOne}
+              title="Ver os logs"
+              onOpen={() => actions.showLog(container.id)}
+            />
+          ))}
         </section>
-        {logged && (
-          <section className="card log">
-            <header>
-              <h2 title={logged.name}>Logs de {logged.name}</h2>
-              {session && (
-                <button
-                  className="quiet"
-                  title="Para digitar no terminal do serviço"
-                  onClick={() => actions.showSession(session.id)}
-                >
-                  Abrir em Terminais
-                </button>
-              )}
-            </header>
-            {session ? (
-              <div className="terminal-slot">
-                <TerminalView session={session} focused={false} log />
-              </div>
-            ) : (
-              <p>Sem logs ainda. Eles aparecem aqui quando o serviço iniciar.</p>
-            )}
-          </section>
-        )}
+        {logged && <ServiceLog service={logged} session={sessionOf(sessions, logged.id)} />}
+        {loggedOne && <LogOfContainer container={loggedOne} />}
       </div>
     </div>
+  )
+}
+
+function ServiceLog({ service, session }: { service: Service; session: Session | undefined }) {
+  const { actions } = useStoreContext()
+  return (
+    <section className="card log">
+      <header>
+        <h2 title={service.name}>Logs de {service.name}</h2>
+        {session && (
+          <button
+            className="quiet"
+            title="Para digitar no terminal do serviço"
+            onClick={() => actions.showSession(session.id)}
+          >
+            Abrir em Terminais
+          </button>
+        )}
+      </header>
+      {session ? (
+        <div className="terminal-slot">
+          <TerminalView session={session} focused={false} log />
+        </div>
+      ) : (
+        <p>Sem logs ainda. Eles aparecem aqui quando o serviço iniciar.</p>
+      )}
+    </section>
+  )
+}
+
+function LogOfContainer({ container }: { container: Container }) {
+  const { state, actions } = useStore()
+  // Of the one chosen before, until the store follows this one.
+  const log = state.containerLog?.id === container.id ? state.containerLog : null
+  const session = log?.session ?? null
+  const name = containerName(container)
+  return (
+    <section className="card log">
+      <header>
+        <h2 title={name}>Logs de {name}</h2>
+      </header>
+      {session && (
+        <div className="terminal-slot">
+          <TerminalView session={session} focused={false} log />
+        </div>
+      )}
+      {log && !session && log.failure === null && (
+        <p className="log-wait" role="status">
+          Abrindo os logs…
+        </p>
+      )}
+      {log && log.failure !== null && (
+        <div className="log-note" role="alert">
+          <p>Não foi possível abrir os logs. {log.failure}</p>
+          <button className="secondary" onClick={actions.retryLog}>
+            Tentar de novo
+          </button>
+        </div>
+      )}
+      {session?.status === 'exited' && log?.failure === null && (
+        <p className="log-note" role="status">
+          O contêiner parou, e os logs terminam aqui. Eles voltam sozinhos quando ele iniciar.
+        </p>
+      )}
+    </section>
   )
 }

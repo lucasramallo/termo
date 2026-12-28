@@ -1,13 +1,15 @@
 // Names shown for projects and sessions.
 
 import type { AgentStatus, OpenKind, Project, Session, SessionKind } from '../../shared/api'
+import type { ContainerStatus } from './state/containers'
 import { type ServiceStatus, serviceStatus } from './state/services'
 
 export const kindNames: Record<SessionKind, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   shell: 'Terminal',
-  service: 'Serviço'
+  service: 'Serviço',
+  logs: 'Logs'
 }
 
 export const statusNames: Record<AgentStatus, string> = {
@@ -20,6 +22,17 @@ export const statusNames: Record<AgentStatus, string> = {
 
 export const serviceStatusNames: Record<ServiceStatus, string> = {
   running: 'Rodando',
+  stopping: 'Parando',
+  stopped: 'Parado',
+  failed: 'Falhou'
+}
+
+export const containerStatusNames: Record<ContainerStatus, string> = {
+  running: 'Rodando',
+  starting: 'Iniciando',
+  unhealthy: 'Com problema',
+  paused: 'Pausado',
+  restarting: 'Reiniciando',
   stopping: 'Parando',
   stopped: 'Parado',
   failed: 'Falhou'

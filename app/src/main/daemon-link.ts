@@ -372,6 +372,10 @@ export class DaemonLink {
     } catch (error) {
       if (!client.alive) throw error
       this.attached.delete(id)
+      // Only logs, which no state has: the window does not know yet.
+      if (error instanceof DaemonError && error.code === 'not_found') {
+        this.receive({ event: 'session.closed', data: { id } })
+      }
     }
   }
 

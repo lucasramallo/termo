@@ -120,7 +120,8 @@ select {
   flex: none;
   stroke: var(--status);
 }
-[data-status='needs'] {
+[data-status='needs'],
+[data-status='unhealthy'] {
   --status: var(--needs);
 }
 [data-status='working'] {
@@ -133,20 +134,21 @@ select {
   --status: var(--failed);
 }
 [data-status='idle'],
-[data-status='stopped'] {
+[data-status='stopped'],
+[data-status='paused'] {
   --status: var(--idle);
 }
 [data-status='running'] {
   --status: var(--done);
 }
-[data-status='stopping'] {
+:is([data-status='stopping'], [data-status='starting'], [data-status='restarting']) {
   --status: var(--ink-3);
 }
 .status-glyph[data-status='running'] circle {
   fill: var(--status);
   stroke: none;
 }
-.status-glyph:is([data-status='needs'], [data-status='failed']) {
+.status-glyph:is([data-status='needs'], [data-status='unhealthy'], [data-status='failed']) {
   circle {
     fill: var(--status);
   }
@@ -154,7 +156,7 @@ select {
     stroke: var(--on-ink);
   }
 }
-.status-glyph:is([data-status='working'], [data-status='stopping']) circle {
+.status-glyph:is([data-status='working'], [data-status='starting'], [data-status='stopping'], [data-status='restarting']) circle {
   stroke-dasharray: 23 12;
   transform-origin: 8px 8px;
   animation: turn 1.6s linear infinite;
@@ -1231,6 +1233,9 @@ dialog::backdrop {
 .engine-note {
   margin-top: 14px;
 }
+.claude-services {
+  margin-top: 8px;
+}
 .settings ul {
   margin-top: 14px;
   border: 1px solid var(--line);
@@ -1815,6 +1820,12 @@ dialog[open]:has(> .search) {
 .service-failure {
   color: var(--failed);
 }
+.service-state {
+  color: var(--ink-3);
+}
+.service-state[data-status='unhealthy'] {
+  color: var(--needs);
+}
 .service-port {
   border-radius: 4px;
   color: var(--ink-2);
@@ -1827,6 +1838,8 @@ dialog[open]:has(> .search) {
   color: #fff;
 }
 .service-numbers {
+  /* As in the Monitor. */
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
@@ -1914,6 +1927,30 @@ dialog[open]:has(> .search) {
 .log > p {
   padding-left: 18px;
 }
+/* Most of them come before anybody could read it. */
+.log-wait {
+  animation: appear 0.2s 0.4s both;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+.log-note {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.log > .log-note {
+  padding: 10px 14px 12px 18px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.terminal-slot + .log-note {
+  border-top: 1px solid var(--line);
+}
 /* One under the other, and all of it scrolls. */
 @container panel (max-width: 760px) {
   .panel-columns {
@@ -1936,6 +1973,8 @@ dialog[open]:has(> .search) {
 
 /* Monitor */
 .monitor {
+  /* What is only for screen readers scrolls with it, and not the window. */
+  position: relative;
   container: monitor / inline-size;
   flex: 1;
   min-height: 0;
@@ -2169,6 +2208,28 @@ dialog[open]:has(> .search) {
     width: 15%;
   }
 }
+/* The names need it more: that of the project is in its colour. */
+@container monitor (max-width: 560px) {
+  .service-table th:nth-child(2) {
+    width: 13%;
+  }
+  .service-table th:nth-child(3) {
+    width: 13%;
+  }
+  .service-table td .name {
+    position: absolute;
+    width: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .service-table .service-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 
 /* Editing a service */
 .service-dialog {
@@ -2298,7 +2359,7 @@ dialog[open]:has(> .search) {
   }
   .toast,
   .alert,
-  .status-glyph:is([data-status='working'], [data-status='stopping']) circle {
+  .status-glyph:is([data-status='working'], [data-status='starting'], [data-status='stopping'], [data-status='restarting']) circle {
     animation: none;
   }
 }

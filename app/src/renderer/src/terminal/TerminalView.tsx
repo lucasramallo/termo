@@ -7,7 +7,7 @@ import { SessionTerminal } from './session-terminal'
 interface Props {
   session: Session
   focused: boolean
-  /** To read what a service writes, out of the panes. */
+  /** To read what a service or a container writes, out of the panes. */
   log?: boolean
 }
 
@@ -21,6 +21,7 @@ export const TerminalView = memo(function TerminalView({ session, focused, log =
   const wasUpdating = useRef(updating)
   const container = useRef<HTMLDivElement>(null)
   const terminal = useRef<SessionTerminal>(null)
+  const ofContainer = kind === 'logs'
   const seenRequest = useRef(focusRequest)
 
   const takeFocus = useEffectEvent((requested: boolean) => {
@@ -39,18 +40,20 @@ export const TerminalView = memo(function TerminalView({ session, focused, log =
       api,
       id,
       container: container.current!,
-      label: log ? 'Logs do serviço' : 'Terminal',
+      label: ofContainer ? 'Logs do contêiner' : log ? 'Logs do serviço' : 'Terminal',
       readOnly: log,
       claimUnseen: () => claimUnseen(id),
       onOpen: () => takeFocus(false),
-      onError: actions.notify
+      onError: actions.notify,
+      // Another one takes its place.
+      onRefused: ofContainer ? () => actions.loseLog(id) : actions.notify
     })
     terminal.current = opened
     return () => {
       terminal.current = null
       opened.dispose()
     }
-  }, [api, actions, claimUnseen, id, log])
+  }, [api, actions, claimUnseen, id, log, ofContainer])
 
   useEffect(() => terminal.current?.update({ focused, exited, kind }), [id, focused, exited, kind])
 

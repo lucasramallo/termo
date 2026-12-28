@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import type { SessionKind } from '../../../shared/api'
+import type { OpenKind } from '../../../shared/api'
 import { folderHint, kindNames, kinds } from '../labels'
 import { nameFromCommand } from '../state/services'
 import { useStore } from '../state/store'
@@ -16,7 +16,7 @@ interface Props {
 export function NewSessionDialog({ projectId: initialProject, service }: Props) {
   const { state, actions } = useStore()
   const { projects } = state
-  const [kind, setKind] = useState<SessionKind>(service ? 'service' : 'claude')
+  const [kind, setKind] = useState<OpenKind | 'service'>(service ? 'service' : 'claude')
   const [projectId, setProjectId] = useState(initialProject)
   const [fields, setFields] = useState({ name: '', command: '' })
   const [problem, setProblem] = useState<string | null>(null)
@@ -25,7 +25,7 @@ export function NewSessionDialog({ projectId: initialProject, service }: Props) 
   const problemId = useId()
   const project = projects.find(({ id }) => id === projectId) ?? projects[0]
   if (!project) return null
-  const options: SessionKind[] = state.services === null ? kinds : [...kinds, 'service']
+  const options: (OpenKind | 'service')[] = state.services === null ? kinds : [...kinds, 'service']
 
   const addService = async () => {
     if (saving) return

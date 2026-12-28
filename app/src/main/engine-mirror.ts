@@ -42,6 +42,8 @@ export class EngineMirror {
         break
       case 'session.created':
       case 'session.updated':
+        // They are never in a state, so they would look closed.
+        if (data.kind === 'logs') break
         this.known = { ...known, sessions: upsert(sessions, data) }
         break
       case 'session.closed':
@@ -55,6 +57,9 @@ export class EngineMirror {
         break
       case 'services.updated':
         this.known = { ...known, services: data.services }
+        break
+      case 'containers.updated':
+        this.known = { ...known, containers: data.containers }
         break
     }
   }
@@ -87,6 +92,9 @@ export class EngineMirror {
     }
     if (now.settings && !same(known.settings, now.settings)) {
       events.push({ event: 'settings.updated', data: now.settings })
+    }
+    if (now.containers && !same(known.containers, now.containers)) {
+      events.push({ event: 'containers.updated', data: { containers: now.containers } })
     }
     if (now.limits && !same(known.limits, now.limits)) {
       events.push({ event: 'limits.updated', data: { limits: now.limits } })

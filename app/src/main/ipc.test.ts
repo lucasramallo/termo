@@ -122,6 +122,13 @@ describe('ipc', () => {
     [channels.setSettings, [null]],
     [channels.setSettings, [{}]],
     [channels.setSettings, [{ codexOwnProcess: 1 }]],
+    [channels.setSettings, [{ autoServices: true }]],
+    [channels.setSettings, [{ codexOwnProcess: true, autoServices: 1 }]],
+    [channels.startContainer, []],
+    [channels.stopContainer, [1]],
+    [channels.restartContainer, [['a/b/1']]],
+    [channels.openContainerLogs, [{ id: 1, cols: 80, rows: 24 }]],
+    [channels.openContainerLogs, [{ id: 'a/b/1', cols: 0, rows: 24 }]],
     [channels.installPlugin, []],
     [channels.installPlugin, ['shell']],
     [channels.installPlugin, ['claude-services']],
@@ -190,12 +197,14 @@ describe('ipc', () => {
     await invoke(channels.removePlugin, 'codex')
     await invoke(channels.installPlugin, 'codex-services')
     await invoke(channels.setSettings, { codexOwnProcess: false, extra: 1 })
+    await invoke(channels.setSettings, { codexOwnProcess: false, autoServices: true, extra: 1 })
     expect(calls).toEqual([
       ['states'],
       ['install', 'claude'],
       ['remove', 'codex'],
       ['install', 'codex-services'],
-      ['request', 'settings.set', { codexOwnProcess: false }]
+      ['request', 'settings.set', { codexOwnProcess: false }],
+      ['request', 'settings.set', { codexOwnProcess: false, autoServices: true }]
     ])
   })
 
@@ -216,6 +225,20 @@ describe('ipc', () => {
       ['request', 'service.stop', { id: 's' }],
       ['request', 'service.remove', { id: 's' }],
       ['watchMonitor', true]
+    ])
+  })
+
+  it('forwards what is for the containers, and nothing else with it', async () => {
+    const logs = { id: 'infra/db/1', cols: 80, rows: 24 }
+    await expect(invoke(channels.startContainer, logs.id, 'x')).resolves.toEqual({ ok: true, value: undefined })
+    await invoke(channels.stopContainer, logs.id)
+    await invoke(channels.restartContainer, logs.id)
+    await invoke(channels.openContainerLogs, { ...logs, extra: 1 })
+    expect(calls).toEqual([
+      ['request', 'container.start', { id: logs.id }],
+      ['request', 'container.stop', { id: logs.id }],
+      ['request', 'container.restart', { id: logs.id }],
+      ['request', 'container.logs', logs]
     ])
   })
 

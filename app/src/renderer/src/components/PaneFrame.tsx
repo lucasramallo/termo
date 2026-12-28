@@ -172,7 +172,6 @@ function ServiceButtons({ id, session }: { id: string; session: Session }) {
         className="icon-button"
         aria-label={`${toggle.label} ${session.title}`}
         title={toggle.label}
-        aria-disabled={toggle.disabled || undefined}
         {...toggle.button}
       >
         <Icon name={toggle.icon} size={13} />

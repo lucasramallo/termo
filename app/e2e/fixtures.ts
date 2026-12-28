@@ -10,6 +10,7 @@ import { _electron, type ElectronApplication, expect, type Locator, type Page, t
 import { DaemonClient } from '../src/main/daemon-client'
 import { endpointPath } from '../src/main/daemon-process'
 import { FAKE_AGENT, FAKE_SESSION } from '../src/main/test-support/fake-agent'
+import { FakeDocker } from './fake-docker'
 import type { AgentName, AgentStatus, EngineSnapshot, Session, TermoApi } from '../src/shared/api'
 
 declare const window: { termo: TermoApi }
@@ -41,6 +42,8 @@ export class Termo {
   /** The folder added as a project, where its shells start. */
   readonly project = join(this.root, 'projeto')
   readonly env: Record<string, string>
+  /** The only one that the engine and the shells can find or reach. */
+  readonly docker: FakeDocker
   private running: ElectronApplication | undefined
   /** Its process, which Playwright does not tell once it is gone. */
   private child: ChildProcess | undefined
@@ -52,6 +55,7 @@ export class Termo {
     // A package has its own.
     const engine = options.engine ?? (options.executablePath ? undefined : process.env['TERMO_DAEMON_BIN'])
     const bin = join(this.home, 'bin')
+    const dockerHost = `unix://${join(this.root, 'no-docker')}`
     mkdirSync(bin, { recursive: true })
     mkdirSync(this.project)
     // Stand-ins for the agents: the real ones are never started.
@@ -67,11 +71,14 @@ export class Termo {
       for (const folder of [bin, commands, sessions]) chmodSync(join(folder, agent), 0o755)
     }
     this.behave({})
+    this.docker = new FakeDocker(this.home)
     // After /etc/profile, which changes PATH and the prompt.
     writeFileSync(
       join(this.home, '.bash_profile'),
       [
         `export PATH="$HOME/bin:/usr/bin:/bin"`,
+        // Of the real program too, if one ever ran.
+        `export DOCKER_HOST=${dockerHost}`,
         `unset PROMPT_COMMAND`,
         `PS1='${PROMPT}'`,
         `bind 'set enable-bracketed-paste on'`,
@@ -94,6 +101,8 @@ export class Termo {
       // An engine without sessions ends by itself. One with a session running
       // does not, even without a window: only `stopEngine` ends it.
       TERMO_IDLE_MS: '10000',
+      DOCKER_HOST: dockerHost,
+      TERMO_DOCKER_RETRY_MS: '50',
       ...(engine && { TERMO_DAEMON_BIN: engine })
     }
   }
@@ -377,6 +386,29 @@ export class Termo {
 }
 
 const exact = (text: string) => new RegExp(`^${text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+
+/** Looks at the window in each size. With `TERMO_SHOTS`, keeps a picture of it too. */
+export async function atEachSize(termo: Termo, name: string, look: () => Promise<void>): Promise<void> {
+  const shots = process.env['TERMO_SHOTS']
+  if (shots) mkdirSync(shots, { recursive: true })
+  for (const [size, width, height] of [
+    ['largo', 1600, 900],
+    ['padrao', 1200, 800],
+    ['estreito', 800, 600]
+  ] as const) {
+    await termo.app.evaluate(
+      ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setContentSize(size[0]!, size[1]!),
+      [width, height]
+    )
+    await expect
+      .poll(() => termo.page.evaluate(() => (globalThis as unknown as { innerWidth: number }).innerWidth))
+      .toBe(width)
+    // Only what is inside of the window scrolls.
+    expect(await termo.page.evaluate('document.documentElement.scrollHeight - innerHeight')).toBe(0)
+    await look()
+    if (shots) await termo.page.screenshot({ path: join(shots, `${name}-${size}.png`) })
+  }
+}
 
 /** Whether there is an engine, even one that answers nothing. */
 function isListening(endpoint: string): Promise<boolean> {

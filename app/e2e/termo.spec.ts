@@ -794,6 +794,8 @@ test('installs the services of Codex apart, and keeps the approval of its notice
   const { page } = termo
   const settings = page.getByRole('dialog', { name: 'Configurações' })
   await page.getByRole('button', { name: 'Configurações' }).click()
+  await expect(settings.getByText('Precisa dos serviços automáticos.')).toBeVisible()
+  await settings.getByRole('switch', { name: 'Serviços automáticos' }).click()
   await settings.getByRole('button', { name: 'Ativar: Serviços pelo Codex' }).click()
   await expect(settings.getByText('Instalado. Vale para sessões novas do Codex.')).toBeVisible()
   expect(termo.pluginCalls('codex')).toContain('plugin add termo-services@termo-services')
@@ -1186,9 +1188,9 @@ test('gives a new Codex a process of its own, unless it is turned off', async ({
   await expect(option).toBeChecked()
   await option.click()
   await expect(option).not.toBeChecked()
-  await expect.poll(() => page.evaluate(() => window.termo.state())).toMatchObject({
-    value: { settings: { codexOwnProcess: false } }
-  })
+  // Each one is kept as it is when the other changes.
+  await page.getByRole('switch', { name: 'Serviços automáticos' }).click()
+  await expect.poll(async () => (await termo.state()).settings).toEqual({ codexOwnProcess: false, autoServices: true })
   await page.keyboard.press('Escape')
   const shared = await termo.newSession('Codex', 'compartilhado')
   expect(await termo.screen(shared)).not.toContain('--no-daemon')
@@ -1198,7 +1200,8 @@ test('gives a new Codex a process of its own, unless it is turned off', async ({
   await termo.close()
   await termo.launch()
   await termo.page.getByRole('button', { name: 'Configurações' }).click()
-  await expect(termo.page.getByRole('switch')).not.toBeChecked()
+  await expect(termo.page.getByRole('switch', { name: 'Serviços automáticos' })).toBeChecked()
+  await expect(termo.page.getByRole('switch', { name: 'Usar um processo próprio para o Codex' })).not.toBeChecked()
 })
 
 test('leaves the room in a narrow pane to the title', async ({ termo }) => {

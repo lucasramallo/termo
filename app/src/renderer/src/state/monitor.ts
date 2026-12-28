@@ -2,13 +2,21 @@
 // changes every 2 s: only what shows a number follows it.
 
 import { useEffect, useSyncExternalStore } from 'react'
-import type { MonitorSample, TermoApi, Usage } from '../../../shared/api'
+import type { ContainerUsage, MonitorSample, TermoApi, Usage } from '../../../shared/api'
 import { useStoreContext } from './store'
 
 /** How many samples the bars show. */
 export const HISTORY = 21
 
-export interface MeasuredUsage extends Usage {
+/** A session has a number, and a container has a text. */
+type UsageId = (Usage | ContainerUsage)['id']
+
+export interface MeasuredUsage {
+  id: UsageId
+  cpu: number
+  memory: number
+  /** Those of a container come with it. */
+  ports?: number[]
   /** Of the CPU, from the oldest to the newest, which is `cpu`. */
   history: number[]
 }
@@ -20,7 +28,7 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
   let machine: MonitorSample['machine'] | null = null
   /** Why nothing is measured. */
   let failure: string | null = null
-  let usages = new Map<number, MeasuredUsage>()
+  let usages = new Map<UsageId, MeasuredUsage>()
   let stopEvents: (() => void) | undefined
   const listeners = new Set<() => void>()
   const tell = () => {
@@ -32,7 +40,7 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
     failure = null
     // The ones that are not there have ended, and their numbers with them.
     usages = new Map(
-      sample.sessions.map((usage) => {
+      [...sample.sessions, ...(sample.containers ?? [])].map((usage) => {
         const history = [...(usages.get(usage.id)?.history ?? []), usage.cpu].slice(-HISTORY)
         return [usage.id, { ...usage, history }]
       })
@@ -77,8 +85,7 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
       return () => void listeners.delete(listener)
     },
     /** The same object until there is another sample. Undefined if nothing is known. */
-    usageOf: (sessionId: number | undefined): MeasuredUsage | undefined =>
-      sessionId === undefined ? undefined : usages.get(sessionId),
+    usageOf: (id: UsageId | undefined): MeasuredUsage | undefined => (id === undefined ? undefined : usages.get(id)),
     getMachine: () => machine,
     getFailure: () => failure
   }
@@ -90,9 +97,10 @@ export function useMeasures(on: boolean): void {
   useEffect(() => (on ? monitor.watch() : undefined), [monitor, on])
 }
 
-export function useUsage(sessionId: number | undefined): MeasuredUsage | undefined {
+/** Of a session, or of a container. */
+export function useUsage(id: UsageId | undefined): MeasuredUsage | undefined {
   const { monitor } = useStoreContext()
-  return useSyncExternalStore(monitor.subscribe, () => monitor.usageOf(sessionId))
+  return useSyncExternalStore(monitor.subscribe, () => monitor.usageOf(id))
 }
 
 /** The computer, or why it is not measured. Neither, before the first sample. */

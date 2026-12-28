@@ -48,7 +48,8 @@ const icons = {
     box: 16,
     stroke: 1.5,
     path: 'M3.500 2.500h9a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1M3.500 8.500h9a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1M5.300 5h0M5.300 11h0'
-  }
+  },
+  logs: { box: 16, stroke: 1.5, path: 'M3 4h10M3 8h10M3 12h6' }
 } satisfies Record<string, { box: number; stroke: number; path: string }> & Record<SessionKind, unknown>
 
 export type IconName = keyof typeof icons

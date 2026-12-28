@@ -9,6 +9,7 @@ import type {
   AreaChange,
   CodexLimits,
   ConnectionStatus,
+  Container,
   DaemonEvent,
   Layout,
   OpenKind,
@@ -25,6 +26,8 @@ import type {
 import { SESSIONS_RUNNING } from '../../../shared/api'
 import { areaExists, areaProblem, followRename, inArea, knowsAreas, lastProject, newNameOf } from './areas'
 import { nextWaiting } from './attention'
+import { type ContainerLog, createContainerLogs } from './container-logs'
+import { type ContainerVerb, containersOf, isActive as isContainerActive } from './containers'
 import { createMonitor } from './monitor'
 import {
   clampSplit,
@@ -45,6 +48,8 @@ const TOAST_MS = 6000
 const QUICK_MS = 500
 /** The same for one that the system counts as a double click, which the person may have made slower. */
 const REPEATED_MS = 2000
+/** For the news of what was done to a container, after the answer. If it ends at once, there may be none. */
+const NEWS_MS = 2000
 /** Until a terminal is attached and tells its own. */
 const INITIAL_SIZE = { cols: 80, rows: 24 }
 const NO_PROJECT = 'Adicione um projeto antes de abrir uma sessão.'
@@ -92,6 +97,8 @@ interface EngineState {
   settings: Settings
   /** Null for an engine from before there were services. */
   services: Service[] | null
+  /** Those to show. Empty also for an engine that does not know them. */
+  containers: Container[]
   /** Of Claude Code. Null for an engine from before there were limits. */
   limits: AgentLimits[] | null
 }
@@ -113,15 +120,19 @@ export interface State extends EngineState {
   codexLimits: CodexLimits
   /** Projects that show their Painel in the place of the terminals. */
   panels: string[]
-  /** The service whose log each project shows, if one was chosen. */
+  /** The service or the container whose log each project shows, if one was chosen. */
   logs: Partial<Record<string, string>>
   /** Services asked to start here, until there is an answer. */
   starting: string[]
+  /** What is being done to each container, until it is known to be done. */
+  acting: Partial<Record<string, { verb: ContainerVerb }>>
+  /** Of the container that the Painel shows, if it is one. */
+  containerLog: ContainerLog | null
   nowGroup: 'status' | 'project'
   /** False for an engine from before the settings, which knows no status either. */
   canSaveSettings: boolean
-  /** Why the last change was not saved. */
-  settingsFailure: string | null
+  /** Why the last change was not saved, and of what. */
+  settingsFailure: { setting: keyof Settings; message: string } | null
   plugins: Plugins
   layout: Layout
   /** Read it through `focusedPane`: it may not be in the current project. */
@@ -159,6 +170,8 @@ const initial: State = {
   panels: [],
   logs: {},
   starting: [],
+  acting: {},
+  containerLog: null,
   nowGroup: 'status',
   canSaveSettings: false,
   settingsFailure: null,
@@ -167,6 +180,7 @@ const initial: State = {
   sessions: [],
   settings: defaultSettings,
   services: null,
+  containers: [],
   limits: null,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
   focusedId: null,
@@ -206,12 +220,23 @@ export const showsPanes = (state: State): boolean => state.view === 'project' &&
 
 /** The service whose log the Painel of the current project shows. */
 export function loggedService(state: State): Service | undefined {
+  if (chosenContainer(state)) return undefined
   const services = servicesOf(state.services, state.layout.projectId)
   return services.find(({ id }) => id === state.logs[state.layout.projectId ?? '']) ?? services[0]
 }
 
+const chosenContainer = ({ containers, logs, layout }: State): Container | undefined =>
+  containersOf(containers, layout.projectId).find(({ id }) => id === logs[layout.projectId ?? ''])
+
+/** The same, if it is a container. Never both. */
+export function loggedContainer(state: State): Container | undefined {
+  const chosen = chosenContainer(state)
+  if (chosen || loggedService(state)) return chosen
+  return containersOf(state.containers, state.layout.projectId)[0]
+}
+
 /**
- * The session whose terminal is in the Painel as a log. A session has only one
+ * The session of a service whose terminal is in the Painel as a log. A session has only one
  * size and one place in the window, so its pane is without it meanwhile.
  */
 export function loggedSession(state: State): number | null {
@@ -242,6 +267,8 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
       }
     case 'session.created':
     case 'session.updated':
+      // Only for who shows them.
+      if (data.kind === 'logs') return engine
       return { ...engine, sessions: upsert(sessions, data) }
     case 'session.closed':
       return { ...engine, sessions: sessions.filter(({ id }) => id !== data.id) }
@@ -249,6 +276,8 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
       return { ...engine, settings: data }
     case 'services.updated':
       return { ...engine, services: data.services }
+    case 'containers.updated':
+      return { ...engine, containers: data.containers }
     case 'limits.updated':
       return { ...engine, limits: data.limits }
     default:
@@ -307,6 +336,18 @@ export function createStore(api: TermoApi) {
   /** To be opened once there is a state. */
   let requested: number | undefined
 
+  const logs = createContainerLogs({
+    target: () => (state.phase === 'ready' && showsPanel(state) ? loggedContainer(state) : undefined),
+    onScreen: () => state.view === 'project',
+    // The size that the last one had, which is that of the same place.
+    open: (id) => {
+      const { cols, rows } = state.containerLog?.session ?? INITIAL_SIZE
+      return api.openContainerLogs({ id, cols, rows })
+    },
+    close: (session) => void api.closeSession(session),
+    show: (containerLog) => set({ containerLog })
+  })
+
   let layoutLoaded = false
   /** The saved panes hold ids of an engine that is gone. */
   let panesAreStale = false
@@ -341,6 +382,7 @@ export function createStore(api: TermoApi) {
     }
     for (const listener of listeners) listener()
     reportSeen()
+    logs.update()
     for (const wait of [...waits]) {
       if (!wait.until()) continue
       waits.delete(wait)
@@ -350,6 +392,24 @@ export function createStore(api: TermoApi) {
 
   const waitUntil = (until: () => boolean) =>
     until() ? Promise.resolve() : new Promise<void>((done) => void waits.add({ until, done }))
+
+  /** The same, but not for longer than this. */
+  const waitAtMost = (ms: number, until: () => boolean) =>
+    new Promise<void>((resolve) => {
+      if (until()) return resolve()
+      const wait = {
+        until,
+        done: () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      }
+      const timer = setTimeout(() => {
+        waits.delete(wait)
+        resolve()
+      }, ms)
+      waits.add(wait)
+    })
 
   function rememberUsed(): void {
     const id = state.phase === 'ready' && showsPanes(state) ? focusedPane(state) : null
@@ -421,7 +481,13 @@ export function createStore(api: TermoApi) {
     const [result, saved] = await Promise.all([api.state(), layoutLoaded ? null : api.loadLayout()])
     if (!isCurrent()) return
     if (!result.ok) return fail(result.message)
-    let engine: EngineState = { settings: defaultSettings, services: null, limits: null, ...result.value }
+    let engine: EngineState = {
+      settings: defaultSettings,
+      services: null,
+      containers: [],
+      limits: null,
+      ...result.value
+    }
     let layout = saved ?? state.layout
     for (const event of early) {
       const next = applyEvent(engine, event)
@@ -445,10 +511,13 @@ export function createStore(api: TermoApi) {
     unseen.clear()
     replaced.clear()
     told.clear()
+    logs.forget()
     used = []
     requested = undefined
     set({
       phase,
+      acting: {},
+      containerLog: null,
       sessions: [],
       layout: { ...state.layout, panes: {} },
       focusedId: null,
@@ -488,6 +557,7 @@ export function createStore(api: TermoApi) {
     }
     // Without a load under way the state is still to be asked for.
     if (state.phase !== 'ready') return
+    logs.receive(event)
     if (event.event === 'session.attention') {
       const { id, status } = event.data
       if (id === viewedSession(state) || !state.sessions.some((other) => other.id === id && other.unread)) return
@@ -508,7 +578,7 @@ export function createStore(api: TermoApi) {
     const engine = applyEvent(state, event)
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
-    if (event.event === 'limits.updated') return set(engine)
+    if (event.event === 'limits.updated' || event.event === 'containers.updated') return set(engine)
 
     const { projects, view, dialog } = state
     const followed = followRename(state.layout, projects, engine.projects)
@@ -586,6 +656,40 @@ export function createStore(api: TermoApi) {
     if (result.ok) return result.value.id
     if (result.code !== 'service_stopped') say(result.message)
     return undefined
+  }
+
+  /** One thing at a time, which may take long: a program has 10 s to stop, or as many as its Compose file says. */
+  async function act(id: string, verb: ContainerVerb): Promise<void> {
+    if (state.acting[id]) return
+    const action = { verb }
+    // Not of another engine, or done by then.
+    const goesOn = () => state.acting[id] === action
+    const isDone = () => {
+      const container = state.containers.find((container) => container.id === id)
+      return !container || isContainerActive(container) === (verb !== 'stop')
+    }
+    set({ acting: { ...state.acting, [id]: action } })
+    const result = await api[`${verb}Container`](id)
+    if (result.ok) await waitAtMost(NEWS_MS, () => !goesOn() || isDone())
+    if (!goesOn()) return
+    const { [id]: _, ...acting } = state.acting
+    set({ acting })
+    if (!result.ok) say(result.message)
+  }
+
+  /** Shown at once, and undone if the engine does not save it. */
+  async function saveSetting(setting: keyof Settings, value: boolean): Promise<void> {
+    if (!state.canSaveSettings || savingSettings) return
+    savingSettings = true
+    const before = state.settings
+    const settings: Settings = { ...before, [setting]: value }
+    set({ settings, settingsFailure: null })
+    const result = await api.setSettings(settings)
+    savingSettings = false
+    if (result.ok) return
+    // Unless there is something newer.
+    const failure = { setting, message: result.message }
+    set({ settingsFailure: failure, ...(state.settings === settings && { settings: before }) })
   }
 
   const setPlugins = (change: Partial<Plugins>) => set({ plugins: { ...state.plugins, ...change } })
@@ -859,11 +963,11 @@ export function createStore(api: TermoApi) {
       else actions.openPanel()
     },
 
-    /** In the Painel of its project. */
+    /** Of a service or of a container, in the Painel of its project. */
     showLog(id: string): void {
-      const service = state.services?.find((service) => service.id === id)
-      if (!service) return
-      const { projectId } = service
+      const all = [...(state.services ?? []), ...state.containers]
+      const projectId = all.find((one) => one.id === id)?.projectId
+      if (projectId == null) return
       set({
         ...inProject(projectId),
         ...withPanel(projectId, true),
@@ -914,7 +1018,7 @@ export function createStore(api: TermoApi) {
     },
 
     /**
-     * Whether a click on what a service can do is one of its own. The button may
+     * Whether a click on what a service or a container can do is one of its own. The button may
      * do the opposite by the second click of a double one.
      */
     pressService(id: string, clicks: number): boolean {
@@ -935,6 +1039,16 @@ export function createStore(api: TermoApi) {
     async stopService(id: string): Promise<void> {
       await ask(api.stopService(id))
     },
+
+    startContainer: (id: string) => act(id, 'start'),
+    stopContainer: (id: string) => act(id, 'stop'),
+    restartContainer: (id: string) => act(id, 'restart'),
+
+    /** Asks again for the log of the container on screen, after a failure. */
+    retryLog: logs.retry,
+
+    /** No terminal could attach to this session of a container, which is gone by then. */
+    loseLog: logs.lose,
 
     /** Asks first if it is running, or about to. */
     requestRemoveService(id: string): void {
@@ -999,18 +1113,11 @@ export function createStore(api: TermoApi) {
     installPlugin: (name: PluginName) => changePlugin('install', name),
     removePlugin: (name: PluginName) => changePlugin('remove', name),
 
-    /** Shown at once, and undone if the engine does not save it. */
-    async setCodexOwnProcess(codexOwnProcess: boolean): Promise<void> {
-      if (!state.canSaveSettings || savingSettings) return
-      savingSettings = true
-      const before = state.settings
-      const settings: Settings = { ...before, codexOwnProcess }
-      set({ settings, settingsFailure: null })
-      const result = await api.setSettings(settings)
-      savingSettings = false
-      if (result.ok) return
-      // Unless there is something newer.
-      set({ settingsFailure: result.message, ...(state.settings === settings && { settings: before }) })
+    setCodexOwnProcess: (on: boolean) => saveSetting('codexOwnProcess', on),
+
+    /** Only for an engine that sends it. */
+    async setAutoServices(on: boolean): Promise<void> {
+      if (state.settings.autoServices !== undefined) await saveSetting('autoServices', on)
     },
 
     toggleProject(id: string): void {
@@ -1221,6 +1328,7 @@ export function createStore(api: TermoApi) {
     stop(): void {
       saveNow()
       clearTimeout(toastTimer)
+      logs.forget()
       for (const stop of stops) stop()
       stops = []
     }

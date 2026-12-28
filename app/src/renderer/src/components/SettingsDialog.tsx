@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useState } from 'react'
-import type { AgentName, PluginName, PluginState } from '../../../shared/api'
+import type { AgentName, PluginName, PluginState, Settings } from '../../../shared/api'
 import { kindNames } from '../labels'
-import { useStore } from '../state/store'
+import { useStore, useStoreContext } from '../state/store'
 import { agentNames, approval, BusyButton, folders } from './AgentSetup'
 import { ConfirmDialog } from './ConfirmDialog'
 import { Icon } from './Icon'
@@ -9,7 +9,9 @@ import { Modal } from './Modal'
 
 export function SettingsDialog() {
   const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
   const { states, checking, failure } = state.plugins
+  const { autoServices } = state.settings
   const [removing, setRemoving] = useState<PluginName | null>(null)
   const id = useId()
 
@@ -55,10 +57,15 @@ export function SettingsDialog() {
           </ul>
         </section>
 
-        {state.canSaveSettings && (
-          <section aria-labelledby={`${id}-codex`}>
-            <h3 id={`${id}-codex`}>Codex</h3>
-            <OwnProcess />
+        {/* Nothing of it works on Windows yet. */}
+        {state.canSaveSettings && autoServices !== undefined && platform !== 'win32' && (
+          <section aria-labelledby={`${id}-services`}>
+            <h3 id={`${id}-services`}>Serviços</h3>
+            <Switch setting="autoServices" label="Serviços automáticos" checked={autoServices} onChange={actions.setAutoServices}>
+              Os contêineres do Docker Compose e os servidores que um agent deixar rodando aparecem sozinhos no projeto.
+              Os agents podem criar serviços, sempre com a sua autorização. Desligar não para o que está rodando.
+            </Switch>
+            <ClaudeServices state={states?.claude} />
             <ul>
               <PluginRow
                 plugin="codex-services"
@@ -66,6 +73,20 @@ export function SettingsDialog() {
                 onRemove={() => setRemoving('codex-services')}
               />
             </ul>
+          </section>
+        )}
+        {state.canSaveSettings && (
+          <section aria-labelledby={`${id}-codex`}>
+            <h3 id={`${id}-codex`}>Codex</h3>
+            <Switch
+              setting="codexOwnProcess"
+              label="Usar um processo próprio para o Codex"
+              checked={state.settings.codexOwnProcess}
+              onChange={actions.setCodexOwnProcess}
+            >
+              Desligado, o Codex usa o servidor compartilhado com os outros terminais e fica sem status no Termo. Vale
+              para sessões novas.
+            </Switch>
           </section>
         )}
       </Modal>
@@ -105,13 +126,14 @@ function PluginRow({ plugin, state, onRemove }: RowProps) {
   const { checking } = app.plugins
   const agent = plugin === 'codex-services' ? 'codex' : plugin
   const mute = agent === 'codex' && !app.settings.codexOwnProcess
+  const off = plugin === 'codex-services' && !app.settings.autoServices
   const installed = state !== undefined && ['installed', 'needs-approval', 'active'].includes(state)
   const old = !app.canSaveSettings
-  const installable = !old && (state === 'outdated' || (state === 'available' && !mute))
+  const installable = !old && (state === 'outdated' || (state === 'available' && !mute && !off))
   const install = () => void actions.installPlugin(plugin)
   const name = plugin === 'codex-services' ? 'Serviços pelo Codex' : kindNames[plugin]
   const describePlugin = () => {
-    if (plugin === 'codex-services') return describeServices(state, mute, checking)
+    if (plugin === 'codex-services') return describeServices(state, off, mute, checking)
     return old ? describeOld(state, checking) : describe(plugin, state, mute, checking)
   }
   const action = installed ? 'Remover' : state === 'outdated' ? 'Atualizar' : 'Ativar'
@@ -173,14 +195,23 @@ function describe(agent: AgentName, state: PluginState | undefined, mute: boolea
   return <>Falta aprovar, uma única vez. {approval}</>
 }
 
-function describeServices(state: PluginState | undefined, mute: boolean, checking: boolean): ReactNode {
+/** `off`: without the automatic services, on which it depends. */
+function describeServices(
+  state: PluginState | undefined,
+  off: boolean,
+  mute: boolean,
+  checking: boolean
+): ReactNode {
   const folder = <code>{folders.codex}</code>
   switch (state) {
     case undefined:
     case 'absent':
       return describe('codex', state, mute, checking)
     case 'available':
-      if (mute) return 'Opcional e separado dos avisos. Precisa do processo próprio.'
+      if (off || mute) {
+        const needed = [off ? 'dos serviços automáticos' : '', mute ? 'do processo próprio' : ''].filter(Boolean)
+        return `Opcional e separado dos avisos. Precisa ${needed.join(' e ')}.`
+      }
       return (
         <>
           Opcional e separado dos avisos. Um plugin ensina o Codex a criar serviços no Termo, com a sua autorização.
@@ -190,6 +221,7 @@ function describeServices(state: PluginState | undefined, mute: boolean, checkin
     case 'outdated':
       return <>Há uma versão nova. Atualizar altera a pasta {folder}, sem mudar os avisos.</>
   }
+  if (off) return 'Instalado, mas sem efeito enquanto os serviços automáticos estiverem desligados.'
   if (mute) return 'Instalado, mas sem efeito enquanto o processo próprio estiver desligado.'
   return 'Instalado. Vale para sessões novas do Codex.'
 }
@@ -200,28 +232,46 @@ function describeOld(state: PluginState | undefined, checking: boolean): ReactNo
   return state === 'available' ? 'Desativados.' : 'Instalados, mas sem efeito com o motor em uso.'
 }
 
-function OwnProcess() {
-  const { state, actions } = useStore()
+/** In Claude Code the services come with the plugin of the notices, so there is only something to say without it. */
+function ClaudeServices({ state }: { state: PluginState | undefined }) {
+  if (state !== 'available' && state !== 'outdated') return null
+  return (
+    <p className="settings-note claude-services">
+      Para o Claude Code criar serviços, {state === 'outdated' ? 'atualize' : 'ative'} os avisos dele, acima.
+    </p>
+  )
+}
+
+interface SwitchProps {
+  setting: keyof Settings
+  label: string
+  checked: boolean
+  onChange: (on: boolean) => Promise<void>
+  /** What it does. */
+  children: ReactNode
+}
+
+function Switch({ setting, label, checked, onChange, children }: SwitchProps) {
+  const { settingsFailure } = useStore().state
   const id = useId()
   return (
     <>
       <label className="switch">
-        <span>Usar um processo próprio para o Codex</span>
+        <span>{label}</span>
         <input
           type="checkbox"
           role="switch"
           aria-describedby={id}
-          checked={state.settings.codexOwnProcess}
-          onChange={(event) => void actions.setCodexOwnProcess(event.target.checked)}
+          checked={checked}
+          onChange={(event) => void onChange(event.target.checked)}
         />
       </label>
       <p className="settings-note" id={id}>
-        Desligado, o Codex usa o servidor compartilhado com os outros terminais e fica sem status no Termo. Vale para
-        sessões novas.
+        {children}
       </p>
-      {state.settingsFailure !== null && (
+      {settingsFailure?.setting === setting && (
         <p className="error" role="alert">
-          {state.settingsFailure}
+          {settingsFailure.message}
         </p>
       )}
     </>

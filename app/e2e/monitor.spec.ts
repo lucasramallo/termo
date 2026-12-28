@@ -1,9 +1,9 @@
 // The Monitor with a real engine: what it measures, the limits that the agents
 // tell, and the services.
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, pressService, type Termo, test } from './fixtures'
+import { atEachSize, expect, pressService, type Termo, test } from './fixtures'
 
 const HOUR = 3600_000
 const SERVER = `
@@ -37,22 +37,8 @@ async function addService(termo: Termo, name: string, command: string): Promise<
   await expect(termo.pane(name)).toBeVisible()
 }
 
-/** With `TERMO_SHOTS`, keeps a picture at each size. */
 async function shoot(termo: Termo, name: string): Promise<void> {
-  const shots = process.env['TERMO_SHOTS']
-  if (shots) mkdirSync(shots, { recursive: true })
-  for (const [size, width, height] of [
-    ['largo', 1600, 900],
-    ['padrao', 1200, 800],
-    ['estreito', 800, 600]
-  ] as const) {
-    await termo.app.evaluate(
-      ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setContentSize(size[0]!, size[1]!),
-      [width, height]
-    )
-    await expect
-      .poll(() => termo.page.evaluate(() => (globalThis as unknown as { innerWidth: number }).innerWidth))
-      .toBe(width)
+  await atEachSize(termo, `monitor-${name}`, async () => {
     // Nothing goes out of the side.
     const overflow = await monitor(termo).evaluate((page) => page.scrollWidth - page.clientWidth)
     expect(overflow).toBe(0)
@@ -61,9 +47,7 @@ async function shoot(termo: Termo, name: string): Promise<void> {
       const place = (await button.boundingBox())!
       expect(place.x + place.width).toBeLessThanOrEqual(inside.x + inside.width)
     }
-    if (!shots) continue
-    await termo.page.screenshot({ path: join(shots, `monitor-${name}-${size}.png`) })
-  }
+  })
 }
 
 test('shows the machine, the limits of both agents and the services', async ({ termo }) => {

@@ -6,6 +6,8 @@ import type {
   AgentLimits,
   AgentName,
   AgentStatus,
+  Container,
+  ContainerUsage,
   DaemonEvent,
   EngineSnapshot,
   LimitWindow,
@@ -24,6 +26,8 @@ export type {
   AgentLimits,
   AgentName,
   AgentStatus,
+  Container,
+  ContainerUsage,
   DaemonEvent,
   EngineSnapshot,
   LimitWindow,
@@ -167,6 +171,13 @@ export interface TermoApi {
   restartService(p: { id: string; cols: number; rows: number }): Promise<Result<Session>>
   /** Answered before it ends. */
   stopService(id: string): Promise<Result<void>>
+  /** Answered once Docker is done, as what follows. The code is `docker_failed` if it refuses. */
+  startContainer(id: string): Promise<Result<void>>
+  /** It deletes nothing. */
+  stopContainer(id: string): Promise<Result<void>>
+  restartContainer(id: string): Promise<Result<void>>
+  /** The value is a session to attach to within 10 s. It is gone once nobody is attached. */
+  openContainerLogs(p: { id: string; cols: number; rows: number }): Promise<Result<Session>>
   /** To get `monitor.sample`, also from the engines to come, until it is turned off. */
   watchMonitor(on: boolean): Promise<Result<void>>
   setSettings(settings: Settings): Promise<Result<Settings>>
@@ -225,6 +236,10 @@ export const channels = {
   startService: 'termo:start-service',
   restartService: 'termo:restart-service',
   stopService: 'termo:stop-service',
+  startContainer: 'termo:start-container',
+  stopContainer: 'termo:stop-container',
+  restartContainer: 'termo:restart-container',
+  openContainerLogs: 'termo:open-container-logs',
   watchMonitor: 'termo:watch-monitor',
   attach: 'termo:attach',
   loadLayout: 'termo:load-layout',

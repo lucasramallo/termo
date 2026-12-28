@@ -39,6 +39,16 @@ it('keeps the last samples of each session, until it ends', () => {
   stop()
 })
 
+it('keeps those of the containers too, which an older engine does not send', () => {
+  const stop = monitor.watch()
+  const containers = [{ id: 'infra/db/1', cpu: 3, memory: 9 }]
+  termo.emit({ event: 'monitor.sample', data: { machine, sessions: [], containers } })
+  expect(monitor.usageOf('infra/db/1')).toEqual({ ...containers[0], history: [3] })
+  sample([1, 1])
+  expect(monitor.usageOf('infra/db/1')).toBeUndefined()
+  stop()
+})
+
 it('knows why nothing is measured, until something is', async () => {
   termo.errors.watchMonitor = 'Sem medidas.'
   const stop = monitor.watch()

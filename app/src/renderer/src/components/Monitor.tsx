@@ -1,21 +1,33 @@
 import { type ReactNode, useEffect, useId, useRef } from 'react'
-import type { AgentLimits, AgentName, CodexLimits, Service } from '../../../shared/api'
+import type { AgentLimits, AgentName, CodexLimits, Container, Service } from '../../../shared/api'
 import { kindNames, memoryOfLabel, percentLabel, servicesElsewhereLabel } from '../labels'
+import { containerName, containersElsewhere, containersOf, isActive } from '../state/containers'
 import { ageLabel, currentWindows, levelOf, renewalLabel, useLimitsClock, windowName } from '../state/limits'
-import { useMachine, useMeasures, useUsage } from '../state/monitor'
-import { activeElsewhere, sessionOf } from '../state/services'
+import { type MeasuredUsage, useMachine, useMeasures, useUsage } from '../state/monitor'
+import { activeElsewhere, servicesOf, sessionOf } from '../state/services'
 import { type State, shownProjects, useStore, useStoreContext } from '../state/store'
 import { BusyButton } from './AgentSetup'
 import { Icon } from './Icon'
 import { PageBar } from './PageBar'
 import { Ribs } from './Ribs'
-import { Cpu, Memory, Ports, useServiceControls } from './Services'
-import { StatusGlyph } from './StatusGlyph'
+import {
+  ContainerNote,
+  type Controls,
+  Cpu,
+  Memory,
+  originOf,
+  Ports,
+  RestartButton,
+  ToggleButton,
+  useContainerControls,
+  useServiceControls
+} from './Services'
+import { type GlyphStatus, StatusGlyph } from './StatusGlyph'
 
 /** What the computer, the limits of the agents and the services are at. */
 export function Monitor() {
   const { state } = useStore()
-  const { focusRequest, sessions, services, plugins } = state
+  const { focusRequest, sessions, services, containers, plugins } = state
   const page = useRef<HTMLDivElement>(null)
   useMeasures(true)
 
@@ -23,7 +35,7 @@ export function Monitor() {
   useEffect(() => {
     const active = document.activeElement
     if (active === document.body || active?.closest('[hidden]')) page.current?.focus({ preventScroll: true })
-  }, [focusRequest, sessions, services, plugins])
+  }, [focusRequest, sessions, services, containers, plugins])
 
   return (
     <>
@@ -268,9 +280,14 @@ function Services() {
   const { sessions, layout } = state
   const id = useId()
   const projects = shownProjects(state)
-  // As on the side bar.
-  const services = projects.flatMap(({ id }) => state.services?.filter(({ projectId }) => projectId === id) ?? [])
-  const elsewhere = activeElsewhere(state.services, sessions, projects)
+  // As on the side bar, with the containers of each project after its services.
+  const lines = projects.flatMap(({ id }) => [
+    ...servicesOf(state.services, id).map((service) => <ServiceLine key={service.id} service={service} />),
+    ...containersOf(state.containers, id).map((container) => <ContainerLine key={container.id} container={container} />)
+  ])
+  const others = [activeElsewhere(state.services, sessions, projects), containersElsewhere(state.containers, projects)]
+  const count = (what: 'running' | 'failed') => others.reduce((sum, counts) => sum + counts[what], 0)
+  const elsewhere = { running: count('running'), failed: count('failed') }
   return (
     <section className="card service-table" aria-labelledby={id}>
       <h2 id={id}>Serviços</h2>
@@ -284,13 +301,13 @@ function Services() {
         </p>
       )}
       {state.services === null && <p>{oldEngine(state)}</p>}
-      {state.services !== null && services.length === 0 && (
+      {state.services !== null && lines.length === 0 && (
         <p>
           Nenhum serviço{layout.area == null ? '' : ' nesta área'}. Abra uma sessão do tipo Serviço para acompanhar
           porta, CPU e memória aqui.
         </p>
       )}
-      {services.length > 0 && (
+      {lines.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -304,11 +321,7 @@ function Services() {
               </th>
             </tr>
           </thead>
-          <tbody>
-            {services.map((service) => (
-              <ServiceLine key={service.id} service={service} />
-            ))}
-          </tbody>
+          <tbody>{lines}</tbody>
         </table>
       )}
     </section>
@@ -316,20 +329,77 @@ function Services() {
 }
 
 function ServiceLine({ service }: { service: Service }) {
-  const { state, actions } = useStore()
+  const { state } = useStore()
   const { id, name, command, projectId } = service
   const session = sessionOf(state.sessions, id)
-  const { status, toggle, restart } = useServiceControls(id, session)
+  const { status, ...controls } = useServiceControls(id, session)
   const usage = useUsage(session?.status === 'running' ? session.id : undefined)
+  return (
+    <Line
+      id={id}
+      name={name}
+      about={command}
+      projectId={projectId}
+      status={status}
+      controls={controls}
+      usage={usage}
+      ports={usage?.ports}
+    />
+  )
+}
+
+function ContainerLine({ container }: { container: Container }) {
+  const { status, ...controls } = useContainerControls(container)
+  const usage = useUsage(isActive(container) ? container.id : undefined)
+  return (
+    <Line
+      id={container.id}
+      name={containerName(container)}
+      about={originOf(container)}
+      projectId={container.projectId}
+      status={status}
+      controls={controls}
+      usage={usage}
+      ports={isActive(container) ? container.ports : []}
+      note={
+        <>
+          <span>Contêiner</span>
+          <ContainerNote container={container} status={status} />
+        </>
+      }
+    />
+  )
+}
+
+interface LineProps {
+  id: string
+  name: string
+  /** What it is, for who points at its name. */
+  about: string
+  projectId: string | null
+  status: GlyphStatus
+  controls: Controls
+  usage: MeasuredUsage | undefined
+  ports: number[] | undefined
+  /** Under its name. */
+  note?: ReactNode
+}
+
+function Line({ id, name, about, projectId, status, controls, usage, ports, note }: LineProps) {
+  const { state, actions } = useStore()
+  const { toggle, restart } = controls
   const project = state.projects.find((project) => project.id === projectId)
   return (
     <tr>
       <th scope="row">
         <span className="service-cell">
           <StatusGlyph status={status} size={14} />
-          <button className="service-name" title={`Ver os logs de ${name}\n${command}`} onClick={() => actions.showLog(id)}>
-            {name}
-          </button>
+          <span className="service-text">
+            <button className="service-name" title={`Ver os logs de ${name}\n${about}`} onClick={() => actions.showLog(id)}>
+              {name}
+            </button>
+            {note && <span className="service-line">{note}</span>}
+          </span>
         </span>
       </th>
       <td>
@@ -340,7 +410,7 @@ function ServiceLine({ service }: { service: Service }) {
       </td>
       <td>
         <span className="service-cell">
-          <Ports name={name} ports={usage?.ports} short />
+          <Ports name={name} ports={ports} short />
         </span>
       </td>
       <td>
@@ -353,24 +423,8 @@ function ServiceLine({ service }: { service: Service }) {
       </td>
       <td>
         <span className="service-actions">
-          {restart && (
-            <button
-              className="icon-button"
-              aria-label={`${restart.label} ${name}`}
-              title={restart.label}
-              {...restart.button}
-            >
-              <Icon name={restart.icon} size={14} />
-            </button>
-          )}
-          <button
-            className="service-toggle"
-            aria-label={`${toggle.label} ${name}`}
-            aria-disabled={toggle.disabled || undefined}
-            {...toggle.button}
-          >
-            {toggle.label}
-          </button>
+          {restart && <RestartButton name={name} restart={restart} />}
+          <ToggleButton name={name} toggle={toggle} />
         </span>
       </td>
     </tr>
