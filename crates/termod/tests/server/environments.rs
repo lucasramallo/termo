@@ -1282,7 +1282,11 @@ fn an_older_engine_is_replaced() {
     let _engine = sandbox.start_command(sandbox.command_of(&old, &[RETRY]));
     let mut client = sandbox.client();
     let project = client.add_project(&sandbox.path("work"));
-    turn(&mut client, true);
+    let settings = client.ok("state", json!({}))["settings"].clone();
+    let has_option = settings.get("autoServices").is_some();
+    if has_option {
+        turn(&mut client, true);
+    }
     let api = add(&mut client, &project, "api", "sleep 1000");
     let session = start(&mut client, &api);
     let state = client.ok("state", json!({}));
@@ -1303,6 +1307,8 @@ fn an_older_engine_is_replaced() {
     let id = kept["id"].as_str().unwrap().to_owned();
     let mut client = handoff::replace(&sandbox, client, Path::new(TERMOD));
     let state = client.ok("state", json!({}));
+    // Off until the person turns it on.
+    assert_eq!(state["settings"]["autoServices"], has_option);
     assert_eq!(state["environments"], json!([kept]));
     assert_eq!(state["sessions"][0]["id"], session);
     assert_eq!(state["services"][0]["folder"], "");
