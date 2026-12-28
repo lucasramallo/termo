@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AgentStatus, Project, Session } from '../../../shared/api'
-import { activity, elapsed, exitDescription, folderHint, headline, kindNames, shownKind, statusNames } from '../labels'
+import { activity, elapsed, exitDescription, folderHint, headline, kindNames, shownKind, statusNames, waitingElsewhereLabel } from '../labels'
+import { waitingElsewhere } from '../state/areas'
 import { agentSessions } from '../state/attention'
 import { hintProps } from '../state/shortcuts'
-import { useStore, useStoreContext } from '../state/store'
+import { shownProjects, useStore, useStoreContext } from '../state/store'
 import { AgentSetup } from './AgentSetup'
 import { Ribs } from './Ribs'
 import { StatusGlyph } from './StatusGlyph'
@@ -18,13 +19,16 @@ export function NowBar() {
   )
 }
 
-/** The agents of every project. */
+/** The agents of every project, or of those in the area chosen. */
 export function Now() {
   const { state, actions } = useStore()
-  const { projects, nowGroup, focusRequest, plugins } = state
+  const { nowGroup, focusRequest, plugins } = state
+  const projects = shownProjects(state)
+  const { area = null } = state.layout
   const page = useRef<HTMLDivElement>(null)
   const now = useClock()
-  const sessions = agentSessions(state.sessions)
+  const sessions = agentSessions(state.sessions.filter(({ projectId }) => projects.some(({ id }) => id === projectId)))
+  const elsewhere = waitingElsewhere(state.sessions, state.projects, area)
 
   // The focus would stay in a terminal that is hidden, or be nowhere after the
   // row or the button that had it is gone.
@@ -38,7 +42,16 @@ export function Now() {
       <NowBar />
       <div ref={page} className="now" tabIndex={-1} role="region" aria-label="Agora">
         <div className="now-page">
-          <p className="headline">{headline(sessions)}</p>
+          <p className="headline">{headline(sessions, area !== null)}</p>
+          {elsewhere > 0 && (
+            <p className="elsewhere">
+              <StatusGlyph status="needs" size={15} decorative />
+              <span>{waitingElsewhereLabel(elsewhere)}</span>
+              <button className="secondary" onClick={() => actions.chooseArea(null)}>
+                Ver todas
+              </button>
+            </p>
+          )}
           {sessions.length === 0 && <NoAgents />}
           {projects.length > 0 && <Lights sessions={sessions} />}
           {sessions.length > 0 && (
@@ -97,7 +110,7 @@ function NoAgents() {
 
 function Lights({ sessions }: { sessions: Session[] }) {
   const { state, actions } = useStore()
-  const { projects } = state
+  const projects = shownProjects(state)
   return (
     <>
       <div className="lights" role="group" aria-label="Projetos">
@@ -107,7 +120,7 @@ function Lights({ sessions }: { sessions: Session[] }) {
           const level = own.length === 0 ? 0.1 : Math.min(1, 0.3 + 0.3 * working)
           // They are by urgency.
           const status = own[0]?.agent?.status
-          const hint = folderHint(project, projects)
+          const hint = folderHint(project, state.projects)
           const note = activity(own)
           return (
             <button

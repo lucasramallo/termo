@@ -32,7 +32,8 @@ const letters: [string, Action][] = [
 const shiftedLetters: [string, Action][] = [
   ['R', { type: 'rename-session' }],
   ['O', { type: 'last-session' }],
-  ['A', { type: 'toggle-now' }]
+  ['A', { type: 'toggle-now' }],
+  ['S', { type: 'areas' }]
 ]
 
 /** What the first digits type with Shift on ABNT2. */

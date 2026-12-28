@@ -143,6 +143,13 @@ export const shortcuts = list([
     action: 'cycle-project'
   },
   {
+    id: 'areas',
+    group: 'projects',
+    label: 'Trocar de área',
+    keys: { other: ['Ctrl+Shift+S'], mac: ['Cmd+Shift+S'] },
+    action: 'areas'
+  },
+  {
     id: 'toggle-now',
     group: 'projects',
     label: 'Abrir Agora ou voltar ao projeto',
@@ -239,12 +246,12 @@ const otherNames: Partial<Record<string, string[]>> = {
   PageDown: ['pgdn', 'down']
 }
 
-/** The ones with all the words of `query` in the name, or all of them in the keys. */
-export function findShortcuts(query: string, platform: Platform): Shortcut[] {
+/** The ones among `items` with all the words of `query` in the name, or all of them in the keys. */
+export function findShortcuts(query: string, platform: Platform, items: Shortcut[] = shortcuts): Shortcut[] {
   const words = plain(query).split(/[\s+]+/).filter(Boolean)
   const byName = ({ label }: Shortcut) => words.every((word) => ` ${plain(label)}`.includes(` ${word}`))
   const byKeys = (same: (name: string, word: string) => boolean) =>
-    shortcuts.filter(({ id }) =>
+    items.filter(({ id }) =>
       keyGroupsOf(id, platform).some((group) => {
         const names = group.flatMap((key) => [plain(key), ...(otherNames[key] ?? [])])
         return words.every((word) => names.some((name) => same(name, word)))
@@ -253,7 +260,7 @@ export function findShortcuts(query: string, platform: Platform): Shortcut[] {
   // With `T`, not the ones with Tab too. Without such a key, it is still being typed.
   const exact = byKeys((name, word) => name === word)
   const withKeys = exact.length > 0 ? exact : byKeys((name, word) => name.startsWith(word))
-  return shortcuts.filter((shortcut) => byName(shortcut) || withKeys.includes(shortcut))
+  return items.filter((shortcut) => byName(shortcut) || withKeys.includes(shortcut))
 }
 
 /** The names of `KeyboardEvent`, where they are others. */

@@ -37,6 +37,9 @@ export class Notifications {
       case 'project.added':
         this.projects.set(data.id, data.name)
         break
+      case 'projects.updated':
+        for (const { id, name } of data.projects) this.projects.set(id, name)
+        break
       case 'project.removed':
         this.projects.delete(data.id)
         break

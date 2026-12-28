@@ -172,6 +172,14 @@ describe('finding shortcuts', () => {
     ['ctrl+shift+2', 'new-claude']
   ])('knows the names of the keys: %s', (query, id) => expect(found(query)).toEqual([id]))
 
+  it('looks only in the ones it is given', () => {
+    const some = shortcuts.filter(({ id }) => id !== 'areas')
+    // Without the one with S, it is still being typed.
+    expect(findShortcuts('s', 'linux', some).length).toBeGreaterThan(1)
+    expect(findShortcuts('ctrl+shift+s', 'linux', shortcuts).map(({ id }) => id)).toEqual(['areas'])
+    expect(findShortcuts('trocar de area', 'linux', some)).toEqual([])
+  })
+
   it('goes only by the keys of the system', () => {
     expect(found('cmd')).toEqual([])
     expect(found('cmd+k', 'darwin')).toEqual(['search'])

@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect } from 'react'
 import type { Session } from '../../shared/api'
 import { Alerts } from './components/Alerts'
+import { AreaDialog } from './components/AreaDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { EmptyState } from './components/EmptyState'
@@ -90,7 +91,8 @@ const everywhere = new Set<Action['type']>([
   'next-waiting',
   'last-session',
   'cycle-project',
-  'toggle-now'
+  'toggle-now',
+  'areas'
 ])
 
 /** The shortcuts that work wherever the focus is. Copying and pasting are of each terminal. */
@@ -163,6 +165,8 @@ function shortcut(action: Action, actions: Store['actions']): (() => void) | und
       return () => actions.cycleProject(action.step)
     case 'toggle-now':
       return actions.toggleNow
+    case 'areas':
+      return actions.openAreas
     case 'settings':
       return actions.openSettings
     case 'shortcuts':
@@ -208,6 +212,8 @@ function Dialogs() {
         />
       )
     }
+    case 'area':
+      return <AreaDialog area={dialog.area} projectId={dialog.projectId} />
     case 'settings':
       return <SettingsDialog />
     case 'search':

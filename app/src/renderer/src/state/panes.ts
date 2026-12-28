@@ -1,6 +1,7 @@
 // The rules of the pane grid, as pure functions over lists of session ids.
 
 import type { Layout, Project, Session } from '../../../shared/api'
+import { areaExists, inArea, lastProject } from './areas'
 
 export const MAX_PANES = 4
 export const MIN_SPLIT = 0.22
@@ -70,7 +71,7 @@ export function clampSplit(x: number): number {
   return Math.round(Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, x)) * 1000) / 1000
 }
 
-/** Takes out of the layout what no longer exists. */
+/** Takes out of the layout what no longer exists. The project on screen is always one of the area on screen. */
 export function pruneLayout(layout: Layout, state: { projects: Project[]; sessions: Session[] }): Layout {
   const projects = new Set(state.projects.map(({ id }) => id))
   const owners = new Map(state.sessions.map(({ id, projectId }) => [id, projectId]))
@@ -79,12 +80,26 @@ export function pruneLayout(layout: Layout, state: { projects: Project[]; sessio
     const kept = [...new Set(ids)].filter((id) => owners.get(id) === projectId).slice(0, MAX_PANES)
     if (projects.has(projectId) && kept.length > 0) panes[projectId] = kept
   }
-  const { projectId } = layout
+  const areaOf = (id: string | null | undefined) => state.projects.find((project) => project.id === id)?.area ?? null
+  let area = layout.area != null && areaExists(state.projects, layout.area) ? layout.area : null
+  let { projectId } = layout
+  if (projectId === null || !projects.has(projectId)) {
+    const last = area === null ? undefined : lastProject(layout, area)
+    projectId = last !== undefined && areaOf(last) === area ? last : (inArea(state.projects, area)[0]?.id ?? null)
+  } else if (area !== null && areaOf(projectId) !== area) {
+    // The person goes on with what is on screen, and the area goes with it.
+    area = areaOf(projectId)
+  }
   return {
     version: 1,
-    projectId: projectId !== null && projects.has(projectId) ? projectId : (state.projects[0]?.id ?? null),
+    projectId,
     open: layout.open.filter((id) => projects.has(id)),
     panes,
-    split: clampSplit(layout.split)
+    split: clampSplit(layout.split),
+    // As they were, missing, in a layout from before there were areas.
+    ...(layout.area !== undefined && { area }),
+    ...(layout.areaProjects && {
+      areaProjects: Object.fromEntries(Object.entries(layout.areaProjects).filter(([name, id]) => areaOf(id) === name))
+    })
   }
 }

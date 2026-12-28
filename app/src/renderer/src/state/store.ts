@@ -5,6 +5,7 @@ import { createContext, useContext, useSyncExternalStore } from 'react'
 import type {
   AgentName,
   AgentStatus,
+  AreaChange,
   DaemonEvent,
   EngineSnapshot,
   Layout,
@@ -16,6 +17,7 @@ import type {
   Settings,
   TermoApi
 } from '../../../shared/api'
+import { areaExists, areaProblem, followRename, inArea, knowsAreas, lastProject, newNameOf } from './areas'
 import { nextWaiting } from './attention'
 import {
   clampSplit,
@@ -39,6 +41,8 @@ export type DialogState =
   | { type: 'new-session'; projectId: string }
   | { type: 'close-session'; id: number }
   | { type: 'remove-project'; id: string }
+  /** A new one if `area` is null, with `projectId` already in it, if given. */
+  | { type: 'area'; area: string | null; projectId: string | null }
   | { type: 'settings' }
   | { type: 'search' }
   | { type: 'shortcuts' }
@@ -97,6 +101,8 @@ export interface State extends EngineState {
   focusRequest: number
   /** Grows when the name of the focused pane should turn into a field. */
   renameRequest: number
+  /** Grows when the list of areas should open. */
+  areasRequest: number
   /** The window has the focus and its page is visible. */
   windowActive: boolean
 }
@@ -124,6 +130,7 @@ const initial: State = {
   alerts: [],
   focusRequest: 0,
   renameRequest: 0,
+  areasRequest: 0,
   windowActive: false
 }
 
@@ -131,6 +138,9 @@ export const currentProject = (state: State): Project | undefined =>
   state.projects.find(({ id }) => id === state.layout.projectId)
 
 const panesOf = (layout: Layout): number[] => layout.panes[layout.projectId ?? ''] ?? []
+
+/** The ones of the area on screen, or all of them. */
+export const shownProjects = ({ projects, layout }: State): Project[] => inArea(projects, layout.area)
 
 /** Sessions in the grid of the current project, in order. */
 export const currentPanes = (state: State): number[] => panesOf(state.layout)
@@ -153,6 +163,8 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
   switch (event) {
     case 'project.added':
       return { projects: upsert(projects, data), sessions, settings }
+    case 'projects.updated':
+      return { projects: data.projects, sessions, settings }
     case 'project.removed':
       return {
         projects: projects.filter(({ id }) => id !== data.id),
@@ -174,6 +186,7 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
 
 function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
   if (dialog.type === 'settings' || dialog.type === 'search' || dialog.type === 'shortcuts') return true
+  if (dialog.type === 'area') return dialog.area === null ? knowsAreas(projects) : areaExists(projects, dialog.area)
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
@@ -227,6 +240,7 @@ export function createStore(api: TermoApi) {
       id !== viewed && state.sessions.some((other) => other.id === id && other.unread && other.agent?.status === status)
     if (!state.alerts.every(stands)) state.alerts = state.alerts.filter(stands)
     rememberUsed()
+    rememberProject()
     if (layoutLoaded && state.layout !== before.layout) {
       clearTimeout(saveTimer)
       saveTimer = setTimeout(saveNow, SAVE_DELAY_MS)
@@ -239,6 +253,14 @@ export function createStore(api: TermoApi) {
     const id = state.phase === 'ready' && state.view === 'project' ? focusedPane(state) : null
     if (id === null || id === used[0]) return
     used = [id, ...used.filter((other) => other !== id && state.sessions.some((session) => session.id === other))]
+  }
+
+  /** To come back to it with its area. */
+  function rememberProject(): void {
+    const { layout } = state
+    const project = currentProject(state)
+    if (state.phase !== 'ready' || project?.area == null || lastProject(layout, project.area) === project.id) return
+    state.layout = { ...layout, areaProjects: { ...layout.areaProjects, [project.area]: project.id } }
   }
 
   /** Tells the engine once for each time that a session calls for attention. */
@@ -297,8 +319,13 @@ export function createStore(api: TermoApi) {
     const [result, saved] = await Promise.all([api.state(), layoutLoaded ? null : api.loadLayout()])
     if (!isCurrent()) return
     if (!result.ok) return fail(result.message)
-    const engine = early.reduce(applyEvent, { settings: defaultSettings, ...result.value })
+    let engine: EngineState = { settings: defaultSettings, ...result.value }
     let layout = saved ?? state.layout
+    for (const event of early) {
+      const next = applyEvent(engine, event)
+      layout = followRename(layout, engine.projects, next.projects)
+      engine = next
+    }
     if (saved) savedLayout = JSON.stringify(saved)
     if (panesAreStale) layout = { ...layout, panes: {} }
     panesAreStale = false
@@ -351,13 +378,23 @@ export function createStore(api: TermoApi) {
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
 
-    const change: Partial<State> = { ...engine, layout: pruneLayout(state.layout, engine) }
+    const { projects, view, dialog } = state
+    const followed = followRename(state.layout, projects, engine.projects)
+    // In Agora no project is on screen: the area stays, and not the project that left it.
+    const left = view === 'now' && inArea(engine.projects, followed.area).every(({ id }) => id !== followed.projectId)
+    const layout = pruneLayout(left ? { ...followed, projectId: null } : followed, engine)
+    const change: Partial<State> = { ...engine, layout }
+    if (layout.projectId !== state.layout.projectId) Object.assign(change, { focusedId: null, maximized: false })
     if (event.event === 'session.closed' && event.data.id === focusedPane(state)) {
       change.focusedId = neighbour(currentPanes(state), event.data.id)
       change.maximized = false
     }
-    if (event.event === 'project.removed' && event.data.id === state.layout.projectId) change.maximized = false
-    if (state.dialog && !targetExists(state.dialog, engine)) change.dialog = null
+    if (dialog?.type === 'area' && dialog.area !== null) {
+      const area = newNameOf(dialog.area, projects, engine.projects)
+      if (area !== undefined) change.dialog = { ...dialog, area }
+    }
+    const target = change.dialog ?? dialog
+    if (target && !targetExists(target, engine)) change.dialog = null
     set(change)
   }
 
@@ -415,15 +452,29 @@ export function createStore(api: TermoApi) {
 
   const requestFocus = () => ({ focusRequest: state.focusRequest + 1 })
 
-  /** What changes for a project to be on screen. */
+  /** What changes for a project to be on screen, with its area if it is not in the one on screen. */
   function inProject(id: string): Partial<State> & Pick<State, 'layout'> {
     const { layout } = state
     const open = layout.open.includes(id) ? layout.open : [...layout.open, id]
+    const outside = shownProjects(state).every((project) => project.id !== id)
+    const area = state.projects.find((project) => project.id === id)?.area ?? null
     return {
       view: 'project',
-      layout: { ...layout, projectId: id, open },
+      layout: { ...layout, projectId: id, open, ...(outside && { area }) },
       ...(id !== layout.projectId && { focusedId: null, maximized: false })
     }
+  }
+
+  /** Null if it was saved, or if there is no dialog any more to tell that it was not. */
+  async function changeArea(change: AreaChange): Promise<{ saved: boolean; problem: string | null }> {
+    const result = await api.setArea(change)
+    const open = state.dialog?.type === 'area'
+    if (result.ok) {
+      if (open) set({ dialog: null })
+      return { saved: true, problem: null }
+    }
+    if (!open) say(result.message)
+    return { saved: false, problem: open ? result.message : null }
   }
 
   /** The one `step` places after `at`, going around. From nowhere (-1), it starts at one of the ends. */
@@ -444,7 +495,8 @@ export function createStore(api: TermoApi) {
     },
 
     async addProject(): Promise<void> {
-      const added = await ask(api.addProject())
+      const { area } = state.layout
+      const added = await ask(area == null ? api.addProject() : api.addProject(area))
       if (!added?.value) return
       actions.selectProject(added.value.id)
       // The button of the empty state is gone, if it was the one clicked.
@@ -468,13 +520,72 @@ export function createStore(api: TermoApi) {
       if (state.projects.some((project) => project.id === id)) set(inProject(id))
     },
 
-    /** Goes around the projects, in the order of the side bar. */
+    /** Goes around the projects on the side bar, in its order. */
     cycleProject(step: 1 | -1): void {
       if (state.phase !== 'ready') return
-      const { projects, layout } = state
-      const at = projects.findIndex(({ id }) => id === layout.projectId)
+      const projects = shownProjects(state)
+      const at = projects.findIndex(({ id }) => id === state.layout.projectId)
       const next = around(projects, at, step)
       if (next) set({ ...inProject(next.id), ...requestFocus() })
+    },
+
+    openAreas(): void {
+      if (state.phase === 'ready' && knowsAreas(state.projects)) set({ areasRequest: state.areasRequest + 1 })
+    },
+
+    /** Shows only one area, or all of them, in the screen that is open. Its last project comes with it. */
+    chooseArea(area: string | null): void {
+      const { projects, layout, view } = state
+      const shown = inArea(projects, area)
+      if (state.phase !== 'ready' || !shown[0]) return
+      if (area === null || shown.some(({ id }) => id === layout.projectId)) {
+        return set({ layout: { ...layout, area }, ...requestFocus() })
+      }
+      const change = inProject(lastProject(layout, area) ?? shown[0].id)
+      set({ ...change, view, layout: { ...change.layout, area }, ...requestFocus() })
+    },
+
+    /** To edit an area. With null, to create one, for a project if it comes from it. */
+    openArea(area: string | null, projectId: string | null = null): void {
+      const dialog: DialogState = { type: 'area', area, projectId }
+      if (state.phase === 'ready' && knowsAreas(state.projects) && targetExists(dialog, state)) set({ dialog })
+    },
+
+    /** What is wrong, if it was not saved, for the dialog that is open. */
+    async saveArea({ name, previous, projects }: AreaChange): Promise<string | null> {
+      if (!knowsAreas(state.projects)) return null
+      // Before anything is sent: the engine takes a new area with the name of
+      // another as a change of that one, whose projects would be left out.
+      const wrong = areaProblem(state.projects, name, previous)
+      if (wrong !== null) return wrong
+      if (projects.length === 0) return 'Marque pelo menos um projeto.'
+      const { dialog } = state
+      const fromProject = dialog?.type === 'area' && dialog.projectId !== null
+      const area = name.trim()
+      const { saved, problem } = await changeArea({ name: area, ...(previous !== undefined && { previous }), projects })
+      if (saved && previous === undefined && !fromProject) actions.chooseArea(area)
+      else if (saved) actions.focusTerminal()
+      return problem
+    },
+
+    /** Its projects stay, without an area. The answer is as of `saveArea`. */
+    async deleteArea(area: string): Promise<string | null> {
+      const { saved, problem } = await changeArea({ name: area, previous: area, projects: [] })
+      if (saved) actions.focusTerminal()
+      return problem
+    },
+
+    /** With null, out of the area it is in. */
+    async moveToArea(id: string, area: string | null): Promise<void> {
+      const { projects } = state
+      const from = projects.find((project) => project.id === id)?.area
+      // Not for an engine without areas either.
+      if (from === undefined || from === area) return
+      // The area whose list changes. The engine takes the project out of the other one.
+      const name = area ?? from!
+      const members = projects.filter((project) => (project.id === id ? area !== null : project.area === name))
+      const change = { name, previous: name, projects: members.map((project) => project.id) }
+      if (await ask(api.setArea(change))) actions.focusTerminal()
     },
 
     openNow(): void {

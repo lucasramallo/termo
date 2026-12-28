@@ -190,8 +190,8 @@ Confirma que as teclas novas não são usadas pelos agents.
 - Se a área escolhida deixar de existir, o seletor volta a "Todas as áreas". Se for renomeada, acompanha o nome.
 - Ctrl+Shift+PageUp e PageDown passam a seguir os projetos visíveis.
 
-- [ ] Testes: cada regra acima, `layout.json` antigo, motor antigo e mudança de área feita por outra janela.
-- [ ] Conferir capturas de tela contra o protótipo, com nome de área longo e com a lista maior que a janela.
+- [x] Testes: cada regra acima, `layout.json` antigo, motor antigo e mudança de área feita por outra janela.
+- [x] Conferir capturas de tela contra o protótipo, com nome de área longo e com a lista maior que a janela.
 
 ## Tarefa 6: ponta a ponta e documentação
 

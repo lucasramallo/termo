@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { AgentStatus } from '../../shared/api'
-import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, shownKind } from './labels'
+import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, shownKind, waitingElsewhereLabel } from './labels'
 import { project, session, withAgent } from './test-support/fake-termo'
 
 it('folderHint uses as much of the path as needed, and nothing for a unique name', () => {
@@ -53,6 +53,17 @@ it.each<[string, (AgentStatus | null)[]]>([
   ['Ainda não há status dos agents abertos.', [null]],
   ['Nenhum agent aberto.', []]
 ])('says "%s"', (text, statuses) => expect(headline(agents(...statuses))).toBe(text))
+
+it('says when it speaks of a single area', () => {
+  expect(headline(agents('working'), true)).toBe('Nada espera você nesta área. Um agent segue trabalhando.')
+  expect(headline([], true)).toBe('Nenhum agent aberto nesta área.')
+  expect(headline(agents('needs'), true)).toBe('Uma sessão espera você')
+})
+
+it('says how many wait in another area', () => {
+  expect(waitingElsewhereLabel(1)).toBe('1 sessão espera você em outra área')
+  expect(waitingElsewhereLabel(3)).toBe('3 sessões esperam você em outra área')
+})
 
 it('sums up a project', () => {
   const cases = [['working', 'working', 'needs'], ['needs', 'failed'], ['failed', 'done'], ['done', 'done'], ['idle'], []]

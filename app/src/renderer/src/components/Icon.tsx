@@ -24,6 +24,7 @@ const icons = {
     stroke: 1.4,
     path: 'M2 5h5.500M11.500 5H14M2 11h2.500M8.500 11H14M7.500 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M4.500 11a2 2 0 1 0 4 0 2 2 0 1 0-4 0'
   },
+  pencil: { box: 14, stroke: 1.3, path: 'M8.500 3.500l2 2M2.500 11.500l.5-2.500L9.500 2.500l2 2L5 11z' },
   keyboard: {
     box: 16,
     stroke: 1.4,

@@ -68,6 +68,14 @@ describe('Notifications', () => {
   const states = () => created.map(({ state }) => state)
   const settle = () => new Promise((resolve) => setImmediate(resolve))
 
+  it('goes on knowing the projects after a change of areas', () => {
+    const projects = [{ id: 'p', name: 'api', path: '/api', color: '#fff', area: 'Pessoal' }]
+    notifications.receive({ event: 'projects.updated', data: { projects: [...projects, { ...projects[0]!, id: 'q', name: 'web' }] } })
+    attention(1, 'needs')
+    attention(2, 'needs', { projectId: 'q' })
+    expect(created.map(({ options }) => options.body)).toEqual(['api · sessão 1', 'web · sessão 2'])
+  })
+
   it('says who, what and where, and nothing of the conversation', () => {
     attention(1, 'needs')
     attention(2, 'done', { agent: { name: 'codex', status: 'done', since: 1, detail: null } })

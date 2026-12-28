@@ -6,7 +6,7 @@ import '../test-support/fake-xterm'
 import { App } from '../App'
 import { shortcuts } from '../state/shortcuts'
 import { createStore, type Store } from '../state/store'
-import { FakeTermo, project, session } from '../test-support/fake-termo'
+import { FakeTermo, project, projectsIn, session } from '../test-support/fake-termo'
 import '../test-support/dialog'
 
 describe('the dictionary of shortcuts', () => {
@@ -19,7 +19,7 @@ describe('the dictionary of shortcuts', () => {
     Element.prototype.scrollIntoView = () => {}
     termo = new FakeTermo()
     termo.settings = { codexOwnProcess: true }
-    termo.projects = [project('api'), project('web')]
+    termo.projects = projectsIn({ api: null, web: null })
     termo.sessions = [session(1, 'api', { title: 'logs' })]
     termo.layout = { version: 1, projectId: 'api', open: ['api'], panes: { api: [1] }, split: 0.5 }
   })
@@ -150,6 +150,18 @@ describe('the dictionary of shortcuts', () => {
       expect(inGroup('Terminal')).toEqual(labels('terminal'))
       expect(inGroup('Geral')).toEqual(labels('general'))
       expect(rows()).toHaveLength(shortcuts.length)
+    })
+
+    it('does not have the one of the areas with an engine that has none, nor without a project', async () => {
+      termo.projects = [project('api')]
+      await start()
+      pressKey()
+      expect(rows()).toHaveLength(shortcuts.length - 1)
+      expect(Object.keys(shown())).not.toContain('Trocar de área')
+      act(() => termo.emit({ event: 'project.removed', data: { id: 'api' } }))
+      expect(Object.keys(shown())).not.toContain('Trocar de área')
+      act(() => termo.emit({ event: 'project.added', data: project('novo', undefined, null) }))
+      expect(shown()).toMatchObject({ 'Trocar de área': ['Ctrl', 'Shift', 'S'] })
     })
 
     it('has the keys of Linux and Windows', async () => {

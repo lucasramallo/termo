@@ -11,7 +11,7 @@ const isSessionId = (id: unknown) => Number.isInteger(id) && (id as number) >= 0
 export function isLayout(value: unknown): value is Layout {
   const isObject = (x: unknown): x is object => typeof x === 'object' && x !== null && !Array.isArray(x)
   if (!isObject(value)) return false
-  const { version, projectId, open, panes, split } = value as Partial<Record<keyof Layout, unknown>>
+  const { version, projectId, open, panes, split, area, areaProjects } = value as Partial<Record<keyof Layout, unknown>>
   return (
     version === 1 &&
     (projectId === null || typeof projectId === 'string') &&
@@ -21,7 +21,11 @@ export function isLayout(value: unknown): value is Layout {
     Object.values(panes).every((ids) => Array.isArray(ids) && ids.every(isSessionId)) &&
     typeof split === 'number' &&
     split >= 0 &&
-    split <= 1
+    split <= 1 &&
+    // Missing in the files from before there were areas.
+    (area === undefined || area === null || typeof area === 'string') &&
+    (areaProjects === undefined ||
+      (isObject(areaProjects) && Object.values(areaProjects).every((id) => typeof id === 'string')))
   )
 }
 

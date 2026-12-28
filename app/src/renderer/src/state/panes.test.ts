@@ -110,6 +110,56 @@ describe('pruneLayout', () => {
     expect(pruneLayout(layout, { projects: [], sessions: [] }).projectId).toBeNull()
   })
 
+  describe('with areas', () => {
+    const projects = [
+      { ...project('a'), area: 'X' },
+      { ...project('b'), area: 'Y' },
+      { ...project('c'), area: 'Y' },
+      { ...project('d'), area: null }
+    ]
+    const prune = (change: Partial<Layout>, some = projects) =>
+      pruneLayout({ ...layout, ...change }, { projects: some, sessions: [] })
+
+    it('keeps the area and the last project of each one', () => {
+      const change = { area: 'Y', areaProjects: { X: 'a', Y: 'c' } }
+      expect(prune(change)).toMatchObject({ projectId: 'b', ...change })
+    })
+
+    it('adds nothing to a layout from before there were areas', () => {
+      expect(Object.keys(prune({})).sort()).toEqual(Object.keys(layout).sort())
+    })
+
+    it('goes back to all of them if the area is gone, or if the engine has none', () => {
+      expect(prune({ area: 'Z' })).toMatchObject({ projectId: 'b', area: null })
+      const old = projects.map(({ area: _, ...rest }) => rest) as typeof projects
+      expect(prune({ area: 'Y', areaProjects: { Y: 'b' } }, old)).toMatchObject({ area: null, areaProjects: {} })
+    })
+
+    it('drops the last projects that are gone or in another area', () => {
+      const areaProjects = { X: 'b', Y: 'gone', Z: 'a' }
+      expect(prune({ areaProjects }).areaProjects).toEqual({})
+    })
+
+    it('goes with the project on screen, if it is in another area', () => {
+      expect(prune({ area: 'X' })).toMatchObject({ projectId: 'b', area: 'Y' })
+      expect(prune({ area: 'X', projectId: 'd' })).toMatchObject({ projectId: 'd', area: null })
+    })
+
+    it('takes the last project of the area, or its first, in place of one that is gone', () => {
+      expect(prune({ area: 'Y', projectId: 'gone', areaProjects: { Y: 'c' } })).toMatchObject({ projectId: 'c', area: 'Y' })
+      expect(prune({ area: 'Y', projectId: 'gone' })).toMatchObject({ projectId: 'b', area: 'Y' })
+      expect(prune({ projectId: 'gone' }).projectId).toBe('a')
+    })
+
+    it('takes any name for an area', () => {
+      const odd = [{ ...project('a'), area: '__proto__' }, { ...project('b'), area: 'constructor' }]
+      const areaProjects = JSON.parse('{"__proto__":"a"}') as Record<string, string>
+      const pruned = prune({ projectId: 'gone', area: 'constructor', areaProjects }, odd)
+      expect(pruned.projectId).toBe('b')
+      expect(JSON.stringify(pruned.areaProjects)).toBe('{"__proto__":"a"}')
+    })
+  })
+
   it('brings the split back within its limits', () => {
     expect(pruneLayout({ ...layout, split: 0.95 }, state).split).toBe(0.78)
   })

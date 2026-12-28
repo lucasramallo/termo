@@ -98,6 +98,14 @@ describe('ipc', () => {
 
   it.each([
     [channels.removeProject, [1]],
+    [channels.addProject, [1]],
+    [channels.addProject, [null]],
+    [channels.setArea, []],
+    [channels.setArea, [{ name: 1, projects: [] }]],
+    [channels.setArea, [{ name: 'x' }]],
+    [channels.setArea, [{ name: 'x', projects: 'p' }]],
+    [channels.setArea, [{ name: 'x', projects: ['p', 1] }]],
+    [channels.setArea, [{ name: 'x', previous: null, projects: [] }]],
     [channels.createSession, [null]],
     [channels.createSession, [{ projectId: 'p', kind: 'vim', cols: 80, rows: 24 }]],
     [channels.createSession, [{ projectId: 'p', kind: 'shell', cols: 0, rows: 24 }]],
@@ -195,9 +203,25 @@ describe('ipc', () => {
 
   it('adds the folder chosen, or nothing if the picker is cancelled', async () => {
     await invoke(channels.addProject)
+    await invoke(channels.addProject, 'Pessoal')
     chosen = []
     await expect(invoke(channels.addProject)).resolves.toEqual({ ok: true, value: null })
-    expect(calls).toEqual([['request', 'project.add', { path: '/work' }]])
+    expect(calls).toEqual([
+      ['request', 'project.add', { path: '/work' }],
+      ['request', 'project.add', { path: '/work', area: 'Pessoal' }]
+    ])
+  })
+
+  it('changes areas, with the name they had only if there is one', async () => {
+    await expect(invoke(channels.setArea, { name: 'x', projects: ['p'], extra: 1 })).resolves.toEqual({
+      ok: true,
+      value: undefined
+    })
+    await invoke(channels.setArea, { name: 'y', previous: 'x', projects: [] })
+    expect(calls).toEqual([
+      ['request', 'area.set', { name: 'x', projects: ['p'] }],
+      ['request', 'area.set', { name: 'y', previous: 'x', projects: [] }]
+    ])
   })
 
   it('does not add to another engine than the one the picker was opened for', async () => {

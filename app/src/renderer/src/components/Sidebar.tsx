@@ -1,11 +1,13 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
 import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames, waitingLabel } from '../labels'
+import { knowsAreas, listAreas } from '../state/areas'
 import { showsUnread, waitingCount } from '../state/attention'
 import { ariaKeysOf, hintProps, keysOf } from '../state/shortcuts'
-import { currentProject, focusedPane, useStore, useStoreContext, viewedSession } from '../state/store'
-import { Icon, Logo } from './Icon'
-import { Menu, type MenuAnchor } from './Menu'
+import { currentProject, focusedPane, shownProjects, useStore, useStoreContext, viewedSession } from '../state/store'
+import { AreaSelector } from './AreaSelector'
+import { Icon } from './Icon'
+import { Menu, type MenuAnchor, type MenuItem } from './Menu'
 import { RenameField, useRename } from './SessionTitle'
 import { StatusGlyph } from './StatusGlyph'
 
@@ -16,8 +18,7 @@ export function Sidebar() {
   return (
     <nav className="sidebar" aria-label="Projetos e sessões">
       <div className="brand">
-        <Logo />
-        <span className="name">Termo</span>
+        <AreaSelector />
         {phase === 'ready' && <SearchButton />}
       </div>
       {phase === 'ready' && (
@@ -43,7 +44,7 @@ export function Sidebar() {
         <>
           <h2>Projetos</h2>
           <ul className="projects">
-            {projects.map((project) => (
+            {shownProjects(state).map((project) => (
               <ProjectItem key={project.id} project={project} />
             ))}
           </ul>
@@ -119,10 +120,24 @@ function ProjectItem({ project }: { project: Project }) {
   const hint = folderHint(project, state.projects)
   // With the path in the names of the actions too, if the folder name is not enough.
   const fullName = hint === undefined ? name : `${name}, ${hint}`
+  const [menu, setMenu] = useState<MenuAnchor | null>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const hasAreas = state.phase === 'ready' && knowsAreas(state.projects)
+  const move = (label: string, area: string | null): MenuItem => ({
+    label,
+    checked: area === project.area,
+    run: () => void actions.moveToArea(id, area)
+  })
   return (
     <li>
-      <div className="row project">
+      <div
+        className="row project"
+        onContextMenu={(event) => {
+          if (hasAreas) setMenu(anchorOf(event, button.current!))
+        }}
+      >
         <button
+          ref={button}
           className="project-name"
           title={path}
           aria-label={unread ? `${fullName}, sessão não lida` : fullName}
@@ -155,6 +170,19 @@ function ProjectItem({ project }: { project: Project }) {
         >
           <Icon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
         </button>
+        {menu && (
+          <Menu
+            label={`Mover ${fullName} para área`}
+            title="Mover para área"
+            anchor={menu}
+            items={[
+              ...listAreas(state.projects).map((area) => ({ ...move(area.name, area.name), id: `area ${area.name}` })),
+              move('Nenhuma', null)
+            ]}
+            end={[{ label: 'Nova área', icon: 'plus', run: () => actions.openArea(null, id) }]}
+            onClose={() => setMenu(null)}
+          />
+        )}
       </div>
       {open && sessions.length > 0 && (
         <ul className="sessions">
@@ -165,6 +193,17 @@ function ProjectItem({ project }: { project: Project }) {
       )}
     </li>
   )
+}
+
+/** Where the menu of a row opens, which is at the cursor. */
+function anchorOf(event: MouseEvent<HTMLElement>, name: HTMLElement): MenuAnchor {
+  event.preventDefault()
+  // From the keyboard there is no cursor: it goes by the row.
+  const byMouse = event.button === 2 || event.ctrlKey
+  const { left, top, bottom } = byMouse
+    ? { left: event.clientX, top: event.clientY, bottom: event.clientY }
+    : event.currentTarget.getBoundingClientRect()
+  return { opener: (event.target as Element).closest('button') ?? name, left, top, bottom }
 }
 
 /** Creates without the dialog: the project is known, and the menu asks for the kind. */
@@ -227,17 +266,6 @@ function SessionItem({ session }: { session: Session }) {
     refocus.current = false
   }, [rename.editing])
 
-  const openMenu = (event: MouseEvent<HTMLElement>) => {
-    event.preventDefault()
-    // From the keyboard there is no cursor: it goes by the row.
-    const byMouse = event.button === 2 || event.ctrlKey
-    const { left, top, bottom } = byMouse
-      ? { left: event.clientX, top: event.clientY, bottom: event.clientY }
-      : event.currentTarget.getBoundingClientRect()
-    const opener = (event.target as Element).closest('button') ?? button.current!
-    setMenu({ opener, left, top, bottom })
-  }
-
   if (rename.editing) {
     return (
       <li className="row session">
@@ -258,7 +286,7 @@ function SessionItem({ session }: { session: Session }) {
       className="row session"
       data-exited={exited || undefined}
       data-status={agent?.status}
-      onContextMenu={openMenu}
+      onContextMenu={(event) => setMenu(anchorOf(event, button.current!))}
     >
       <button
         ref={button}

@@ -337,7 +337,6 @@ test('keeps typing in the terminal after clicks on nothing', async ({ termo }) =
   const places = {
     title: page.getByRole('heading', { level: 1 }),
     path: page.locator('.top-bar .path'),
-    brand: page.locator('.brand'),
     sidebar: page.locator('.sidebar h2')
   }
   for (const [name, place] of Object.entries(places)) {
@@ -499,7 +498,7 @@ test('creates from the menu of a project that is not the current one', async ({ 
 
   // As does a click where nothing takes the focus.
   await opener.click()
-  await page.locator('.brand').click()
+  await page.locator('.sidebar h2').click()
   await expect(menu).toBeHidden()
   await expect(pane.locator('textarea')).toBeFocused()
 })
@@ -847,7 +846,7 @@ test('opens from Agora a session of another project, with the focus in its termi
   await page.getByRole('button', { name: /^Agora/ }).click()
   await expect(page.getByText('Nada espera você. Um agent segue trabalhando.')).toBeVisible()
   // What is typed goes to no terminal, and Tab reaches none.
-  await page.locator('.brand').click()
+  await page.locator('.sidebar h2').click()
   await expect(page.locator('.now')).toBeFocused()
   await termo.run('echo typed > hidden')
   for (let i = 0; i < 25; i += 1) {

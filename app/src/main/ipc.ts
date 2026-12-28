@@ -31,6 +31,7 @@ const isId = (value: unknown) => isInteger(value, 0, 0xffff_ffff)
 const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isKind = (value: unknown): value is SessionKind => value === 'shell' || value === 'claude' || value === 'codex'
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
 const isAgent = (value: unknown): value is AgentName => value === 'claude' || value === 'codex'
 
 const voided = async (result: Promise<Result<unknown>>): Promise<Result<void>> => {
@@ -57,7 +58,8 @@ export function registerIpc(deps: IpcDependencies): void {
   handle(channels.requestedSession, undefined, () => deps.notifications.requestedSession())
   handle(channels.restartDaemon, invalid, () => link.connect())
 
-  handle(channels.addProject, invalid, async (): Promise<Result<Project | null>> => {
+  handle(channels.addProject, invalid, async (area): Promise<Result<Project | null>> => {
+    if (area !== undefined && !isString(area)) return invalid
     const engine = link.pid
     // Not worth asking for a folder that cannot be added.
     const lost = () => {
@@ -72,11 +74,16 @@ export function registerIpc(deps: IpcDependencies): void {
     const path = chosen.filePaths[0]
     if (chosen.canceled || path === undefined) return { ok: true, value: null }
     if (link.pid !== engine) return lost()
-    return link.request<Project>('project.add', { path })
+    return link.request<Project>('project.add', { path, ...(area !== undefined && { area }) })
   })
   handle(channels.removeProject, invalid, (id) =>
     isString(id) ? voided(link.request('project.remove', { id })) : invalid
   )
+  handle(channels.setArea, invalid, (change) => {
+    const { name, previous, projects } = (change ?? {}) as Record<string, unknown>
+    if (!isString(name) || !isStrings(projects) || (previous !== undefined && !isString(previous))) return invalid
+    return voided(link.request('area.set', { name, ...(previous !== undefined && { previous }), projects }))
+  })
   handle(channels.createSession, invalid, (params) => {
     const { projectId, kind, cols, rows } = (params ?? {}) as Record<string, unknown>
     if (!isString(projectId) || !isKind(kind) || !isSize(cols) || !isSize(rows)) return invalid

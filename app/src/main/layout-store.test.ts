@@ -22,6 +22,14 @@ describe('layout store', () => {
     expect(readdirSync(dir)).toEqual(['layout.json'])
   })
 
+  it('keeps the area on screen, and takes a file from before there were areas', () => {
+    const withAreas = { ...layout, area: 'Pessoal', areaProjects: { Pessoal: 'p' } }
+    for (const saved of [layout, withAreas, { ...layout, area: null, areaProjects: {} }]) {
+      saveLayout(root, saved)
+      expect(loadLayout(root)).toEqual(saved)
+    }
+  })
+
   it('gives null without a file', () => {
     expect(loadLayout(root)).toBeNull()
   })
@@ -36,6 +44,10 @@ describe('layout store', () => {
     JSON.stringify({ ...layout, panes: { p: ['1'] } }),
     JSON.stringify({ ...layout, panes: { p: [-1] } }),
     JSON.stringify({ ...layout, panes: { p: [2 ** 32] } }),
+    JSON.stringify({ ...layout, area: 3 }),
+    JSON.stringify({ ...layout, areaProjects: ['p'] }),
+    JSON.stringify({ ...layout, areaProjects: { Pessoal: 3 } }),
+    JSON.stringify({ ...layout, areaProjects: null }),
     JSON.stringify({ ...layout, split: null }),
     JSON.stringify({ ...layout, split: 50 }),
     JSON.stringify({ ...layout, split: -0.1 })

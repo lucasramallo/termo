@@ -14,8 +14,9 @@ function listen<Args extends unknown[]>(channel: string, callback: (...args: Arg
 const api: TermoApi = {
   platform: process.platform,
   state: () => ipcRenderer.invoke(channels.state),
-  addProject: () => ipcRenderer.invoke(channels.addProject),
+  addProject: (area) => ipcRenderer.invoke(channels.addProject, area),
   removeProject: (id) => ipcRenderer.invoke(channels.removeProject, id),
+  setArea: (change) => ipcRenderer.invoke(channels.setArea, change),
   createSession: (params) => ipcRenderer.invoke(channels.createSession, params),
   renameSession: (id, title) => ipcRenderer.invoke(channels.renameSession, id, title),
   closeSession: (id) => ipcRenderer.invoke(channels.closeSession, id),

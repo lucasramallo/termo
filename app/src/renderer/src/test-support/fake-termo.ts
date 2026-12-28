@@ -5,6 +5,7 @@ import type {
   Agent,
   AgentName,
   AgentStatus,
+  AreaChange,
   ConnectionStatus,
   DaemonEvent,
   EngineSnapshot,
@@ -21,12 +22,19 @@ import type {
 const ok = <T>(value: T): Result<T> => ({ ok: true, value })
 const failed = (message: string): Result<never> => ({ ok: false, code: 'test', message })
 
-export const project = (id: string, path = `/work/${id}`): Project => ({
+/** Without an area, it is of an engine from before there were areas. */
+
+export const project = (id: string, path = `/work/${id}`, area?: string | null): Project => ({
   id,
   name: path.split('/').at(-1)!,
   path,
-  color: '#4f9dff'
+  color: '#4f9dff',
+  ...(area !== undefined && { area })
 })
+
+/** One for each name, in its area. */
+export const projectsIn = (areas: Record<string, string | null>): Project[] =>
+  Object.entries(areas).map(([id, area]) => project(id, undefined, area))
 
 export const session = (id: number, projectId: string, more: Partial<Session> = {}): Session => ({
   id,
@@ -111,15 +119,29 @@ export class FakeTermo implements TermoApi {
     )
   }
 
-  addProject() {
-    return this.answer('addProject', [], () => {
-      const added = this.picked
-      if (added && !this.projects.some(({ id }) => id === added.id)) {
-        this.projects.push(added)
-        this.emit({ event: 'project.added', data: added })
-      }
+  addProject(area?: string) {
+    return this.answer('addProject', area === undefined ? [] : [area], () => {
+      const existing = this.projects.find(({ id }) => id === this.picked?.id)
+      if (existing || !this.picked) return existing ?? null
+      const added = area === undefined ? this.picked : { ...this.picked, area }
+      this.projects.push(added)
+      this.emit({ event: 'project.added', data: added })
       return added
     })
+  }
+
+  setArea(change: AreaChange) {
+    return this.answer('setArea', [change], () => this.changeArea(change))
+  }
+
+  /** What the engine does, also when it was another window that asked. */
+  changeArea({ name, previous, projects: members }: AreaChange): void {
+    const own = previous ?? name
+    this.projects = this.projects.map((project) => {
+      if (members.includes(project.id)) return { ...project, area: name }
+      return project.area === own ? { ...project, area: null } : project
+    })
+    this.emit({ event: 'projects.updated', data: { projects: [...this.projects] } })
   }
 
   removeProject(id: string) {

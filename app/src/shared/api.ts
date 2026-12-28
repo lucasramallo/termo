@@ -63,14 +63,31 @@ export interface Layout {
   open: string[]
   panes: Record<string, number[]>
   split: number
+  /** The area on screen. Null or missing: all of them. */
+  area?: string | null
+  /** The last project used in each area. */
+  areaProjects?: Record<string, string>
+}
+
+export interface AreaChange {
+  name: string
+  /** The name of the area to change. Without it, the area is a new one. */
+  previous?: string
+  /** All the projects of the area, by id. Without any, there is no area. */
+  projects: string[]
 }
 
 export interface TermoApi {
   platform: Platform
   state(): Promise<Result<EngineSnapshot>>
-  /** Opens the folder picker; the value is null if it is cancelled. */
-  addProject(): Promise<Result<Project | null>>
+  /**
+   * Opens the folder picker; the value is null if it is cancelled. The area is
+   * for a project that is not there yet, and only for an engine that has areas.
+   */
+  addProject(area?: string): Promise<Result<Project | null>>
   removeProject(id: string): Promise<Result<void>>
+  /** Only for an engine that has areas. */
+  setArea(change: AreaChange): Promise<Result<void>>
   createSession(p: { projectId: string; kind: SessionKind; cols: number; rows: number }): Promise<Result<Session>>
   renameSession(id: number, title: string): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
@@ -107,6 +124,7 @@ export const channels = {
   state: 'termo:state',
   addProject: 'termo:add-project',
   removeProject: 'termo:remove-project',
+  setArea: 'termo:set-area',
   createSession: 'termo:create-session',
   renameSession: 'termo:rename-session',
   closeSession: 'termo:close-session',

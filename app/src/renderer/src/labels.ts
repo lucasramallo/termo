@@ -44,18 +44,27 @@ export const waitingLabel = (count: number): string =>
 
 const words = ['', 'Uma', 'Duas', 'Três', 'Quatro', 'Cinco', 'Seis']
 
-/** What to know first, given the sessions with an agent. It says nothing that the agents did not tell. */
-export function headline(sessions: Session[]): string {
+export const projectsLabel = (count: number): string => `${count} ${count === 1 ? 'projeto' : 'projetos'}`
+
+export const waitingElsewhereLabel = (count: number): string =>
+  `${count} ${count === 1 ? 'sessão espera' : 'sessões esperam'} você em outra área`
+
+/**
+ * What to know first, given the sessions with an agent, of a single area or of
+ * all. It says nothing that the agents did not tell.
+ */
+export function headline(sessions: Session[], ofArea = false): string {
+  const here = ofArea ? ' nesta área' : ''
   const count = (status: AgentStatus) => sessions.filter(({ agent }) => agent?.status === status).length
   const waiting = count('needs')
   if (waiting > 0) return `${words[waiting] ?? waiting} ${waiting === 1 ? 'sessão espera' : 'sessões esperam'} você`
-  if (sessions.length === 0) return 'Nenhum agent aberto.'
+  if (sessions.length === 0) return `Nenhum agent aberto${here}.`
   const working = count('working')
-  if (working === 1) return 'Nada espera você. Um agent segue trabalhando.'
-  if (working > 1) return 'Nada espera você. Os agents seguem trabalhando.'
+  if (working === 1) return `Nada espera você${here}. Um agent segue trabalhando.`
+  if (working > 1) return `Nada espera você${here}. Os agents seguem trabalhando.`
   const silent = sessions.filter(({ agent }) => !agent).length
   if (silent === sessions.length) return 'Ainda não há status dos agents abertos.'
-  return silent > 0 ? 'Nada espera você.' : 'Nada espera você. Nenhum agent está trabalhando.'
+  return silent > 0 ? `Nada espera você${here}.` : `Nada espera você${here}. Nenhum agent está trabalhando.`
 }
 
 /** What happens in a project, given its sessions with an agent. */

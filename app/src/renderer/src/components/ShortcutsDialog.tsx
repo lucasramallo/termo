@@ -1,6 +1,7 @@
 import { Fragment, type KeyboardEvent, useId, useRef, useState } from 'react'
-import { findShortcuts, keyGroupsOf, type ShortcutGroup } from '../state/shortcuts'
-import { useStoreContext } from '../state/store'
+import { knowsAreas } from '../state/areas'
+import { findShortcuts, keyGroupsOf, type ShortcutGroup, shortcuts } from '../state/shortcuts'
+import { useSelector, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
@@ -21,7 +22,10 @@ export function ShortcutsDialog() {
   const { api, actions } = useStoreContext()
   const id = useId()
   const [query, setQuery] = useState('')
-  const found = findShortcuts(query, api.platform)
+  // Without areas, their key does nothing.
+  const hasAreas = useSelector(({ projects }) => knowsAreas(projects))
+  const available = shortcuts.filter(({ action }) => hasAreas || action !== 'areas')
+  const found = findShortcuts(query, api.platform, available)
   const list = useRef<HTMLDivElement>(null)
 
   const type = (text: string) => {

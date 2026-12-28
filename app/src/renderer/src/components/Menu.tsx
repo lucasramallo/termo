@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { type KeyboardEvent, type MouseEvent, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react'
 import { useStoreContext } from '../state/store'
 import { Icon, type IconName } from './Icon'
 
@@ -8,33 +8,49 @@ const MARGIN = 8
 /** What opened it, and the place to open below of, or above if it does not fit. */
 export interface MenuAnchor {
   opener: HTMLElement
+  /** What gets the focus back, if it is not the opener. */
+  returnTo?: HTMLElement
   left: number
   top: number
   bottom: number
 }
 
 export interface MenuItem {
+  /** If its label may be the same as that of another. */
+  id?: string
   label: string
   icon?: IconName
+  /** Shown as a number, and heard as the label. */
+  count?: { value: number; label: string }
+  /** In a list to choose one from: if it is the one chosen. */
+  checked?: boolean
+  /** A second button in its row, to the right. */
+  side?: { label: string; icon: IconName; run: () => void }
   run: () => void
 }
 
 interface Props {
+  className?: string
   label: string
+  /** Text at the top. */
+  title?: string
   anchor: MenuAnchor
   items: MenuItem[]
+  /** After the others and apart, always in sight in a list that scrolls. */
+  end?: MenuItem[]
   onClose: () => void
 }
 
 /** Open while mounted. It takes the focus, and closes when it loses it: so there is only one. */
-export function Menu({ label, anchor, items, onClose }: Props) {
+export function Menu({ className, label, title, anchor, items, end, onClose }: Props) {
   const { actions } = useStoreContext()
   const menu = useRef<HTMLDivElement>(null)
-  const { opener } = anchor
+  const { opener, returnTo } = anchor
 
   // The focus goes on from there: to what was clicked, or to what an item shows.
   const close = () => {
-    opener.focus({ preventScroll: true })
+    const back = returnTo ?? opener
+    back.focus({ preventScroll: true })
     onClose()
   }
 
@@ -49,7 +65,7 @@ export function Menu({ label, anchor, items, onClose }: Props) {
   }, [anchor])
 
   useLayoutEffect(() => {
-    menu.current!.querySelector('button')?.focus({ preventScroll: true })
+    focusItem(menu.current!.querySelector('[aria-checked="true"]') ?? menu.current!.querySelector('button'))
     return () => {
       // Its session or project is gone, and what opened it too.
       queueMicrotask(() => {
@@ -57,6 +73,11 @@ export function Menu({ label, anchor, items, onClose }: Props) {
       })
     }
   }, [actions])
+
+  // The item that had it is gone, and the keys would go nowhere.
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body) focusItem(menu.current!.querySelector('button'))
+  })
 
   const onPointerDown = useEffectEvent((event: PointerEvent) => {
     const target = event.target as Node
@@ -84,13 +105,17 @@ export function Menu({ label, anchor, items, onClose }: Props) {
   const onKeyDown = (event: KeyboardEvent) => {
     // Of the shortcuts, which wait for the menu to close.
     if (event.ctrlKey || event.altKey || event.metaKey) return
-    const buttons = [...menu.current!.querySelectorAll('button')]
-    const at = buttons.findIndex((button) => button === document.activeElement)
-    const last = buttons.length - 1
+    const rows = [...menu.current!.querySelectorAll('.menu-row')]
+    const at = rows.findIndex((row) => row.contains(document.activeElement))
+    const last = rows.length - 1
     const next = { ArrowDown: at === last ? 0 : at + 1, ArrowUp: at <= 0 ? last : at - 1, Home: 0, End: last }[event.key]
     if (next !== undefined) {
       event.preventDefault()
-      buttons[next]!.focus({ preventScroll: true })
+      focusItem(rows[next]!.querySelector('button'))
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      const buttons = rows[at]?.querySelectorAll('button')
+      focusItem((event.key === 'ArrowLeft' ? buttons?.[0] : buttons?.[buttons.length - 1]) ?? null)
     } else if (event.key === 'Escape' || event.key === 'Tab') {
       // Tab then goes on from what opened it.
       close()
@@ -100,10 +125,46 @@ export function Menu({ label, anchor, items, onClose }: Props) {
     }
   }
 
+  const button = (item: Pick<MenuItem, 'label' | 'run'>) => ({
+    tabIndex: -1,
+    // Not when the menu opens or scrolls under a mouse that is still.
+    onMouseMove: ({ currentTarget }: MouseEvent<HTMLElement>) => {
+      if (currentTarget !== document.activeElement) currentTarget.focus({ preventScroll: true })
+    },
+    onClick: () => {
+      close()
+      item.run()
+    }
+  })
+  const row = (item: MenuItem) => {
+    const { id, label, icon, count, checked, side } = item
+    return (
+      <div key={id ?? label} className="menu-row" role="none">
+        <button
+          role={checked === undefined ? 'menuitem' : 'menuitemradio'}
+          aria-checked={checked}
+          aria-label={count && `${label}, ${count.label}`}
+          // The names that a person gives may not fit.
+          title={checked === undefined ? undefined : label}
+          {...button(item)}
+        >
+          {icon && <Icon name={icon} size={14} />}
+          <span className="name">{label}</span>
+          {count && <span className="menu-count">{count.value}</span>}
+        </button>
+        {side && (
+          <button className="menu-side" role="menuitem" aria-label={side.label} title={side.label} {...button(side)}>
+            <Icon name={side.icon} size={14} />
+          </button>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div
       ref={menu}
-      className="menu"
+      className={['menu', className].filter(Boolean).join(' ')}
       role="menu"
       aria-label={label}
       // A click between the items does not take the focus out.
@@ -117,21 +178,25 @@ export function Menu({ label, anchor, items, onClose }: Props) {
         event.stopPropagation()
       }}
     >
-      {items.map(({ label, icon, run }) => (
-        <button
-          key={label}
-          role="menuitem"
-          tabIndex={-1}
-          onMouseEnter={(event) => event.currentTarget.focus({ preventScroll: true })}
-          onClick={() => {
-            close()
-            run()
-          }}
-        >
-          {icon && <Icon name={icon} size={14} />}
-          {label}
-        </button>
-      ))}
+      {title !== undefined && (
+        <p className="menu-title" aria-hidden="true">
+          {title}
+        </p>
+      )}
+      <div className="menu-items" role="none">
+        {items.map(row)}
+      </div>
+      {end && (
+        <div className="menu-end" role="none">
+          {end.map(row)}
+        </div>
+      )}
     </div>
   )
+}
+
+/** Only the list scrolls, to where the item is in sight. */
+function focusItem(item: HTMLElement | null): void {
+  item?.focus({ preventScroll: true })
+  item?.scrollIntoView?.({ block: 'nearest' })
 }

@@ -374,6 +374,7 @@ describe('the shortcuts', () => {
         ['KeyR', 'r'],
         ['KeyO', 'o'],
         ['KeyA', 'a'],
+        ['KeyS', 's'],
         ['Comma', ','],
         ['IntlRo', '/']
       ] as const) {
@@ -381,7 +382,7 @@ describe('the shortcuts', () => {
       }
       fireEvent.keyDown(document.activeElement!, { code: 'Digit1', key: '¹', modifierAltGraph: true })
       press('q', { isComposing: true })
-      expect(typed()).toEqual(['q', 'r', 'o', 'a', ',', '/', '¹', 'Q'])
+      expect(typed()).toEqual(['q', 'r', 'o', 'a', 's', ',', '/', '¹', 'Q'])
       expect(screen.queryByRole('dialog')).toBeNull()
     })
   })

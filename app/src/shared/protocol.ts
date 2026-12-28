@@ -31,6 +31,8 @@ export interface Project {
   name: string
   path: string
   color: string
+  /** Null without one. An engine from before there were areas does not send it. */
+  area?: string | null
 }
 
 export interface Session {
@@ -62,6 +64,8 @@ export interface EngineSnapshot {
 export type DaemonEvent =
   | { event: 'project.added'; data: Project }
   | { event: 'project.removed'; data: { id: string } }
+  /** All of them, after a change of areas. */
+  | { event: 'projects.updated'; data: { projects: Project[] } }
   | { event: 'session.created'; data: Session }
   | { event: 'session.updated'; data: Session }
   | { event: 'session.closed'; data: { id: number } }
