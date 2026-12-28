@@ -33,7 +33,7 @@ A instalação é só para o seu usuário, sem `sudo`. O Termo aparece no menu d
 
 Atualize o código e repita `npm ci`, `npm run dist` e `./scripts/install-local.sh`. Depois feche e abra o Termo.
 
-Dá para atualizar com o Termo aberto, mas a janela aberta só passa para a versão nova, e só funciona direito, depois de fechar e abrir de novo. A versão antiga fica no disco até a próxima instalação em que ela já não esteja em uso. O motor em execução também continua sendo o antigo, com as sessões dele, até encerrar.
+Dá para atualizar com o Termo aberto, mas a janela aberta só passa para a versão nova, e só funciona direito, depois de fechar e abrir de novo. A versão antiga fica no disco até a próxima instalação em que ela já não esteja em uso. O motor em execução também continua sendo o antigo, com as sessões dele, até encerrar. Vindo de uma versão sem [áreas](#áreas), elas só aparecem depois que o motor reinicia, o que encerra as sessões: veja [Encerrar o motor à mão](#encerrar-o-motor-à-mão).
 
 ## Desinstalar
 
@@ -45,19 +45,44 @@ Feche o Termo antes: com a janela aberta, o script avisa e não remove nada. Ele
 
 ## Atalhos
 
-| Ação | Linux | macOS |
+O botão de teclado, no rodapé da lateral, abre esta lista no Termo, com um filtro por nome ou tecla.
+
+| Ação | Linux e Windows | macOS |
 | --- | --- | --- |
 | Nova sessão | Ctrl+Shift+T | Cmd+T |
-| Buscar sessão, projeto ou ação | Ctrl+Shift+K | Cmd+K |
+| Abrir Terminal, Claude Code ou Codex no projeto atual | Ctrl+Shift+1, 2 ou 3 | Cmd+Option+1, 2 ou 3 |
 | Ir para a próxima sessão que precisa de você | Ctrl+Shift+J | Cmd+J |
-| Tirar do painel (a sessão continua) | Ctrl+Shift+W | Cmd+W |
-| Focar em um painel ou voltar à grade | Ctrl+Shift+M | Cmd+M |
+| Voltar à última sessão | Ctrl+Shift+O | Cmd+Shift+O |
+| Próxima sessão do projeto | Ctrl+Tab | Ctrl+Tab |
+| Sessão anterior do projeto | Ctrl+Shift+Tab | Ctrl+Shift+Tab |
+| Renomear a sessão em foco | Ctrl+Shift+R | Cmd+Shift+R |
+| Renomear a sessão selecionada na lateral | F2 | F2 |
+| Encerrar a sessão em foco | Ctrl+Shift+Q | Cmd+Shift+W |
+| Ir para o painel ao lado | Ctrl+Shift+setas | Cmd+Option+setas |
 | Ir para o painel 1 a 4 | Alt+1 a Alt+4 | Cmd+1 a Cmd+4 |
+| Focar em um painel ou voltar à grade | Ctrl+Shift+M | Cmd+M |
+| Tirar do painel (a sessão continua) | Ctrl+Shift+W | Cmd+W |
+| Projeto anterior | Ctrl+Shift+PageUp | Cmd+Shift+↑ |
+| Próximo projeto | Ctrl+Shift+PageDown | Cmd+Shift+↓ |
+| Trocar de área | Ctrl+Shift+S | Cmd+Shift+S |
+| Abrir Agora ou voltar ao projeto | Ctrl+Shift+A | Cmd+Shift+A |
 | Copiar a seleção | Ctrl+Shift+C | Cmd+C |
 | Colar | Ctrl+Shift+V | Cmd+V |
 | Quebra de linha no Claude Code e no Codex | Shift+Enter | Shift+Enter |
-| Renomear a sessão selecionada na lateral | F2 | F2 |
 | Abrir um link do terminal | Ctrl+clique | Cmd+clique |
+| Buscar sessão, projeto ou ação | Ctrl+Shift+K | Cmd+K |
+| Abrir Configurações | Ctrl+Shift+, | Cmd+, |
+| Abrir os atalhos do teclado | Ctrl+Shift+/ | Cmd+/ |
+
+Encerrar pergunta antes se a sessão ainda roda. No Linux e no Windows, as combinações com Ctrl+Shift desta lista ficam com o Termo e não chegam ao programa do terminal; as mesmas letras só com Ctrl, como Ctrl+R, chegam.
+
+## Áreas
+
+Uma área separa projetos, como os do trabalho e os pessoais. Com pelo menos um projeto, o topo da lateral mostra a área escolhida. Clique nele para trocar de área, criar uma em "Nova área" ou editar uma pelo lápis. Para mover um só projeto, clique nele com o botão direito.
+
+- Com uma área escolhida, a lateral e a tela **Agora** mostram só os projetos dela, e um projeto novo entra nela. Projetos sem área aparecem em "Todas as áreas".
+- Os avisos, o número ao lado de Agora, a busca e o atalho para a próxima sessão que precisa de você valem para todas as áreas. Abrir algo de outra área troca a área escolhida.
+- Cada projeto fica em uma só área. Excluir uma área não remove os projetos dela.
 
 ## Status dos agents
 
@@ -76,17 +101,17 @@ O status não aparece dentro do `tmux`, no Windows, nem com `codex` digitado em 
 
 | | Linux | macOS |
 | --- | --- | --- |
-| Projetos (`projects.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
-| Disposição dos painéis (`layout.json`) e plugins de status (`agent-plugins`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
+| Projetos e suas áreas (`projects.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
+| Disposição dos painéis e área escolhida (`layout.json`) e plugins de status (`agent-plugins`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
 
 No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não grava log em arquivo: para ver as mensagens dela, abra pelo terminal com `~/.local/bin/termo`.
 
 ## Sessões
 
 - Fechar a janela não encerra nada: o motor continua com as sessões, e ao abrir de novo elas voltam com os últimos 2 MiB de saída de cada uma.
-- Ao sair do Claude Code ou do Codex, o painel vira um terminal comum na pasta do projeto. Para fechar a sessão, use o X ou `exit`.
+- Ao sair do Claude Code ou do Codex, o painel vira um terminal comum na pasta do projeto. Para fechar a sessão, use o X, o atalho de encerrar ou `exit`.
 - Sem sessões rodando e sem janela por 60 segundos, o motor se encerra sozinho. A última saída das sessões encerradas some com ele.
-- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos e a disposição ficam salvos.
+- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos, as áreas e a disposição ficam salvos.
 
 ## Encerrar o motor à mão
 
