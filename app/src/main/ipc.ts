@@ -167,8 +167,10 @@ export function registerIpc(deps: IpcDependencies): void {
     if (known.includes(undefined)) return invalid
     return link.request<Environment>('environment.set', { ...(id !== undefined && { id }), name, items: known })
   })
-  handle(channels.answerRequest, invalid, (id, accept) =>
-    isString(id) && typeof accept === 'boolean' ? voided(link.request('request.answer', { id, accept })) : invalid
+  handle(channels.answerRequest, invalid, (id, accept, revision) =>
+    isString(id) && typeof accept === 'boolean' && isString(revision)
+      ? voided(link.request('request.answer', { id, accept, revision }))
+      : invalid
   )
   handle(channels.adoptDetected, invalid, (params) => {
     const { id, name, command, folder, port } = (params ?? {}) as Record<string, unknown>

@@ -1,8 +1,7 @@
 // What the agents ask to start: what comes with it, and where it shows once the
 // person allows it.
 
-import type { Project, RequestedItem, Service, ServiceRequest } from '../../../shared/api'
-import { type ItemView, sameContainer, viewsOf } from './environments'
+import type { Detected, Project, RequestedItem, Service, ServiceRequest } from '../../../shared/api'
 import type { State } from './store'
 
 /** The new list, with the objects of the old one for what is the same: only what changed is another. */
@@ -16,10 +15,13 @@ export function keepSame(before: ServiceRequest[], now: ServiceRequest[]): Servi
 export const requestOf = (requests: ServiceRequest[], sessionId: number): ServiceRequest | undefined =>
   requests.find((request) => request.sessionId === sessionId)
 
-type Known = Parameters<typeof viewsOf>[0]
+type Known = Pick<State, 'projects' | 'services' | 'environments'>
 
 /** The whole path of where it runs. */
-export function folderOf({ projects }: Pick<State, 'projects'>, { projectId, folder }: Service): string {
+export function folderOf(
+  { projects }: Pick<State, 'projects'>,
+  { projectId, folder }: Pick<Service, 'projectId' | 'folder'>
+): string {
   const root = projects.find(({ id }) => id === projectId)?.path ?? ''
   return folder ? `${root.replace(/\/+$/, '')}/${folder}` : root
 }
@@ -31,6 +33,9 @@ export function folderInside({ path }: Project, folder: string): string | null {
   return folder.startsWith(`${root}/`) ? folder.slice(root.length + 1) : null
 }
 
+/** What it was started with, or else what it says that it is, which may be anything. */
+export const detectedLabel = ({ command, title }: Detected): string => command ?? title
+
 /** The service is this item, as it is now or as it was before the request. */
 const isItem = (state: Known, service: Service, { type, name, folder, previous }: RequestedItem): boolean => {
   const own = folderOf(state, service)
@@ -39,18 +44,6 @@ const isItem = (state: Known, service: Service, { type, name, folder, previous }
 
 const environmentOf = ({ environments }: Known, { environment }: ServiceRequest) =>
   environment === null ? undefined : environments?.find(({ name }) => name === environment)
-
-/** What is already in the environment and was not asked for, which starts with it too. In doubt, it is one of them. */
-export function othersIn(state: Known, request: ServiceRequest): ItemView[] {
-  const environment = environmentOf(state, request)
-  if (!environment) return []
-  return viewsOf(state, environment).filter(({ service, target }) =>
-    request.items.every((item) => {
-      if (service) return !isItem(state, service, item)
-      return item.type !== 'container' || target.type !== 'container' || !sameContainer(target, { ...item, service: item.name })
-    })
-  )
-}
 
 /** Null while the engine has none of it. */
 export function placeOfServices(

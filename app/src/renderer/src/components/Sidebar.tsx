@@ -112,7 +112,7 @@ function SearchButton() {
 function NowButton() {
   const { state, actions } = useStore()
   const { platform } = useStoreContext().api
-  const waiting = waitingCount(state.sessions)
+  const waiting = waitingCount(state.sessions, state.requests)
   return (
     <button
       className="row now-button"

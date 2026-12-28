@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AgentStatus, Project, Session } from '../../../shared/api'
 import { activity, elapsed, exitDescription, folderHint, headline, kindNames, listLabel, requestLabel, shownKind, statusNames, waitingElsewhereLabel } from '../labels'
 import { waitingElsewhere } from '../state/areas'
-import { agentSessions } from '../state/attention'
+import { agentSessions, waitingCount } from '../state/attention'
 import { requestOf } from '../state/requests'
 import { hintProps } from '../state/shortcuts'
 import { shownProjects, useStore, useStoreContext } from '../state/store'
@@ -22,8 +22,9 @@ export function Now() {
   const { area = null } = state.layout
   const page = useRef<HTMLDivElement>(null)
   const now = useClock()
-  const sessions = agentSessions(state.sessions.filter(({ projectId }) => projects.some(({ id }) => id === projectId)))
-  const elsewhere = waitingElsewhere(state.sessions, state.projects, area)
+  const own = state.sessions.filter(({ projectId }) => projects.some(({ id }) => id === projectId))
+  const sessions = agentSessions(own)
+  const elsewhere = waitingElsewhere(state.sessions, state.projects, area, state.requests)
 
   // The focus would stay in a terminal that is hidden, or be nowhere after the
   // row or the button that had it is gone.
@@ -37,7 +38,7 @@ export function Now() {
       <PageBar title="Agora" />
       <div ref={page} className="now" tabIndex={-1} role="region" aria-label="Agora">
         <div className="now-page">
-          <p className="headline">{headline(sessions, area !== null)}</p>
+          <p className="headline">{headline(sessions, area !== null, waitingCount(own, state.requests))}</p>
           {elsewhere > 0 && (
             <p className="elsewhere">
               <StatusGlyph status="needs" size={15} decorative />
@@ -131,10 +132,11 @@ function Lights({ sessions }: { sessions: Session[] }) {
           const own = sessions.filter(({ projectId }) => projectId === project.id)
           const working = own.filter(({ agent }) => agent?.status === 'working').length
           const level = own.length === 0 ? 0.1 : Math.min(1, 0.3 + 0.3 * working)
+          const waiting = waitingCount(state.sessions.filter(({ projectId }) => projectId === project.id), state.requests)
           // They are by urgency.
-          const status = own[0]?.agent?.status
+          const status = waiting > 0 ? 'needs' : own[0]?.agent?.status
           const hint = folderHint(project, state.projects)
-          const note = activity(own)
+          const note = activity(own, waiting)
           return (
             <button
               key={project.id}

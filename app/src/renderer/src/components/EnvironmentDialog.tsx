@@ -6,6 +6,7 @@ import { plain } from '../state/search'
 import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
+import { intoSight } from './ServiceFields'
 
 /** With more than these, there is a field to find one. */
 const MANY = 8
@@ -50,6 +51,8 @@ export function EnvironmentDialog({ id }: { id: string | null }) {
   const save = async () => {
     if (saving) return
     setSaving(true)
+    // What is wrong is told again, and seen, even if it is the same.
+    setProblem(null)
     setProblem(await actions.saveEnvironment(id, name, itemsOf(draft, choices, environment)))
     setSaving(false)
   }
@@ -143,7 +146,7 @@ export function EnvironmentDialog({ id }: { id: string | null }) {
           </div>
         </fieldset>
         {problem !== null && (
-          <p id={`${labelId}-problem`} className="error" role="alert">
+          <p ref={intoSight} id={`${labelId}-problem`} className="error" role="alert">
             {problem}
           </p>
         )}

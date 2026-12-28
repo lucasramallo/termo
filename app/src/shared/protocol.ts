@@ -124,7 +124,7 @@ export interface ItemProgress {
   state: ItemState
   /** One line for the person, in any state. */
   detail: string | null
-  /** Of some failures: `port_in_use`, `timeout` or `docker_failed`. */
+  /** Of some failures: `port_in_use`, `timeout` or `docker_failed`. `finished` if it had only to end, and did. */
   code?: string
   /** Only of a container: its id, or null if it does not exist. An engine from before this does not send it. */
   container?: string | null
@@ -150,6 +150,10 @@ export interface ServiceRequest {
   items: RequestedItem[]
   /** Folders that become projects. */
   newProjects: string[]
+  /** What else is in the environment, and starts with it. */
+  others: RequestedItem[]
+  /** Another each time that any of the rest is. */
+  revision: string
 }
 
 /** Against what is registered. */
@@ -168,8 +172,8 @@ export interface RequestedItem {
   /** The names of others in the environment. */
   needs: string[]
   change: RequestChange
-  /** Of a service that changes. */
-  previous?: { command: string; folder: string; port: number | null }
+  /** Of one that changes. */
+  previous?: { command: string | null; folder: string; port: number | null; needs: string[] }
   /** It is running, and is stopped to start with what changed. */
   restarts: boolean
 }
@@ -182,8 +186,10 @@ export interface Detected {
   agent: AgentName | null
   projectId: string
   name: string
-  /** As the system tells it, which may not be what was typed. */
-  command: string
+  /** As the system tells it, which may not be what was typed. Null if that is not known. */
+  command: string | null
+  /** What the program says that it is, only to be shown: it may be anything. */
+  title: string
   /** The whole path. */
   folder: string
   ports: number[]

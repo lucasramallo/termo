@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type KeyboardEvent, useState } from 'react'
 import { nameFromCommand, type TypedPlace } from '../state/services'
 import { useStore } from '../state/store'
 import { Icon } from './Icon'
@@ -19,6 +19,13 @@ interface Props extends TypedService {
 /** For what is wrong, which may come below the end of a small window. */
 export const intoSight = (problem: HTMLElement | null): void => problem?.scrollIntoView?.({ block: 'nearest' })
 
+/** As in a field of a single line. */
+function sendWithEnter(event: KeyboardEvent<HTMLTextAreaElement>): void {
+  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+  event.preventDefault()
+  if (!event.repeat) event.currentTarget.form?.requestSubmit()
+}
+
 /** What a service is, for the dialogs that create and edit it. Without a name, it gets the one shown in its place. */
 export function ServiceFields({ name, command, folder, port, problemId, autoFocus, onChange }: Props) {
   const { knowsPlaces } = useStore().state
@@ -27,15 +34,18 @@ export function ServiceFields({ name, command, folder, port, problemId, autoFocu
     <>
       <label className="field">
         Comando do serviço
-        <input
-          type="text"
+        {/* All of it is in sight, however long. */}
+        <textarea
+          className="command-field"
+          rows={1}
           autoComplete="off"
           spellCheck={false}
           placeholder="npm run dev"
           data-autofocus={autoFocus === 'command' || undefined}
           aria-describedby={problemId}
           value={command}
-          onChange={(event) => onChange({ command: event.target.value })}
+          onKeyDown={sendWithEnter}
+          onChange={(event) => onChange({ command: event.target.value.replace(/[\r\n]+/g, ' ') })}
         />
       </label>
       <label className="field">

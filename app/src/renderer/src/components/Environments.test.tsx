@@ -259,7 +259,13 @@ describe('environments in the window', () => {
       await open()
       act(() => store.actions.openEnvironment('e'))
       await user.click(within(dialog()).getByRole('button', { name: 'Salvar' }))
-      expect(within(dialog()).getByRole('alert').textContent).toBe(termo.errors.setEnvironment)
+      const alert = within(dialog()).getByRole('alert')
+      expect(alert.textContent).toBe(termo.errors.setEnvironment)
+      // Again, even if it is the same: it is told and brought into sight.
+      const seen = vi.spyOn(Element.prototype, 'scrollIntoView')
+      await user.click(within(dialog()).getByRole('button', { name: 'Salvar' }))
+      expect(within(dialog()).getByRole('alert')).not.toBe(alert)
+      expect(seen.mock.contexts).toContain(within(dialog()).getByRole('alert'))
     })
 
     it('finds one among many by its name, and keeps what the filter hides', async () => {

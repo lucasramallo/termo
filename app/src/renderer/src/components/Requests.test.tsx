@@ -34,13 +34,17 @@ describe('what an agent asks to start', () => {
       change: 'changed',
       restarts: true,
       command: 'npm run worker -- --all',
-      previous: { command: 'npm run worker', folder: '/work/loja', port: 4000 }
+      previous: { command: 'npm run worker', folder: '/work/loja', port: 4000, needs: [] }
     }),
     requestedItem('web', { change: 'same' })
   ]
   const request = serviceRequest('r', 1, items, {
     environment: 'Loja',
     environmentChange: 'changed',
+    others: [
+      requestedItem('cron', { change: 'same', command: 'node cron.js', folder: '/work/loja/jobs' }),
+      requestedItem('cache', { type: 'container', change: 'same', command: null })
+    ],
     newProjects: ['/work/novo']
   })
 
@@ -191,6 +195,32 @@ describe('what an agent asks to start', () => {
     })
   })
 
+  it('shows what else starts as the engine tells it', async () => {
+    const others = [requestedItem('cron', { change: 'same', command: 'make OTHER', port: 9000 })]
+    await open({ ...request, others })
+    expect(item('cron').textContent).toMatch(/make OTHER.*9000/)
+    act(() => termo.setRequests([{ ...request, revision: 'two', others: [{ ...others[0]!, command: 'make THIRD' }] }]))
+    expect(item('cron').textContent).toContain('make THIRD')
+    expect(within(dialog()).getByRole('status').textContent).toContain('O pedido mudou')
+    act(() => termo.setRequests([{ ...request, revision: 'three', others: [] }]))
+    expect(within(dialog()).queryByRole('heading', { name: /Também iniciam/ })).toBeNull()
+  })
+
+  it('shows what one waited for before', async () => {
+    const previous = { command: 'npm run api', folder: '/work/loja', port: null }
+    const changed = (needs: string[], before: string[]) =>
+      requestedItem('api', { change: 'changed', needs, previous: { ...previous, needs: before } })
+    await open({ ...request, items: [changed(['db', 'fila'], ['db'])] })
+    expect(item('api').textContent).toMatch(/Espera por ?db, fila ?Antes ?db/)
+    expect(item('api').textContent!.match(/Antes/g)).toHaveLength(1)
+    act(() => termo.setRequests([{ ...request, items: [changed([], ['db'])] }]))
+    expect(item('api').textContent).toMatch(/Espera por ?Nada ?Antes ?db/)
+    act(() => termo.setRequests([{ ...request, items: [changed(['db'], [])] }]))
+    expect(item('api').textContent).toMatch(/Espera por ?db ?Antes ?Nada/)
+    act(() => termo.setRequests([{ ...request, items: [changed(['db'], ['db'])] }]))
+    expect(item('api').textContent).not.toContain('Antes')
+  })
+
   describe('is answered', () => {
     const accept = () => button('Autorizar e iniciar')
     const isReady = () => accept().getAttribute('aria-disabled') === null
@@ -210,7 +240,7 @@ describe('what an agent asks to start', () => {
       fireEvent.click(accept())
       fireEvent.click(accept())
       await wait()
-      expect(termo.called('answerRequest')).toEqual([['r', true]])
+      expect(termo.called('answerRequest')).toEqual([['r', true, 'one']])
     })
 
     it('not by the click that brings the window back', async () => {
@@ -229,7 +259,7 @@ describe('what an agent asks to start', () => {
     it('after the person had time to see what changed', async () => {
       await open()
       await wait(800)
-      act(() => termo.setRequests([{ ...request, items: [{ ...items[1]!, command: 'rm -rf .' }] }]))
+      act(() => termo.setRequests([{ ...request, revision: 'two', items: [{ ...items[1]!, command: 'rm -rf .' }] }]))
       expect(item('api').textContent).toContain('rm -rf .')
       expect(within(dialog()).getByRole('status').textContent).toContain('O pedido mudou')
       expect(isReady()).toBe(false)
@@ -239,7 +269,65 @@ describe('what an agent asks to start', () => {
       await wait(1000)
       fireEvent.click(accept())
       await wait()
-      expect(termo.called('answerRequest')).toEqual([['r', true]])
+      expect(termo.called('answerRequest')).toEqual([['r', true, 'two']])
+    })
+
+    describe('when the list does not fit', () => {
+      let top = 0
+      const list = () => within(dialog()).getByRole('group', { name: 'O que vai rodar' })
+      const scrollTo = (place: number) => {
+        top = place
+        fireEvent.scroll(list())
+      }
+      beforeEach(() => {
+        top = 0
+        vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(3000)
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200)
+      })
+      const openLong = async () => {
+        await open()
+        Object.defineProperty(list(), 'scrollTop', { get: () => top, set: (place: number) => (top = place) })
+      }
+
+      it('with yes only after its end was reached, once', async () => {
+        await openLong()
+        await wait(800)
+        expect(dialog().textContent).toContain('Role até o fim para poder autorizar')
+        expect(accept().getAttribute('aria-describedby')).toBe(within(dialog()).getByText(/Role até o fim/).id)
+        fireEvent.click(accept())
+        await wait()
+        expect(termo.called('answerRequest')).toEqual([])
+        scrollTo(1500)
+        expect(isReady()).toBe(false)
+        scrollTo(2800)
+        expect(isReady()).toBe(true)
+        scrollTo(0)
+        expect(isReady()).toBe(true)
+        fireEvent.click(accept())
+        await wait()
+        expect(termo.called('answerRequest')).toEqual([['r', true, 'one']])
+      })
+
+      it('from the top again once something changed, which it says', async () => {
+        await openLong()
+        scrollTo(2800)
+        await wait(800)
+        act(() => termo.setRequests([{ ...request, revision: 'two' }]))
+        expect(top).toBe(0)
+        expect(within(dialog()).getByRole('status').textContent).toContain('O pedido mudou')
+        await wait(2000)
+        expect(isReady()).toBe(false)
+        scrollTo(2800)
+        expect(isReady()).toBe(true)
+      })
+
+      it('with no without reading it', async () => {
+        await open()
+        await wait(800)
+        fireEvent.click(button('Recusar'))
+        await wait()
+        expect(termo.called('answerRequest')).toEqual([['r', false, 'one']])
+      })
     })
 
     it('with no, and the terminal gets the focus back', async () => {
@@ -247,7 +335,7 @@ describe('what an agent asks to start', () => {
       await wait(800)
       fireEvent.click(button('Recusar'))
       await wait()
-      expect(termo.called('answerRequest')).toEqual([['r', false]])
+      expect(termo.called('answerRequest')).toEqual([['r', false, 'one']])
       noDialog()
       expect(document.activeElement?.tagName).toBe('TEXTAREA')
     })
@@ -286,6 +374,17 @@ describe('what an agent asks to start', () => {
       fireEvent.click(button('Ver o próximo'))
       expect(dialog().textContent).toContain('Pedido 2 de 2')
       expect(item('site')).toBeTruthy()
+      // What went wrong with the other is not of this one.
+      termo.errors.answerRequest = 'Não salvou o segundo.'
+      termo.codes.answerRequest = 'internal'
+      await wait(800)
+      fireEvent.click(button('Recusar'))
+      await wait()
+      expect(within(dialog()).getByRole('alert')).toBeTruthy()
+      fireEvent.click(button('Ver o próximo'))
+      expect(dialog().textContent).toContain('Pedido 1 de 2')
+      expect(within(dialog()).queryByRole('alert')).toBeNull()
+      fireEvent.click(button('Ver o próximo'))
       // It is another one to look at.
       expect(isReady()).toBe(false)
       expect(within(dialog()).queryByRole('status')).toBeNull()

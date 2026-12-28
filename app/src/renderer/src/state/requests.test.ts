@@ -8,7 +8,7 @@ import {
   serviceItem,
   serviceRequest
 } from '../test-support/fake-termo'
-import { folderInside, keepSame, othersIn, placeOfServices } from './requests'
+import { folderInside, keepSame, placeOfServices } from './requests'
 import type { State } from './store'
 
 const api = service('api', 'loja', { folder: 'back', port: 3000 })
@@ -35,37 +35,6 @@ describe('the list of the requests', () => {
     expect(kept[0]).toBe(before[0])
     expect(kept[1]).toBe(now[1])
     expect(keepSame(before, [])).toEqual([])
-  })
-})
-
-describe('what starts besides what was asked for', () => {
-  const asked = (...items: Parameters<typeof serviceRequest>[2]) => serviceRequest('r', 1, items, { environment: 'Loja' })
-  const names = (request: ReturnType<typeof asked>, more: Partial<State> = {}) =>
-    othersIn(state(more), request).map(({ name }) => name)
-
-  it('is the rest of the environment', () => {
-    expect(names(asked(requestedItem('worker')))).toEqual(['db', 'api', 'site'])
-    expect(names(asked(requestedItem('api', { folder: '/work/loja/back' })))).toEqual(['db', 'site'])
-    // In another folder it is another one with the same name.
-    expect(names(asked(requestedItem('api')))).toEqual(['db', 'api', 'site'])
-  })
-
-  it('leaves out one whose folder the request changes', () => {
-    const previous = { command: 'x', folder: '/work/loja/back', port: null }
-    expect(names(asked(requestedItem('api', { change: 'changed', previous })))).toEqual(['db', 'site'])
-  })
-
-  it('knows a container by its files, given or not', () => {
-    const db = (files: string[]) => requestedItem('db', { type: 'container', command: null, files })
-    expect(names(asked(db([])))).toEqual(['api', 'site'])
-    expect(names(asked(db(['/work/loja/compose.yaml'])))).toEqual(['api', 'site'])
-    expect(names(asked(db(['/work/loja/other.yaml'])))).toEqual(['db', 'api', 'site'])
-  })
-
-  it('is nothing without an environment that exists', () => {
-    expect(names({ ...asked(requestedItem('x')), environment: null })).toEqual([])
-    expect(names({ ...asked(requestedItem('x')), environment: 'Outro' })).toEqual([])
-    expect(names(asked(requestedItem('x')), { environments: null })).toEqual([])
   })
 })
 

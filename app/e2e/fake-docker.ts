@@ -11,6 +11,8 @@ import { join } from 'node:path'
  *
  * Compose creates what was given with `offer`, and stops it. `wait-<service>` holds it
  * up, as an image that takes long, and `fail-<service>` makes it fail with its text.
+ * What it says of its files is in `config`. A container with `once-<service>` ends by
+ * itself, with 0, each time that it starts, as soon as there is no `hold-<service>`.
  */
 const PROGRAM = `#!/bin/sh
 cd "$HOME/docker" || exit 1
@@ -18,6 +20,10 @@ printf '%s\\n' "$*" >>calls
 fail() { cat "$1" >&2; exit 1; }
 lock() { until mkdir lock 2>/dev/null; do sleep 0.01; done; }
 change() { lock; sed "/$1/s/\\"Status\\":\\"[a-z]*\\",\\"ExitCode\\":[0-9]*/\\"Status\\":\\"$2\\",\\"ExitCode\\":$3/" containers >changed; mv changed containers; echo '"'$4'"' >>events; rmdir lock; }
+once() {
+  [ -e "once-$1" ] || return 0
+  { while [ -e "hold-$1" ]; do sleep 0.02; done; change "$2" exited 0 die; } </dev/null >/dev/null 2>&1 &
+}
 case "$1" in
   ps | inspect | stats) [ ! -e down ] || fail down ;;
 esac
@@ -34,11 +40,15 @@ case "$1" in
     while [ -e slow ]; do sleep 0.02; done
     [ ! -e refuse ] || fail refuse
     [ "$1" = start ] || { echo "$2" >>stops; change "$2" exited 137 die; }
-    [ "$1" = stop ] || change "$2" running 0 start ;;
+    [ "$1" = stop ] && exit
+    change "$2" running 0 start
+    once "$(grep "$2" containers | grep -o 'service":"[^"]*"' | cut -d'"' -f3)" "$2" ;;
   compose)
     for service; do :; done
     case " $* " in
-      *" config "*) echo '{}'; exit ;;
+      *" config "*) cat config; exit ;;
+      # Nothing is harmed.
+      *" --dry-run "*) exit ;;
       *" stop "*)
         id=$(grep -F "service\\":\\"$service\\"" containers | grep -o '"id":"[0-9a-f]*"' | cut -d'"' -f4)
         echo "$id" >>stops
@@ -55,7 +65,8 @@ case "$1" in
     lock
     cat "up-$service" >>containers
     echo '"start"' >>events
-    rmdir lock ;;
+    rmdir lock
+    once "$service" "$(grep -o '"id":"[0-9a-f]*"' "up-$service" | cut -d'"' -f4)" ;;
   logs)
     for id; do :; done
     stops=$(grep -c "$id" stops)
@@ -88,21 +99,27 @@ export class FakeDocker {
     writeFileSync(join(home, 'bin/docker'), PROGRAM)
     chmodSync(join(home, 'bin/docker'), 0o755)
     for (const name of ['containers', 'events', 'stats', 'calls', 'stops']) writeFileSync(join(this.dir, name), '')
+    this.write('config', '{}')
   }
 
   /** In the place of all that there were, and tells it. */
   set(containers: FakeContainer[]): void {
     this.write('containers', this.linesOf(containers, 1).join(''))
-    const stats = containers.map(({ cpu = 1 }, index) =>
-      JSON.stringify({ Container: idOf(index + 1), CPUPerc: `${cpu}%`, MemUsage: '64MiB / 15GiB' })
-    )
-    this.write('stats', stats.map((line) => `${line}\n`).join(''))
+    this.write('stats', this.statsOf(containers, 1))
     appendFileSync(join(this.dir, 'events'), '"start"\n')
   }
 
   /** What Compose can create, in the files that say so. */
   offer(containers: FakeContainer[]): void {
     this.linesOf(containers, 100).forEach((line, index) => this.write(`up-${containers[index]!.service}`, line))
+    appendFileSync(join(this.dir, 'stats'), this.statsOf(containers, 100))
+  }
+
+  private statsOf(containers: FakeContainer[], first: number): string {
+    const lines = containers.map(({ cpu = 1 }, index) =>
+      JSON.stringify({ Container: idOf(index + first), CPUPerc: `${cpu}%`, MemUsage: '64MiB / 15GiB' })
+    )
+    return lines.map((line) => `${line}\n`).join('')
   }
 
   private linesOf(containers: FakeContainer[], first: number): string[] {
@@ -135,6 +152,11 @@ export class FakeDocker {
 
   remove(name: string): void {
     rmSync(join(this.dir, name))
+  }
+
+  /** The ones that made Compose create something, without its rehearsals. */
+  ups(): string[] {
+    return this.calls('compose').filter((call) => call.includes(' up ') && !call.includes(' --dry-run '))
   }
 
   /** The ones that begin with this. */

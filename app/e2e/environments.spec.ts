@@ -200,7 +200,7 @@ test('says what went wrong, what waited for it, and starts only what is missing'
   await new Promise((resolve) => other.close(resolve))
   await group(termo).getByRole('button', { name: 'Iniciar o que falta: Loja' }).click()
   await expect(group(termo).locator('.environment-state')).toHaveText('Rodando')
-  expect(docker.calls('compose').filter((call) => call.includes(' up '))).toHaveLength(1)
+  expect(docker.ups()).toHaveLength(1)
   await expect(page.getByRole('button', { name: 'Monitor', exact: true })).toBeVisible()
 })
 
@@ -225,7 +225,7 @@ test('changes one, and shows in both what two of them share', async ({ termo }) 
   await expect(rowIn('Filas', 'site').getByRole('img', { name: 'Parado' })).toBeVisible()
   await group(termo, 'Filas').getByRole('button', { name: 'Iniciar o que falta: Filas' }).click()
   await expect(group(termo, 'Filas').locator('.environment-state')).toHaveText('Rodando')
-  expect(docker.calls('compose').filter((call) => call.includes(' up '))).toHaveLength(1)
+  expect(docker.ups()).toHaveLength(1)
 
   // It is changed with all of it running, which goes on.
   await group(termo).getByRole('button', { name: 'Mais ações do ambiente Loja' }).click()

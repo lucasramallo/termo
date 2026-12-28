@@ -65,7 +65,7 @@ export function SettingsDialog() {
               Os contêineres do Docker Compose e os servidores que um agent deixar rodando aparecem sozinhos no projeto.
               Os agents podem criar serviços, sempre com a sua autorização. Desligar não para o que está rodando.
             </Switch>
-            <ClaudeServices state={states?.claude} />
+            {autoServices && <ClaudeServices state={states?.claude} />}
             <ul>
               <PluginRow
                 plugin="codex-services"

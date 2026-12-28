@@ -88,7 +88,9 @@ describe('containers in the window', () => {
     it.each([
       [{ health: 'starting' }, 'Iniciando', 'Iniciando'],
       [{ health: 'unhealthy' }, 'Com problema', 'Com problema'],
-      [{ state: 'exited', exitCode: 137 }, 'Parado', ''],
+      [{ state: 'exited', exitCode: 143 }, 'Parado', ''],
+      // By whoever stopped it, or for lack of memory: Docker does not tell.
+      [{ state: 'exited', exitCode: 137 }, 'Parado', 'Encerrado à força, código 137'],
       [{ state: 'exited', exitCode: 1 }, 'Falhou', 'Falhou, código 1']
     ] as const)('says how one is: %j', async (more, name, text) => {
       await openPanel()

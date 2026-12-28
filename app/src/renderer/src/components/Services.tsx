@@ -1,7 +1,7 @@
 // What the Painel, the Monitor and the panes show of a service, and of a
 // container, which is as one of them but for what only the person creates.
 
-import type { KeyboardEvent, MouseEvent, ReactNode } from 'react'
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import type { Container, Service, Session } from '../../../shared/api'
 import { itemStatusNames, memoryLabel, percentLabel } from '../labels'
 import { containerName, type ContainerStatus, isActive, shownStatus } from '../state/containers'
@@ -13,6 +13,7 @@ import { Icon } from './Icon'
 import { MenuButton } from './MenuButton'
 import type { MenuItem } from './Menu'
 import { StatusGlyph } from './StatusGlyph'
+import { Verbatim } from './Verbatim'
 
 /** Beyond these, how many more there are. */
 const MAX_PORTS = 4
@@ -126,12 +127,44 @@ export function ServiceRow({ service, session, view, ...row }: RowProps & { serv
       ) : (
         <>
           {status === 'failed' && <Failure exitCode={session?.exitCode ?? null} />}
-          <span className="service-command" title={aboutService(service)}>
-            {command}
-          </span>
+          <ClippedCommand text={command} title={aboutService(service)} />
         </>
       )}
     </Row>
+  )
+}
+
+/** In one line. If that is not all of it, a press shows the rest. */
+export function ClippedCommand({ text, title }: { text: string; title: string }) {
+  const place = useRef<HTMLElement>(null)
+  const [isCut, setCut] = useState(false)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    // Open, it takes all the lines that it needs, and is still one that is cut otherwise.
+    if (open) return
+    const look = () => setCut(place.current!.scrollWidth > place.current!.clientWidth)
+    look()
+    const observer = new ResizeObserver(look)
+    observer.observe(place.current!)
+    return () => observer.disconnect()
+  }, [text, open, isCut])
+  if (!isCut) {
+    return (
+      <span ref={place} className="service-command" title={title}>
+        <Verbatim text={text} />
+      </span>
+    )
+  }
+  return (
+    <button
+      ref={place as RefObject<HTMLButtonElement>}
+      className="service-command"
+      aria-expanded={open}
+      title={open ? 'Mostrar em uma linha' : 'Mostrar o comando inteiro'}
+      onClick={() => setOpen(!open)}
+    >
+      <Verbatim text={text} />
+    </button>
   )
 }
 
@@ -206,6 +239,9 @@ export function ItemNote({ view, status, origin, open = [], short = false }: Ite
         </span>
       )}
       {detail && <span className="service-detail">{detail}</span>}
+      {!detail && status === 'stopped' && view.container?.exitCode === KILLED && (
+        <span className="service-detail">{KILLED_LABEL}</span>
+      )}
       <span title={origin}>{elsewhere ? `${kind} · ${project.name}` : kind}</span>
       {port !== undefined && <span title="A porta em que ele fica pronto">porta {port}</span>}
       {needs.length > 0 && (
@@ -221,8 +257,13 @@ export function ItemNote({ view, status, origin, open = [], short = false }: Ite
 export const originOf = ({ composeProject, folder, files }: Container): string =>
   [`Contêiner do projeto ${composeProject}, do Docker Compose`, ...(files.length > 0 ? files : [folder])].join('\n')
 
+/** Docker ends with this one that takes too long to stop, and the system one that it has no memory for. */
+const KILLED = 137
+const KILLED_LABEL = 'Encerrado à força, código 137'
+
 /** Its state in words, unless the sign beside its name is enough. */
 export function ContainerNote({ container, status }: { container: Container; status: ContainerStatus }) {
+  if (status === 'stopped' && container.exitCode === KILLED) return <span className="service-detail">{KILLED_LABEL}</span>
   if (status === 'running' || status === 'stopped') return null
   if (status === 'failed') return <Failure exitCode={container.exitCode} />
   return (

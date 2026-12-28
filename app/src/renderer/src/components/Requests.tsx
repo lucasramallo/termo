@@ -1,20 +1,18 @@
 // What the agents ask to register and start. The person sees all of it before
 // allowing it, and nothing here opens or takes the focus by itself.
 
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import type { RequestedItem, ServiceRequest, Session } from '../../../shared/api'
 import { changeNames, kindNames, requestLabel, requestSizeLabel } from '../labels'
-import type { ItemView } from '../state/environments'
-import { folderOf, othersIn, requestOf } from '../state/requests'
+import { requestOf } from '../state/requests'
 import { useStore } from '../state/store'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
+import { FIRST_LOOK_MS, ignoreHeld, useSeen } from './seen'
 import { intoSight } from './ServiceFields'
 import { StatusGlyph } from './StatusGlyph'
 import { Verbatim } from './Verbatim'
 
-/** Until a press can be an answer: one that was on its way was for something else. */
-const FIRST_LOOK_MS = 700
 /** After what is on screen changed, which has to be read again. */
 const SECOND_LOOK_MS = 1500
 
@@ -53,27 +51,28 @@ export function RequestDialog({ request, changed }: { request: ServiceRequest; c
   const titleId = useId()
   const [failure, setFailure] = useState<{ request: ServiceRequest; message: string } | null>(null)
   const isReady = useSeen(request, changed ? SECOND_LOOK_MS : FIRST_LOOK_MS)
-  const { list, hasMore, look } = useRest(request)
+  const { list, hasMore, isRead, look } = useRest(request)
+  const moreId = useId()
 
-  const { id, sessionId, agent, environment, environmentChange, items, newProjects } = request
+  const { id, sessionId, agent, environment, environmentChange, items, others, newProjects } = request
   const session = sessions.find((session) => session.id === sessionId)
   const project = projects.find((project) => project.id === session?.projectId)
   const from = [agent ? kindNames[agent] : 'Pedido de um programa no terminal', session?.title, project?.name]
   const same = items.filter(({ change }) => change === 'same')
   const news = items.filter(({ change }) => change !== 'same')
-  const others = othersIn(state, request)
   const at = requests.findIndex((other) => other.id === id)
   const next = requests[(at + 1) % requests.length]
-  const waits = !isReady || answering !== null
+  // Refusing is safe without having read it.
+  const waits = (accept: boolean) => !isReady || answering !== null || (accept && !isRead)
 
   const answer = async (accept: boolean) => {
-    if (waits) return
+    if (waits(accept)) return
     setFailure(null)
     const message = await actions.answerRequest(request, accept)
     if (message !== null) setFailure({ request, message })
   }
   const press = (accept: boolean) => ({
-    'aria-disabled': waits || undefined,
+    'aria-disabled': waits(accept) || undefined,
     onKeyDown: ignoreHeld,
     onClick: () => void answer(accept)
   })
@@ -116,7 +115,7 @@ export function RequestDialog({ request, changed }: { request: ServiceRequest; c
       <div
         ref={list}
         className="request-items"
-        tabIndex={-1}
+        tabIndex={0}
         data-autofocus
         role="group"
         aria-label="O que vai rodar"
@@ -131,23 +130,27 @@ export function RequestDialog({ request, changed }: { request: ServiceRequest; c
           <Item key={index} item={item} />
         ))}
         {others.length > 0 && <h3>Também iniciam, por já estarem no ambiente</h3>}
-        {others.map((view) => (
-          <Other key={view.key} view={view} />
+        {others.map((item, index) => (
+          <Item key={index} item={item} />
         ))}
       </div>
       <footer>
-        {hasMore && <p className="request-more">Há mais abaixo. Role para ver tudo.</p>}
+        {(hasMore || !isRead) && (
+          <p id={moreId} className="request-more">
+            Há mais abaixo.{!isRead && ' Role até o fim para poder autorizar.'}
+          </p>
+        )}
         <p>
           Autorizar vale para estes comandos, e não para o conteúdo dos arquivos: um comando como <code>make dev</code> e um
           arquivo do Compose rodam o que o arquivo disser na hora de iniciar.
         </p>
-        {failure !== null && (
+        {failure?.request.id === id && (
           <p ref={intoSight} className="error" role="alert">
             {failure.message}
           </p>
         )}
         <div className="dialog-buttons">
-          <button className="primary" {...press(true)}>
+          <button className="primary" aria-describedby={isRead ? undefined : moreId} {...press(true)}>
             Autorizar e iniciar
           </button>
           <button className="secondary" {...press(false)}>
@@ -162,45 +165,28 @@ export function RequestDialog({ request, changed }: { request: ServiceRequest; c
   )
 }
 
-/** A key held down since before would press over and over. */
-function ignoreHeld(event: KeyboardEvent): void {
-  if (event.repeat) event.preventDefault()
-}
-
-/** This very content has been in front of the person for a while, with the window active. */
-function useSeen(request: ServiceRequest, ms: number): boolean {
-  const { windowActive } = useStore().state
-  const [seen, setSeen] = useState<ServiceRequest | null>(null)
-  useEffect(() => {
-    if (!windowActive) return
-    const timer = setTimeout(() => setSeen(request), ms)
-    return () => {
-      clearTimeout(timer)
-      setSeen(null)
-    }
-  }, [request, ms, windowActive])
-  return seen === request
-}
-
-/** Whether there is something below what the list shows. */
+/** Whether there is something below what the list shows, and whether its end was ever reached. */
 function useRest(request: ServiceRequest) {
   const list = useRef<HTMLDivElement>(null)
   const [hasMore, setHasMore] = useState(false)
+  const [read, setRead] = useState<ServiceRequest | null>(null)
   const look = () => {
     const { scrollHeight, scrollTop, clientHeight } = list.current!
-    setHasMore(scrollHeight - scrollTop - clientHeight > 8)
+    const isMore = scrollHeight - scrollTop - clientHeight > 8
+    setHasMore(isMore)
+    if (!isMore) setRead(request)
   }
   useEffect(() => {
-    // Another one starts from its top.
+    // What is new is read from its top.
     list.current!.scrollTop = 0
-  }, [request.id])
+  }, [request])
   // What is around it takes room from it too, so at each render.
   useEffect(look)
   useEffect(() => {
     window.addEventListener('resize', look)
     return () => window.removeEventListener('resize', look)
-  }, [])
-  return { list, hasMore, look }
+  })
+  return { list, hasMore, isRead: read === request, look }
 }
 
 function NewProjects({ folders }: { folders: string[] }) {
@@ -223,6 +209,7 @@ const portText = (port: number | null) => (port === null ? 'Nenhuma' : String(po
 
 function Item({ item }: { item: RequestedItem }) {
   const { type, name, folder, command, port, files, needs, change, previous, restarts } = item
+  const waitedFor = previous?.needs ?? needs
   return (
     <article className="request-item" aria-label={name} data-change={change}>
       <h4>
@@ -233,7 +220,7 @@ function Item({ item }: { item: RequestedItem }) {
       {restarts && <p className="request-restarts">Reinicia: está rodando agora e será parado antes.</p>}
       <dl>
         {command !== null && (
-          <Fact name="Comando" before={previous && previous.command !== command && <Verbatim text={previous.command} />}>
+          <Fact name="Comando" before={previous && previous.command !== null && previous.command !== command && <Verbatim text={previous.command} />}>
             <Verbatim text={command} className="request-command" />
           </Fact>
         )}
@@ -246,15 +233,20 @@ function Item({ item }: { item: RequestedItem }) {
           </Fact>
         )}
         {type === 'container' && <Files files={files} />}
-        {needs.length > 0 && (
-          <Fact name="Espera por">
-            <Verbatim text={needs.join(', ')} className="plain" />
+        {(needs.length > 0 || waitedFor.length > 0) && (
+          <Fact name="Espera por" before={!isSameList(waitedFor, needs) && <Needs names={waitedFor} />}>
+            <Needs names={needs} />
           </Fact>
         )}
       </dl>
     </article>
   )
 }
+
+const isSameList = (a: string[], b: string[]) => a.length === b.length && a.every((name) => b.includes(name))
+
+const Needs = ({ names }: { names: string[] }) =>
+  names.length === 0 ? 'Nada' : <Verbatim text={names.join(', ')} className="plain" />
 
 function Files({ files }: { files: string[] }) {
   return (
@@ -281,30 +273,5 @@ function Fact({ name, before, children }: { name: string; before?: ReactNode; ch
         )}
       </dd>
     </div>
-  )
-}
-
-/** One that the agent did not name, and that starts with the environment. */
-function Other({ view: { name, service, target } }: { view: ItemView }) {
-  const { state } = useStore()
-  const folder = service ? folderOf(state, service) : target.type === 'container' ? target.folder : ''
-  return (
-    <article className="request-item" aria-label={name} data-change="same">
-      <h4>
-        <Verbatim text={name} className="plain" />
-        <span>{target.type === 'service' ? 'Serviço' : 'Contêiner'}</span>
-      </h4>
-      <dl>
-        {service && (
-          <Fact name="Comando">
-            <Verbatim text={service.command} className="request-command" />
-          </Fact>
-        )}
-        <Fact name="Pasta">
-          <Verbatim text={folder} />
-        </Fact>
-        {target.type === 'container' && <Files files={target.files} />}
-      </dl>
-    </article>
   )
 }

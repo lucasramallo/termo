@@ -155,9 +155,14 @@ export function itemStatus({ progress }: ItemView, own: ServiceStatus | Containe
   return progress.state === 'ready' ? 'running' : progress.state
 }
 
+/** It had only to end, and did. */
+const hasFinished = ({ progress }: ItemView) => progress?.state === 'stopped' && progress.code === 'finished'
+
 export interface EnvironmentState {
   status: 'running' | 'starting' | 'stopping' | 'stopped' | 'failed'
   ready: number
+  /** Those that had only to end, and did. */
+  finished: number
   total: number
   failed: ItemView[]
   blocked: ItemView[]
@@ -174,15 +179,17 @@ export function environmentState({ items, progress }: EnvironmentView): Environm
   const [failed, blocked, ready] = [being('failed'), being('blocked'), being('ready').length]
   const active = items.some((item) => item.active)
   const total = items.length
+  const finished = items.filter(hasFinished).length
   const ended = failed.length + blocked.length > 0 ? 'failed' : active ? 'running' : 'stopped'
   return {
     status: phase === 'idle' ? ended : phase,
     ready,
+    finished,
     total,
     failed,
     blocked,
     active,
-    canStart: phase === 'idle' && ready < total,
+    canStart: phase === 'idle' && total > 0 && (ready + finished < total || ready === 0),
     canStop: phase === 'starting' || (phase === 'idle' && active),
     busy: phase !== 'idle'
   }

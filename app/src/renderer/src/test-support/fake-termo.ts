@@ -120,7 +120,9 @@ export const serviceRequest = (
   environment: null,
   environmentChange: null,
   items,
+  others: [],
   newProjects: [],
+  revision: 'one',
   ...more
 })
 
@@ -132,6 +134,7 @@ export const detected = (id: string, projectId: string, more: Partial<Detected> 
   projectId,
   name: id,
   command: `node ${id}.js`,
+  title: `node ${id}.js`,
   folder: `/work/${projectId}`,
   ports: [],
   stopping: false,
@@ -425,9 +428,9 @@ export class FakeTermo implements TermoApi {
   }
 
   /** What it starts is up to the test. */
-  async answerRequest(id: string, accept: boolean) {
+  async answerRequest(id: string, accept: boolean, revision: string) {
     const { held } = this
-    const answer = await this.answer('answerRequest', [id, accept], () => undefined)
+    const answer = await this.answer('answerRequest', [id, accept, revision], () => undefined)
     await held
     if (answer.ok) this.setRequests(this.requests!.filter((request) => request.id !== id))
     return answer

@@ -9,7 +9,7 @@ Terminal de desktop para trabalhar com agents de código: projetos na lateral, a
 - **Projetos e painéis:** até quatro sessões na tela, com [áreas](#áreas) para separar trabalho e pessoal.
 - **[Status dos agents](#status-dos-agents):** veja quem precisa de você, quem trabalha e quem terminou.
 - **[Sessões que continuam vivas](#sessões):** fechar a janela não encerra nada.
-- **[Serviços](#serviços) e [limites](#limites-dos-agents):** porta, CPU, memória, logs e o uso do seu plano.
+- **[Serviços](#serviços), [ambientes](#ambientes) e [limites](#limites-dos-agents):** porta, CPU, memória, logs e o uso do seu plano. Se você quiser, os agents [criam os serviços](#serviços-automáticos) com a sua autorização.
 
 A tela **Agora** reúne o que espera por você em todos os projetos:
 
@@ -114,10 +114,44 @@ Um serviço é um comando que fica rodando no projeto, como `npm run dev`. Crie 
 - Escapa só um programa que se desliga do terminal e do comando logo ao iniciar, como um daemon ou `setsid programa &`. Esse precisa ser encerrado à mão.
 - A porta é descoberta pelo que o serviço abriu. Clique nela para abrir `localhost` no navegador.
 - Em CPU, 100% é um núcleo inteiro. A memória é aproximada.
-- Para um contêiner do Docker, os logs aparecem, mas porta, CPU e memória dele não.
+- Um comando que só abre um contêiner, como `docker compose up`, mostra os logs, mas não a porta, a CPU e a memória do contêiner. Para isso, use um [ambiente](#ambientes) ou os [serviços automáticos](#serviços-automáticos).
 - O comando fica salvo como texto em `services.json`. Não coloque senhas nele.
 
-A tela **Monitor** junta o uso da máquina, os limites dos agents e os serviços de todos os projetos.
+A tela **Monitor** junta o uso da máquina, os limites dos agents e os serviços, contêineres e ambientes de todos os projetos.
+
+## Ambientes
+
+Um ambiente junta o que sobe junto: serviços, de um ou mais projetos, e contêineres do Docker Compose. Crie um em **Novo ambiente**, no Painel, e diga do que cada item depende.
+
+- **Iniciar tudo** segue essa ordem. Um serviço com porta esperada está pronto quando ela abre; um contêiner, quando o Docker o dá como saudável ou, sem essa checagem, quando está rodando. Um contêiner que o Compose só espera terminar, como o de uma migração, precisa terminar com código 0.
+- **Parar tudo** para só o que é do ambiente, na ordem inversa. O que outro ambiente em uso precisa continua rodando.
+- O Termo cria, inicia e para contêineres, mas nunca remove contêineres, volumes, redes ou imagens. Excluir um ambiente não para nem apaga o que há nele.
+- Um contêiner tem porta, CPU, memória e logs, como um serviço. "Encerrado à força, código 137" pode ser uma parada que demorou ou falta de memória: o Termo não sabe qual.
+
+## Serviços automáticos
+
+Vêm desligados. Para ligar, abra **Configurações** e, em Serviços, ative **Serviços automáticos**. Desligar não para o que está rodando. Ligados:
+
+- **Contêineres:** os que o Docker Compose criou em uma pasta de um projeto aparecem no Painel dele. Um que já estava parado antes de o Termo abrir só aparece se fizer parte de um ambiente.
+- **Servidores detectados:** um programa com porta aberta que um agent deixou rodando fora do terminal aparece em "Deixados rodando por agents", sem logs. Dá para parar ou transformar em serviço, o que o inicia de novo com o comando que você conferir.
+- **Serviços criados por agents:** peça, por exemplo, "sobe o projeto", e o agent pede ao Termo os serviços e contêineres de que precisa. Eles continuam rodando depois que a sessão do agent termina.
+
+### O que você autoriza
+
+Cada pedido mostra os comandos, as pastas, os arquivos do Compose e o que mais inicia junto. Nada roda antes de você autorizar, e não há "permitir sempre". O que já foi autorizado e não mudou inicia sem perguntar de novo, também a pedido de outra sessão.
+
+- A autorização vale para os comandos, não para o conteúdo dos arquivos. `make dev` ou um arquivo do Compose rodam o que o arquivo disser na hora de iniciar, mesmo que ele mude depois.
+- Ela organiza o que os agents fazem, mas não é uma barreira de segurança: um programa mal-intencionado que rode com o seu usuário pode iniciar o que quiser sem passar pelo Termo.
+- Um agent não consegue excluir serviços, contêineres ou ambientes pelo Termo.
+
+### Claude Code e Codex
+
+- **Claude Code:** usa o mesmo plugin dos [avisos](#status-dos-agents). Se ele aparecer como desatualizado em Configurações, atualize e abra uma sessão nova.
+- **Codex:** usa um segundo plugin, opcional e separado dos avisos: **Serviços pelo Codex**, em Configurações. Precisa do processo próprio do Codex e vale para sessões novas. Só foi testado com um Codex simulado, nunca com o verdadeiro.
+
+### Onde funciona
+
+A detecção de servidores só é completa no Linux. No macOS, ela só encontra o que ainda descende do terminal. No Windows, nada disso está disponível.
 
 ## Limites dos agents
 
@@ -145,8 +179,8 @@ O status não aparece dentro do `tmux`, no Windows, nem com `codex` digitado em 
 
 | | Linux | macOS |
 | --- | --- | --- |
-| Projetos e suas áreas (`projects.json`), serviços (`services.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
-| Disposição dos painéis e área escolhida (`layout.json`) e plugins de status (`agent-plugins`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
+| Projetos e suas áreas (`projects.json`), serviços (`services.json`), ambientes (`environments.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
+| Disposição dos painéis e área escolhida (`layout.json`) e plugins dos agents (`agent-plugins`, com uma pasta para cada um: `claude`, `codex` e `codex-services`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
 
 No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não grava log em arquivo: para ver as mensagens dela, abra pelo terminal com `~/.local/bin/termo`.
 
@@ -155,7 +189,7 @@ No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não
 - Fechar a janela não encerra nada: o motor continua com as sessões, e ao abrir de novo elas voltam com os últimos 2 MiB de saída de cada uma.
 - Ao sair do Claude Code ou do Codex, o painel vira um terminal comum na pasta do projeto. Para fechar a sessão, use o X, o atalho de encerrar ou `exit`.
 - Sem sessões rodando e sem janela por 60 segundos, o motor se encerra sozinho. A última saída das sessões encerradas some com ele.
-- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos, os serviços, as áreas e a disposição ficam salvos.
+- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos, os serviços, os ambientes, as áreas e a disposição ficam salvos.
 
 ## Encerrar o motor à mão
 
@@ -190,7 +224,7 @@ npm test
 npm run test:e2e                 # compila e testa o app com o motor, sem abrir janela na tela
 ```
 
-Os testes de ponta a ponta usam pastas temporárias e programas falsos no lugar de `claude` e `codex`. Para testar o pacote gerado por `npm run dist` (só no Linux), em `app/`:
+Os testes de ponta a ponta usam pastas temporárias e programas falsos no lugar de `claude`, `codex` e `docker`. Para testar o pacote gerado por `npm run dist` (só no Linux), em `app/`:
 
 ```sh
 TERMO_PACKAGED="$PWD/dist/linux-unpacked/termo" npx playwright test packaged
@@ -209,6 +243,7 @@ TERMO_PACKAGED="$PWD/dist/linux-unpacked/termo" npx playwright test packaged
 ## Limitações conhecidas
 
 - Só foi testado no Fedora. macOS e Windows não foram testados, e não há instalador para eles.
+- Os serviços pelo Codex só foram testados com um Codex simulado.
 - Leitores de tela não leem a saída dos terminais.
 - Em distribuições que restringem namespaces de usuário (Ubuntu 23.10 ou mais novo, por exemplo), o Electron pode não abrir a partir desta instalação.
 - O instalador recusa uma pasta pessoal com `%` no caminho.

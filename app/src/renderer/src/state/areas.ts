@@ -1,7 +1,7 @@
 // The areas that separate the projects. An area is only a name that its
 // projects have: there is none without a project.
 
-import type { Layout, Project, Session } from '../../../shared/api'
+import type { Layout, Project, ServiceRequest, Session } from '../../../shared/api'
 import { waitingSessions } from './attention'
 
 export const MAX_AREA_NAME = 40
@@ -26,9 +26,14 @@ export const inArea = (projects: Project[], area: string | null | undefined): Pr
   area == null ? projects : projects.filter((project) => project.area === area)
 
 /** How many sessions wait for the person in what the area leaves out. */
-export function waitingElsewhere(sessions: Session[], projects: Project[], area: string | null | undefined): number {
+export function waitingElsewhere(
+  sessions: Session[],
+  projects: Project[],
+  area: string | null | undefined,
+  requests?: ServiceRequest[]
+): number {
   const shown = new Set(inArea(projects, area).map(({ id }) => id))
-  return waitingSessions(sessions).filter(({ projectId }) => !shown.has(projectId)).length
+  return waitingSessions(sessions, requests).filter(({ projectId }) => !shown.has(projectId)).length
 }
 
 /** Why an area cannot have this name, in place of the one it has, if any. The engine has the same rules. */

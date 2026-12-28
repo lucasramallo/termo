@@ -119,8 +119,8 @@ describe('EngineMirror', () => {
 
   it('tells of the requests of the agents and of the servers that they left', () => {
     const mirror = new EngineMirror()
-    const request = { id: 'r', sessionId: 1, agent: null, environment: null, environmentChange: null, items: [], newProjects: [] }
-    const server = { id: 'd', sessionId: 1, agent: null, projectId: 'p', name: 'x', command: 'x', folder: '/p', ports: [1], stopping: false }
+    const request = { id: 'r', sessionId: 1, agent: null, environment: null, environmentChange: null, items: [], others: [], newProjects: [], revision: 'one' }
+    const server = { id: 'd', sessionId: 1, agent: null, projectId: 'p', name: 'x', command: 'x', title: 'x', folder: '/p', ports: [1], stopping: false }
     mirror.learn(snapshot([], { requests: [], detected: [] }))
     mirror.receive({ event: 'requests.updated', data: { requests: [request] } })
     mirror.receive({ event: 'detected.updated', data: { detected: [server] } })

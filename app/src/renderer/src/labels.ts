@@ -46,15 +46,17 @@ export const itemStatusNames: Record<ItemStatus, string> = {
 }
 
 /** How an environment is, beside its name. */
-export function environmentLabel({ status, ready, total, failed, blocked, active }: EnvironmentState): string {
-  const progress = `${ready} de ${total}`
-  if (status === 'starting') return `Iniciando, ${progress}`
+export function environmentLabel({ status, ready, finished, total, failed, blocked, active }: EnvironmentState): string {
+  if (status === 'starting') return `Iniciando, ${ready + finished} de ${total}`
   if (status === 'stopping') return 'Parando'
   if (total === 0) return 'Sem itens'
+  // One that had only to end is not missing.
+  const due = total - finished
+  const progress = `${ready} de ${due}`
   const rest = ready > 0 ? `, ${progress} rodando` : ''
   if (failed.length > 0) return `${failed.length} com falha${rest}`
   if (blocked.length > 0) return `${blocked.length} sem iniciar${rest}`
-  if (ready === total) return 'Rodando'
+  if (ready > 0 && ready === due) return 'Rodando'
   return active ? `${progress} rodando` : 'Parado'
 }
 
@@ -156,14 +158,15 @@ export const projectsLabel = (count: number): string => `${count} ${count === 1 
 export const waitingElsewhereLabel = (count: number): string =>
   `${count} ${count === 1 ? 'sessão espera' : 'sessões esperam'} você em outra área`
 
+const needing = (sessions: Session[]) => sessions.filter(({ agent }) => agent?.status === 'needs').length
+
 /**
  * What to know first, given the sessions with an agent, of a single area or of
- * all. It says nothing that the agents did not tell.
+ * all. It says nothing that the agents did not tell. Others may wait too.
  */
-export function headline(sessions: Session[], ofArea = false): string {
+export function headline(sessions: Session[], ofArea = false, waiting = needing(sessions)): string {
   const here = ofArea ? ' nesta área' : ''
   const count = (status: AgentStatus) => sessions.filter(({ agent }) => agent?.status === status).length
-  const waiting = count('needs')
   if (waiting > 0) return `${words[waiting] ?? waiting} ${waiting === 1 ? 'sessão espera' : 'sessões esperam'} você`
   if (sessions.length === 0) return `Nenhum agent aberto${here}.`
   const working = count('working')
@@ -174,12 +177,12 @@ export function headline(sessions: Session[], ofArea = false): string {
   return silent > 0 ? `Nada espera você${here}.` : `Nada espera você${here}. Nenhum agent está trabalhando.`
 }
 
-/** What happens in a project, given its sessions with an agent. */
-export function activity(sessions: Session[]): string {
+/** What happens in a project, given its sessions with an agent. Others may wait too. */
+export function activity(sessions: Session[], waiting = needing(sessions)): string {
   const count = (status: AgentStatus) => sessions.filter(({ agent }) => agent?.status === status).length
   const working = count('working')
   if (working > 0) return working === 1 ? '1 agent trabalhando' : `${working} agents trabalhando`
-  if (count('needs') > 0) return 'Esperando você'
+  if (waiting > 0) return 'Esperando você'
   if (count('failed') > 0) return 'Falhou'
   if (count('done') > 0) return `${count('done')} para revisar`
   if (sessions.length > 0) return sessions.length === 1 ? '1 agent aberto' : `${sessions.length} agents abertos`

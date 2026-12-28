@@ -1348,7 +1348,7 @@ export function createStore(api: TermoApi) {
       // The dialog already has what is there now.
       if (state.answering !== null || !state.requests.includes(request)) return null
       set({ answering: id })
-      const result = await api.answerRequest(id, accept)
+      const result = await api.answerRequest(id, accept, request.revision)
       // Of another engine.
       if (state.answering !== id) return null
       const open = state.dialog?.type === 'request' && state.dialog.request.id === id
@@ -1410,9 +1410,22 @@ export function createStore(api: TermoApi) {
       const { dialog } = state
       const folder = folderOf(state, { ...server, folder: place.folder })
       const params = { id, name: name.trim(), command: command.trim(), folder, port: place.port }
+      const before = state.services
       const result = await end(id, () => api.adoptDetected(params))
       const isOpen = () => state.dialog !== null && state.dialog === dialog
       if (!result.ok) {
+        // The service is there, and the program is not: nothing is left to do here.
+        if (result.code === 'registered_not_started') {
+          const added = () => state.services?.find((service) => before?.every((other) => other.id !== service.id))
+          await waitAtMost(NEWS_MS, () => added() !== undefined)
+          const service = added()
+          if (isOpen()) {
+            set({ dialog: null })
+            if (service) actions.showLog(service.id)
+          }
+          say(`${server.name}: ${result.message}`)
+          return { problem: null, over: false }
+        }
         if (!isOpen()) say(`${server.name}: ${result.message}`)
         return { problem: result.message, over: result.code === 'port_in_use' }
       }
@@ -1452,7 +1465,7 @@ export function createStore(api: TermoApi) {
     /** Goes around the sessions that wait, from the one on screen. */
     showNextWaiting(): void {
       if (state.phase !== 'ready') return
-      const next = nextWaiting(state.sessions, showsPanes(state) ? focusedPane(state) : null)
+      const next = nextWaiting(state.sessions, showsPanes(state) ? focusedPane(state) : null, state.requests)
       if (next) actions.showSession(next.id)
       else say('Nenhuma sessão precisa de você.')
     },

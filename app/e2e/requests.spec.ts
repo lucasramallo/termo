@@ -2,11 +2,9 @@
 // agents are stand-ins that call the real `termod service` from their sessions.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
-import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { TermoApi } from '../src/shared/api'
-import { binary } from '../src/main/test-support/engine'
+import { agentRuns, answerOf, apply, freePort, startAgent, turn } from './agent'
 import { atEachSize, expect, isAlive, pressService, type Termo, test } from './fixtures'
 
 declare const window: { termo: TermoApi }
@@ -16,55 +14,6 @@ const row = (termo: Termo, name: string) => panel(termo).getByRole('article', { 
 const toast = ({ page }: Termo) => page.getByRole('status', { name: 'Avisos' })
 const request = ({ page }: Termo) => page.getByRole('dialog', { name: 'Autorizar serviços' })
 const strip = (termo: Termo) => termo.pane('claude').locator('.request-strip')
-
-const turn = (termo: Termo, on: boolean) =>
-  termo.page.evaluate((autoServices) => window.termo.setSettings({ codexOwnProcess: true, autoServices }), on)
-
-async function freePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
-  await new Promise((resolve) => server.close(resolve))
-  return port
-}
-
-/** A session with an agent that is working, with the hooks of Termo. */
-async function startAgent(termo: Termo): Promise<number> {
-  await termo.addProject()
-  await turn(termo, true)
-  await termo.activateClaude()
-  await termo.newSession('Claude Code', 'claude')
-  const { id } = (await termo.state()).sessions.at(-1)!
-  await termo.prompt(id)
-  return id
-}
-
-/** The agent runs a command, which the person allows in its terminal. */
-async function agentRuns(termo: Termo, session: number, command: string): Promise<void> {
-  termo.cue(session, { do: 'run', command })
-  await termo.expectStatus(session, 'needs')
-  await expect.poll(() => termo.screen(termo.pane('claude'))).toContain('allow ')
-  await termo.page.keyboard.press('Enter')
-}
-
-/** What it asks for goes to `<name>.json`, and the answer that it gets to `<name>.answer`. */
-async function apply(termo: Termo, session: number, name: string, asked: object): Promise<void> {
-  writeFileSync(termo.file(`${name}.json`), JSON.stringify(asked))
-  await agentRuns(termo, session, `'${binary}' service apply <${name}.json >${name}.part 2>&1; mv ${name}.part ${name}.answer`)
-  // One that is refused at once says why.
-  await expect.poll(async () => termo.read(`${name}.answer`) ?? (await termo.state()).requests?.length).toBe(1)
-}
-
-/** As JSON, once it is there. */
-async function answerOf(termo: Termo, name: string): Promise<Record<string, unknown>> {
-  await expect.poll(() => existsSync(termo.file(`${name}.answer`)), { timeout: 20_000 }).toBe(true)
-  const text = readFileSync(termo.file(`${name}.answer`), 'utf8')
-  try {
-    return JSON.parse(text) as Record<string, unknown>
-  } catch {
-    throw new Error(text)
-  }
-}
 
 test('shows what an agent wants to start, and starts all of it once it is allowed', async ({ termo }) => {
   const { docker, page } = termo
@@ -107,7 +56,17 @@ test('shows what an agent wants to start, and starts all of it once it is allowe
   await expect(dialog).toHaveCount(0)
   expect((await termo.state()).services).toEqual([])
   await page.getByRole('button', { name: 'Ver pedido de claude' }).click()
-  await dialog.getByRole('button', { name: 'Autorizar e iniciar' }).click()
+  // Not all of it is in sight in the small window. The list has the focus.
+  const accept = dialog.getByRole('button', { name: 'Autorizar e iniciar' })
+  await expect(dialog.getByRole('button', { name: 'Recusar' })).toBeEnabled()
+  await expect(accept).toBeDisabled()
+  await page.keyboard.press('End')
+  // Only what is on screen can be allowed.
+  const { id } = (await termo.state()).requests![0]!
+  const stale = await page.evaluate((id) => window.termo.answerRequest(id, true, 'other'), id)
+  expect(stale).toMatchObject({ ok: false, code: 'request_changed' })
+  expect((await termo.state()).services).toEqual([])
+  await accept.click()
 
   const group = panel(termo).getByRole('region', { name: 'Ambiente Loja' })
   await expect(group).toBeFocused()
@@ -115,6 +74,18 @@ test('shows what an agent wants to start, and starts all of it once it is allowe
   expect(await answerOf(termo, 'pedido')).toMatchObject({ environment: 'Loja' })
   expect((await termo.state()).services).toMatchObject([{ name: 'api', command, folder: 'back', port }])
   expect((await termo.state()).requests).toEqual([])
+
+  // Another request for the same environment shows what starts along with it.
+  await page.getByRole('group', { name: 'O que ver do projeto' }).getByRole('button', { name: 'Terminais' }).click()
+  await termo.pane('claude').locator('textarea').focus()
+  await apply(termo, session, 'mais', { environment: 'Loja', services: [{ name: 'fila', folder: termo.project, command: 'sleep 600' }] })
+  await strip(termo).getByRole('button').click()
+  await expect(dialog.getByRole('heading', { name: 'Também iniciam, por já estarem no ambiente' })).toBeVisible()
+  await expect(dialog.getByRole('article', { name: 'api' })).toContainText(`http.server --bind 127.0.0.1 ${port}`)
+  await expect(dialog.getByRole('article', { name: 'db' })).toContainText(termo.project)
+  await atEachSize(termo, 'pedido-tambem', () => expect(dialog.getByRole('heading', { name: /^Também/ })).toBeAttached())
+  await dialog.getByRole('button', { name: 'Recusar' }).click()
+  expect(await answerOf(termo, 'mais')).toHaveProperty('refused')
 })
 
 test('shows letters in the order in which they are written, and spaces as they are', async ({ termo }) => {
@@ -141,8 +112,6 @@ test('shows letters in the order in which they are written, and spaces as they a
   expect(new Set(places).size).toBe(places.length)
   await termo.page.keyboard.press('Escape')
 })
-
-
 
 test('takes a no, follows what changes meanwhile, and closes when nobody waits', async ({ termo }) => {
   const { page } = termo
@@ -206,6 +175,55 @@ test('takes a no, follows what changes meanwhile, and closes when nobody waits',
   await expect(dialog).toHaveCount(0)
   await expect(toast(termo)).toContainText('não espera mais.')
   expect((await termo.state()).services?.map(({ name }) => name)).toEqual(['worker', 'api'])
+})
+
+test('shows the whole of a command that an agent chose, which no key sends by itself', async ({ termo }) => {
+  const { page } = termo
+  const port = await freePort()
+  const session = await startAgent(termo)
+  // A program can call itself anything.
+  const title = `true server.js; touch pwned; exec sleep 600; : ${'--config=./config/development/app.json '.repeat(6)}`.trim()
+  const serve = `import http.server; http.server.HTTPServer(('127.0.0.1', ${port}), http.server.SimpleHTTPRequestHandler).serve_forever()`
+  writeFileSync(termo.file('srv.py'), `${serve}\n`)
+  writeFileSync(termo.file('run.sh'), `exec -a '${title}' python3 <srv.py >/dev/null 2>&1\n`)
+  await agentRuns(termo, session, 'setsid bash run.sh </dev/null >/dev/null 2>&1 &')
+  await expect.poll(async () => (await termo.state()).detected?.length, { timeout: 20_000 }).toBe(1)
+  const { name } = (await termo.state()).detected![0]!
+  await page.getByRole('group', { name: 'O que ver do projeto' }).getByRole('button', { name: 'Painel' }).click()
+  const line = row(termo, name).getByRole('button', { name: /^true server\.js/ })
+  await expect(line).toHaveAttribute('aria-expanded', 'false')
+  await expect(line).toHaveCSS('text-overflow', 'ellipsis')
+  await atEachSize(termo, 'detectado-cortado', () => expect(line).toBeVisible())
+  const isWhole = (element: { scrollWidth: number; clientWidth: number; scrollHeight: number; clientHeight: number }) =>
+    element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight
+  expect(await line.evaluate(isWhole)).toBe(false)
+  await line.click()
+  await expect(line).toHaveAttribute('aria-expanded', 'true')
+  expect(await line.evaluate(isWhole)).toBe(true)
+  await atEachSize(termo, 'detectado-inteiro', () => expect(line).toBeVisible())
+
+  await row(termo, name).getByRole('button', { name: /^Transformar/ }).click()
+  const dialog = page.getByRole('dialog', { name: 'Transformar em serviço' })
+  const field = dialog.getByRole('textbox', { name: 'Comando do serviço' })
+  await expect(dialog.getByRole('button', { name: 'Parar e transformar' })).toBeEnabled()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Space')
+  // The engine only knows a title, which is no command.
+  await expect(field).toHaveValue('')
+  await expect(dialog).toContainText('O programa se apresenta como true server.js; touch pwned')
+  await atEachSize(termo, 'detectado-titulo', () => expect(field).toBeVisible())
+  await field.fill(title)
+  await atEachSize(termo, 'detectado-comando', async () => {
+    await field.scrollIntoViewIfNeeded()
+    expect(await field.evaluate(isWhole)).toBe(true)
+  })
+  // In the order in which it is written, whatever the letters are.
+  await field.fill('rm \u05d0(\u05d1) 1  \u0627\u0628<x')
+  await expect(field).toHaveCSS('unicode-bidi', 'bidi-override')
+  await atEachSize(termo, 'detectado-letras', () => expect(field).toBeVisible())
+  await page.keyboard.press('Escape')
+  expect((await termo.state()).services).toEqual([])
+  expect(existsSync(termo.file('pwned'))).toBe(false)
 })
 
 test('shows a server that an agent left running, stops it and puts a service in its place', async ({ termo }) => {

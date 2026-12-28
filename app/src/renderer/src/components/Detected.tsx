@@ -5,11 +5,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { Detected } from '../../../shared/api'
 import { kindNames } from '../labels'
 import { useUsage } from '../state/monitor'
-import { folderInside } from '../state/requests'
+import { detectedLabel, folderInside } from '../state/requests'
 import { useStore } from '../state/store'
 import { Modal } from './Modal'
+import { FIRST_LOOK_MS, ignoreHeld, useSeen } from './seen'
 import { intoSight, ServiceFields, type TypedService } from './ServiceFields'
-import { type Controls, Row, useControl } from './Services'
+import { ClippedCommand, type Controls, Row, useControl } from './Services'
 import { Verbatim } from './Verbatim'
 
 /** What can be done with it. While it is being stopped, nothing. */
@@ -28,7 +29,7 @@ export function useDetectedControls({ id, stopping }: Detected): Controls & { st
 export const whoLeft = ({ agent, sessionId }: Detected): string =>
   [agent && kindNames[agent], sessionId === null && 'sessão encerrada'].filter(Boolean).join(', ')
 
-export const aboutDetected = ({ command, folder }: Detected): string => `${command}\nPasta: ${folder}`
+export const aboutDetected = (server: Detected): string => `${detectedLabel(server)}\nPasta: ${server.folder}`
 
 export function AdoptButton({ server }: { server: Detected }) {
   const { actions } = useStore()
@@ -71,9 +72,7 @@ function DetectedRow({ server }: { server: Detected }) {
       title={aboutDetected(server)}
     >
       {who && <span>{who}</span>}
-      <span className="service-command" title={aboutDetected(server)}>
-        <Verbatim text={server.command} />
-      </span>
+      <ClippedCommand text={detectedLabel(server)} title={aboutDetected(server)} />
       {status === 'running' && <AdoptButton server={server} />}
     </Row>
   )
@@ -86,9 +85,11 @@ export function AdoptDialog({ server }: { server: Detected }) {
   const problemId = useId()
   const project = state.projects.find(({ id }) => id === server.projectId)
   const inside = project ? folderInside(project, server.folder) : null
+  // The command was chosen by the agent: no press sends it before it could be read.
+  const isSeen = useSeen(server, FIRST_LOOK_MS)
   const [typed, setTyped] = useState<TypedService>({
     name: server.name,
-    command: server.command,
+    command: server.command ?? '',
     folder: inside ?? '',
     port: String(server.ports[0] ?? '')
   })
@@ -103,7 +104,7 @@ export function AdoptDialog({ server }: { server: Detected }) {
   }, [over])
 
   const save = async () => {
-    if (saving || over) return
+    if (saving || over || !isSeen) return
     setSaving(true)
     // What is wrong is told again, and seen, even if it is the same.
     setProblem(null)
@@ -125,10 +126,18 @@ export function AdoptDialog({ server }: { server: Detected }) {
         }}
       >
         <h2 id={titleId}>Transformar em serviço</h2>
-        <p className="service-note">
-          O Termo para o programa e inicia este comando no lugar dele, com logs. O comando vem do sistema e pode não ser o
-          que foi digitado: confira antes.
+        {/* It takes the focus, so that no key sends what the person did not go to. */}
+        <p className="service-note" tabIndex={-1} data-autofocus>
+          {server.command === null
+            ? 'O Termo para o programa e inicia o comando que você digitar no lugar dele, com logs.'
+            : 'O Termo para o programa e inicia este comando no lugar dele, com logs. O comando vem do sistema e pode não ser o que foi digitado: confira antes.'}
         </p>
+        {server.command === null && (
+          <p className="service-note">
+            O Termo não sabe com que comando ele foi iniciado. O programa se apresenta como{' '}
+            <Verbatim text={server.title} />, o que pode não ser o comando.
+          </p>
+        )}
         {inside === null && (
           <p className="service-note">
             Ele roda em <Verbatim text={server.folder} />, fora dos projetos do Termo. O serviço fica em {project?.name}.
@@ -136,7 +145,6 @@ export function AdoptDialog({ server }: { server: Detected }) {
         )}
         <ServiceFields
           {...typed}
-          autoFocus="command"
           problemId={problem === null ? undefined : problemId}
           onChange={(change) => setTyped({ ...typed, ...change })}
         />
@@ -152,7 +160,7 @@ export function AdoptDialog({ server }: { server: Detected }) {
         )}
         <div className="dialog-buttons">
           {!over && (
-            <button className="primary" type="submit" aria-disabled={saving || undefined}>
+            <button className="primary" type="submit" aria-disabled={saving || !isSeen || undefined} onKeyDown={ignoreHeld}>
               Parar e transformar
             </button>
           )}

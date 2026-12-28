@@ -231,9 +231,10 @@ export interface TermoApi {
   stopEnvironment(id: string): Promise<Result<void>>
   /**
    * The code is `request_changed` if it is not what the engine showed any more, and
-   * `not_found` if nobody waits for it. What it starts comes as events.
+   * `not_found` if nobody waits for it. What it starts comes as events. The revision is
+   * that of what the person saw.
    */
-  answerRequest(id: string, accept: boolean): Promise<Result<void>>
+  answerRequest(id: string, accept: boolean, revision: string): Promise<Result<void>>
   /** Answered once it ended, which may take 20 s, as the next one. The code is `stop_failed` if it does not. */
   stopDetected(id: string): Promise<Result<void>>
   /**

@@ -121,6 +121,45 @@ describe('a request of an agent', () => {
   })
 })
 
+describe('the revision of a request', () => {
+  const at = (revision: string, change = {}) => ({ ...ofLoja, ...change, revision })
+
+  it('goes with the answer, and is the one that is on screen', async () => {
+    termo.requests = [at('one'), ofBlog]
+    await start()
+    store.actions.openRequest('a')
+    const seen = shown()!
+    termo.setRequests([at('two', { newProjects: ['/x'] }), ofBlog])
+    // A click on what was there before it changed is no answer to what is there now.
+    expect(await store.actions.answerRequest(seen, true)).toBeNull()
+    expect(termo.called('answerRequest')).toEqual([])
+    expect(state().dialog).toMatchObject({ request: { revision: 'two' }, changed: true })
+    void store.actions.answerRequest(shown()!, true)
+    await flush()
+    expect(termo.called('answerRequest')).toEqual([['a', true, 'two']])
+  })
+
+  it('makes it another one, even with the same content', async () => {
+    termo.requests = [at('one')]
+    await start()
+    store.actions.openRequest('a')
+    termo.setRequests([at('one')])
+    expect(state().dialog).toMatchObject({ changed: false })
+    termo.setRequests([at('two')])
+    expect(state().dialog).toMatchObject({ request: { revision: 'two' }, changed: true })
+  })
+
+  it('keeps the dialog open with the reason when the engine knows of a newer one', async () => {
+    termo.requests = [at('one')]
+    termo.errors.answerRequest = 'Algo mudou desde o pedido.'
+    termo.codes.answerRequest = 'request_changed'
+    await start()
+    store.actions.openRequest('a')
+    expect(await store.actions.answerRequest(shown()!, true)).toBe('Algo mudou desde o pedido.')
+    expect(state()).toMatchObject({ answering: null, dialog: { type: 'request' } })
+  })
+})
+
 describe('while a request is open', () => {
   it('shows what it changed to, and counts it as changed only then', async () => {
     await start()
@@ -173,7 +212,7 @@ describe('the answer', () => {
     await release()
     await vi.advanceTimersByTimeAsync(3000)
     expect(await Promise.all(answers)).toEqual([null, null])
-    expect(termo.called('answerRequest')).toEqual([['a', true]])
+    expect(termo.called('answerRequest')).toEqual([['a', true, 'one']])
     expect([state().answering, state().dialog]).toEqual([null, null])
   })
 
@@ -189,7 +228,7 @@ describe('the answer', () => {
     const request = await open()
     const { focusRequest, layout } = state()
     expect(await store.actions.answerRequest(request, false)).toBeNull()
-    expect(termo.called('answerRequest')).toEqual([['a', false]])
+    expect(termo.called('answerRequest')).toEqual([['a', false, 'one']])
     expect(state()).toMatchObject({ dialog: null, layout, focusRequest: focusRequest + 1 })
     expect(toast()).toBe('Outro pedido espera sua resposta.')
   })
@@ -399,6 +438,20 @@ describe('a server that an agent left', () => {
     await release()
     await answer
     expect(toast()).toBe('web: O programa não encerrou.')
+  })
+
+  it('closes its dialog when the service is there and did not start, which it says', async () => {
+    await start()
+    termo.errors.adoptDetected = 'O serviço foi registrado, mas não iniciou: disco cheio'
+    termo.codes.adoptDetected = 'registered_not_started'
+    store.actions.openAdoption('web')
+    const answer = store.actions.adoptDetected(web, typed)
+    termo.changeServices([...termo.services!, service('new', 'loja', { name: 'web' })])
+    expect(await answer).toEqual({ problem: null, over: false })
+    expect([state().dialog, toast()]).toEqual([null, `web: ${termo.errors.adoptDetected}`])
+    // Where it can be started again.
+    expect([showsPanel(state()), state().focusRequest]).not.toEqual([false, 0])
+    expect(loggedService(state())?.id).toBe('new')
   })
 
   it('closes its dialog, and says so, if it ends by itself', async () => {

@@ -283,14 +283,14 @@ describe('ipc', () => {
 
   it('forwards the answer to a request of an agent, and what is done with the servers that they left', async () => {
     const place = { name: 'web', command: 'npm run dev', folder: '/a/web' }
-    await invoke(channels.answerRequest, 'r', true)
-    await invoke(channels.answerRequest, 'r', false)
+    await invoke(channels.answerRequest, 'r', true, 'seen')
+    await invoke(channels.answerRequest, 'r', false, 'seen')
     await invoke(channels.stopDetected, 'd')
     await invoke(channels.adoptDetected, { id: 'd', ...place, port: 3000, extra: 1 })
     await invoke(channels.adoptDetected, { id: 'd', ...place, port: null })
     expect(calls).toEqual([
-      ['request', 'request.answer', { id: 'r', accept: true }],
-      ['request', 'request.answer', { id: 'r', accept: false }],
+      ['request', 'request.answer', { id: 'r', accept: true, revision: 'seen' }],
+      ['request', 'request.answer', { id: 'r', accept: false, revision: 'seen' }],
       ['request', 'detected.stop', { id: 'd' }],
       ['request', 'detected.adopt', { id: 'd', ...place, port: 3000 }],
       ['request', 'detected.adopt', { id: 'd', ...place, port: null }]
@@ -298,8 +298,11 @@ describe('ipc', () => {
     calls.length = 0
     for (const [channel, ...args] of [
       [channels.answerRequest, 'r'],
-      [channels.answerRequest, 'r', 1],
-      [channels.answerRequest, 1, true],
+      [channels.answerRequest, 'r', 1, 'seen'],
+      [channels.answerRequest, 1, true, 'seen'],
+      [channels.answerRequest, 'r', true],
+      [channels.answerRequest, 'r', true, 1],
+      [channels.answerRequest, 'r', true, null],
       [channels.stopDetected, 1],
       [channels.adoptDetected],
       [channels.adoptDetected, { id: 'd', ...place }],

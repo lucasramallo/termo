@@ -63,6 +63,7 @@ body {
 button,
 input,
 select,
+textarea,
 a,
 dialog,
 .menu,
@@ -83,7 +84,8 @@ fieldset {
 }
 button,
 input,
-select {
+select,
+textarea {
   margin: 0;
   padding: 0;
   border: 0;
@@ -1700,6 +1702,25 @@ dialog[open]:has(> .search) {
   background: var(--raised);
   color: var(--ink);
 }
+/* As one of a single line that grows with what is in it, and in the order in which it is written. */
+.field .command-field {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 7px;
+  padding: 11px 12px;
+  border: 1px solid #6c6c73;
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--ink);
+  direction: ltr;
+  field-sizing: content;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  resize: none;
+  unicode-bidi: bidi-override;
+  white-space: break-spaces;
+}
 .new-session .dialog-buttons {
   margin-top: 32px;
 }
@@ -2577,9 +2598,25 @@ dialog[open]:has(> .search) {
   font: inherit;
 }
 .service-command .verbatim {
-  /* A long one is whole in its title. */
   font: inherit;
   white-space: pre;
+}
+button.service-command {
+  max-width: 100%;
+  border-radius: 5px;
+}
+button.service-command:hover {
+  color: var(--ink-2);
+}
+button.service-command[aria-expanded='true'] {
+  overflow: visible;
+  white-space: normal;
+}
+button.service-command[aria-expanded='true'] .verbatim {
+  white-space: pre-wrap;
+}
+.service-note:focus {
+  outline: 0;
 }
 dialog:has(> .request) {
   overflow: hidden;
@@ -2641,7 +2678,7 @@ dialog[open]:has(> .request) {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
-.request-items:focus {
+.request-items:focus:not(:focus-visible) {
   outline: 0;
 }
 .request h3 {

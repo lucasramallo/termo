@@ -153,9 +153,9 @@ describe('how it goes', () => {
     expect(itemStatus(item({ state: 'ready' }), 'unhealthy')).toBe('unhealthy')
   })
 
-  const now = (phase: 'idle' | 'starting' | 'stopping', states: ItemProgress['state'][], running: string[] = []) => {
+  const now = (phase: 'idle' | 'starting' | 'stopping', states: ItemProgress['state'][], running: string[] = [], ofDb?: string) => {
     const keys = ['api', 'db', 'site']
-    const items = states.map((state, index) => ({ key: keys[index]!, state, detail: null }))
+    const items = states.map((state, index) => ({ key: keys[index]!, state, detail: null, ...(index === 1 && ofDb && { code: ofDb }) }))
     const sessions = [api, site].filter(({ id }) => running.includes(id)).map((each, index) => serviceSession(index, each))
     const containers = running.includes('db') ? [db] : []
     const [view] = environmentsOf(state({ environmentProgress: [{ id: 'e', phase, items }], sessions, containers }), 'loja')
@@ -178,6 +178,19 @@ describe('how it goes', () => {
     // It runs without having become ready.
     expect(now('idle', ['failed', 'stopped', 'stopped'], ['api'])).toEqual(['failed', true, true, '1 com falha'])
     expect(now('idle', ['blocked', 'stopped', 'stopped'])).toEqual(['failed', true, false, '1 sem iniciar'])
+  })
+
+  it('misses nothing of one that had only to end', () => {
+    const ended = 'finished'
+    expect(now('idle', ['ready', 'stopped', 'ready'], ['api', 'site'], ended)).toEqual(['running', false, true, 'Rodando'])
+    expect(now('starting', ['waiting', 'stopped', 'waiting'], [], ended)).toEqual(['starting', false, true, 'Iniciando, 1 de 3'])
+    expect(now('idle', ['stopped', 'stopped', 'ready'], ['site'], ended)).toEqual(['running', true, true, '1 de 2 rodando'])
+    expect(now('idle', ['stopped', 'stopped', 'stopped'], [], ended)).toEqual(['stopped', true, false, 'Parado'])
+    // Or one that has only those.
+    const [view] = environmentsOf(state({ environments: [environment('e', [containerItem('db', 'loja')])], containers: [] }), 'loja')
+    const items = view!.items.map((each) => ({ ...each, ...item({ code: ended }) }))
+    const only = environmentState({ ...view!, items })
+    expect([only.canStart, only.canStop, environmentLabel(only)]).toEqual([true, false, 'Parado'])
   })
 
   it('has nothing to do without items', () => {

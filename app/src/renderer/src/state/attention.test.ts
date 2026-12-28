@@ -33,6 +33,13 @@ it('counts and goes around the ones that wait', () => {
   expect(nextWaiting([session(1, 'p')], 1)).toBeUndefined()
 })
 
+it('counts a session that asks for services, whatever is known of its agent', () => {
+  const asks = [{ sessionId: 1 }, { sessionId: 6 }]
+  expect(waitingCount(sessions, asks)).toBe(3)
+  expect(nextWaiting(sessions, null, [{ sessionId: 1 }])).toBeDefined()
+  expect(nextWaiting([session(1, 'p')], null, asks)?.id).toBe(1)
+})
+
 it('draws no dot for the session being viewed', () => {
   const unread = session(1, 'p', { unread: true })
   expect([showsUnread(unread, null), showsUnread(unread, 2), showsUnread(unread, 1)]).toEqual([true, true, false])

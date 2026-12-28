@@ -6,7 +6,7 @@ import '../test-support/fake-xterm'
 import type { PluginStates, Result } from '../../../shared/api'
 import { App } from '../App'
 import { createStore, type Store } from '../state/store'
-import { FakeTermo, project, session, withAgent } from '../test-support/fake-termo'
+import { FakeTermo, project, requestedItem, serviceRequest, session, withAgent } from '../test-support/fake-termo'
 import '../test-support/dialog'
 
 describe('Agora', () => {
@@ -65,6 +65,19 @@ describe('Agora', () => {
     await open()
     await waitFor(() => expect(document.activeElement).toBe(terminalOf('testes')))
   }
+
+  it('counts a session without a known agent that asks for services among those that wait', async () => {
+    await openWithAgents()
+    update(3, withAgent('idle'))
+    act(() => termo.setRequests([serviceRequest('r', 1, [requestedItem('api')], { agent: null })]))
+    expect(sidebar().getByRole('button', { name: 'Agora, 1 sessão precisa de você' })).toBeTruthy()
+    await enter()
+    expect(page().querySelector('.headline')!.textContent).toBe('Uma sessão espera você')
+    const light = now().getByRole('group', { name: 'Projetos' }).querySelector('button')!
+    expect(light.querySelector('.light-sign')).toBeTruthy()
+    act(() => store.actions.showNextWaiting())
+    expect(store.getState()).toMatchObject({ focusedId: 1, view: 'project', toast: null })
+  })
 
   describe('the way in and out', () => {
     it('counts in the side bar the sessions that wait', async () => {
@@ -496,6 +509,16 @@ describe('Agora', () => {
         expect(dialog().getByText(text)).toBeTruthy()
         await user.click(dialog().getByRole('button', { name: /^(Ativar|Atualizar): Claude Code/ }))
         expect(dialog().queryByText(text)).toBeNull()
+      })
+
+      it('say nothing of the plugin of Claude Code while they are off, as it would not be enough', async () => {
+        termo.settings = { codexOwnProcess: true, autoServices: false }
+        termo.plugins = { claude: 'outdated', codex: 'absent' }
+        await open()
+        await openSettings()
+        expect(dialog().queryByText(/Para o Claude Code criar serviços/)).toBeNull()
+        await user.click(services())
+        expect(dialog().getByText(/criar serviços, atualize/)).toBeTruthy()
       })
 
       it.each([
