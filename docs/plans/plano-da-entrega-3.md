@@ -197,12 +197,19 @@ Confirma que as teclas novas não são usadas pelos agents.
 
 **Arquivos:** alterar `app/e2e/termo.spec.ts`, `app/e2e/fixtures.ts`, `README.md` e os documentos desta entrega.
 
-- [ ] Cenário só com o teclado: abrir um agent, trocar de sessão, de painel e de projeto, renomear, ir ao agent que espera, voltar e encerrar.
-- [ ] Cenário de áreas: criar, escolher, receber um aviso de outra área, abrir a sessão pelo aviso, reiniciar o motor de teste e encontrar tudo igual.
-- [ ] As teclas novas não digitam nada no terminal, e Ctrl+Q, Ctrl+R, Ctrl+O, Ctrl+A e Ctrl+S continuam chegando ao programa.
-- [ ] Rodar toda a verificação: `cargo fmt --check`, clippy, `cargo test`, `typecheck`, `npm test`, `build` e `test:e2e`.
-- [ ] Revisão final do diff da entrega por um subagent que não a implementou, e correção do que ela encontrar.
-- [ ] Atualizar o README, com as teclas novas e as áreas, e rodar `lokke check`.
-- [ ] Gerar o pacote e instalar. Avisar a pessoa de que as áreas só aparecem depois de reiniciar o motor, o que encerra as sessões. Não reiniciar por ela.
+- [x] Cenário só com o teclado: abrir um agent, trocar de sessão, de painel e de projeto, renomear, ir ao agent que espera, voltar e encerrar.
+- [x] Cenário de áreas: criar, escolher, receber um aviso de outra área, abrir a sessão pelo aviso, reiniciar o motor de teste e encontrar tudo igual.
+- [x] As teclas novas não digitam nada no terminal, e Ctrl+Q, Ctrl+R, Ctrl+O, Ctrl+A e Ctrl+S continuam chegando ao programa.
+- [x] Rodar toda a verificação: `cargo fmt --check`, clippy, `cargo test`, `typecheck`, `npm test`, `build` e `test:e2e`.
+- [x] Revisão final do diff da entrega por um subagent que não a implementou, e correção do que ela encontrar.
+- [x] Atualizar o README, com as teclas novas e as áreas, e rodar `lokke check`.
+- [x] Gerar o pacote e instalar. Avisar a pessoa de que as áreas só aparecem depois de reiniciar o motor, o que encerra as sessões. Não reiniciar por ela.
+
+**Limites conhecidos:**
+
+- Ao abrir uma sessão nova, o que for digitado antes de ela aparecer é descartado. Não vai para a sessão anterior nem chega à nova.
+- No teclado Dvorak, Ctrl+Shift+, não abre Configurações. No grego, Ctrl+Shift+Q não encerra a sessão. ABNT2 e QWERTY não são afetados.
+- Ctrl+/ não chega ao programa, porque o xterm.js não envia nada com essa tecla. Já era assim antes desta entrega.
+- As teclas foram testadas só com eventos simulados, no Linux.
 
 **Teste final, feito pela pessoa no app instalado:** criar duas áreas, trabalhar um tempo só pelo teclado e dizer quais atalhos atrapalham o Claude Code, o Codex ou outro programa.
