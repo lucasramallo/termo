@@ -87,7 +87,7 @@ O motor é o dono do status e da bolinha. Assim, fechar e reabrir a janela não 
 | `SessionStart` | Parado |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | Trabalhando |
 | `PermissionRequest`, pergunta ao usuário, `Elicitation` | Precisa de você |
-| `Stop` | Pronto; ou trabalhando, se ainda houver subagents rodando |
+| `Stop` | Pronto; ou trabalhando, se ainda houver subagents ou tarefas em segundo plano |
 | `StopFailure` (só Claude Code) | Falhou |
 | `Interrupt` | Parado |
 | `SessionEnd` ou fim do processo do agent | Sem status |
@@ -97,7 +97,7 @@ Quatro casos precisam de cuidado:
 - **Permissão aceita.** Nenhum agent avisa quando a pessoa aprova. Se o comando demorar, o status ficaria preso. Depois de um pedido de permissão, Enter, Esc, um número ou, no Codex, a letra de uma das opções muda o status para trabalhando, com o texto "Respondido". O próximo aviso do agent confirma ou corrige. Isso usa o que a pessoa digitou, não o texto da tela, e não vale para perguntas, que têm aviso próprio de resposta.
 - **Pedidos ao mesmo tempo.** O aviso de um subagent não apaga o pedido pendente de outro.
 - **Agent dentro de agent.** Um `claude` ou `codex` chamado por outro agent herda os dados da sessão. O motor acompanha só o primeiro, até ele terminar.
-- **Tarefa em segundo plano.** Um servidor deixado rodando não segura o status em trabalhando. A sessão fica pronta, com a nota "1 tarefa em segundo plano".
+- **Tarefa em segundo plano.** Se o Claude Code responde e deixa algo rodando, como uma bateria de testes, a sessão continua em trabalhando, com a nota "1 tarefa em segundo plano". Quando a tarefa termina, ele responde de novo e a sessão fica pronta. Um servidor deixado rodando também segura o status.
 
 ### Agent digitado no Terminal
 
@@ -166,7 +166,7 @@ O Codex usa esse dado para decidir quando emitir os próprios avisos.
 - No Windows, os agents ficam sem status nesta entrega.
 - Uma permissão aprovada com o mouse continua pendente até a ferramenta terminar, porque só o teclado conta como resposta.
 - Um pedido bloqueado por um hook seu pode deixar o status em trabalhando até o próximo pedido.
-- Se um subagent for cancelado depois do fim da resposta, o status pode ficar em trabalhando até o próximo pedido.
+- Se um subagent ou uma tarefa em segundo plano for cancelado depois do fim da resposta, o status pode ficar em trabalhando até o próximo pedido.
 
 ## Pronto quando
 

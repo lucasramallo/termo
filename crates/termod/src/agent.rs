@@ -424,12 +424,13 @@ impl Activity {
             return self.set(AgentStatus::Working, Some(&detail));
         }
         self.requests.clear();
-        let detail: Option<String> = match event.background.unwrap_or(0) {
-            0 => None,
-            1 => Some("1 tarefa em segundo plano".into()),
-            count => Some(format!("{count} tarefas em segundo plano")),
+        // The agent goes on by itself when they end, and stops again.
+        let detail: String = match event.background.unwrap_or(0) {
+            0 => return self.set(AgentStatus::Done, None),
+            1 => "1 tarefa em segundo plano".into(),
+            count => format!("{count} tarefas em segundo plano"),
         };
-        self.set(AgentStatus::Done, detail.as_deref());
+        self.set(AgentStatus::Working, Some(&detail));
     }
 
     /// Those of everybody, unless the event is about a subagent.
@@ -719,12 +720,12 @@ mod tests {
             (&["subagents=0", "background=0"], Done, None),
             (
                 &["subagents=0", "background=1"],
-                Done,
+                Working,
                 Some("1 tarefa em segundo plano"),
             ),
             (
                 &["subagents=0", "background=2"],
-                Done,
+                Working,
                 Some("2 tarefas em segundo plano"),
             ),
             (
@@ -742,6 +743,11 @@ mod tests {
             activity.apply(&event("Stop", fields));
             shows(&activity, status, detail);
         }
+        // Once the task ends, the agent answers again.
+        let mut activity = working();
+        activity.apply(&event("Stop", &["background=1"]));
+        activity.apply(&event("Stop", &["background=0"]));
+        shows(&activity, Done, None);
         // The main agent does not answer for a subagent that goes on.
         let mut activity = working();
         permission(&mut activity, "", "one");

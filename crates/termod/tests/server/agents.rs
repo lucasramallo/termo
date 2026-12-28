@@ -465,8 +465,11 @@ fn the_status_survives_a_disconnect() {
     let detail = "1 tarefa em segundo plano".into();
     assert_eq!(
         shown(&mut sandbox.client(), session),
-        ("done".into(), detail, true)
+        ("working".into(), detail, false)
     );
+    agent.report(&sandbox, "Stop", json!({"background": 0}));
+    let (status, _, unread) = shown(&mut sandbox.client(), session);
+    assert_eq!((status, unread), ("done".into(), true));
 }
 
 #[test]
