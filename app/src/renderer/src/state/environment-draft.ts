@@ -2,6 +2,7 @@
 
 import type { Container, Environment, EnvironmentItem, ItemTarget, Project, Service } from '../../../shared/api'
 import { folderHint } from '../labels'
+import { sameContainer } from './environments'
 
 export const MAX_ENVIRONMENT_NAME = 40
 export const MAX_ITEMS = 50
@@ -52,7 +53,9 @@ export function choicesOf(
   const found = [...containers].sort((a, b) => a.composeProject.localeCompare(b.composeProject))
   for (const { composeProject, folder, files, service } of found) {
     const about = (files.length > 0 ? files : [folder]).join('\n')
-    add({ type: 'container', folder, files, service }, { name: service, group: `Contêineres de ${composeProject}`, about })
+    // As the environment has it, which may be without the files.
+    const own = environment?.items.find((item) => item.type === 'container' && sameContainer(item, { folder, files, service }))
+    add(own ? targetOf(own) : { type: 'container', folder, files, service }, { name: service, group: `Contêineres de ${composeProject}`, about })
   }
   for (const item of environment?.items ?? []) {
     if (item.type !== 'container') continue

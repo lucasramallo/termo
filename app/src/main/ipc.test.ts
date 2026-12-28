@@ -281,6 +281,36 @@ describe('ipc', () => {
     ])
   })
 
+  it('forwards the answer to a request of an agent, and what is done with the servers that they left', async () => {
+    const place = { name: 'web', command: 'npm run dev', folder: '/a/web' }
+    await invoke(channels.answerRequest, 'r', true)
+    await invoke(channels.answerRequest, 'r', false)
+    await invoke(channels.stopDetected, 'd')
+    await invoke(channels.adoptDetected, { id: 'd', ...place, port: 3000, extra: 1 })
+    await invoke(channels.adoptDetected, { id: 'd', ...place, port: null })
+    expect(calls).toEqual([
+      ['request', 'request.answer', { id: 'r', accept: true }],
+      ['request', 'request.answer', { id: 'r', accept: false }],
+      ['request', 'detected.stop', { id: 'd' }],
+      ['request', 'detected.adopt', { id: 'd', ...place, port: 3000 }],
+      ['request', 'detected.adopt', { id: 'd', ...place, port: null }]
+    ])
+    calls.length = 0
+    for (const [channel, ...args] of [
+      [channels.answerRequest, 'r'],
+      [channels.answerRequest, 'r', 1],
+      [channels.answerRequest, 1, true],
+      [channels.stopDetected, 1],
+      [channels.adoptDetected],
+      [channels.adoptDetected, { id: 'd', ...place }],
+      [channels.adoptDetected, { id: 'd', ...place, port: 0 }],
+      [channels.adoptDetected, { id: 'd', name: 'web', command: 'x', port: null }]
+    ] as const) {
+      expect(await invoke(channel, ...args)).toMatchObject({ ok: false, code: 'invalid_params' })
+    }
+    expect(calls).toEqual([])
+  })
+
   it('gives the limits of Codex that are known, and asks for new ones', async () => {
     expect(await invoke(channels.codexLimits)).toEqual({ ok: true, value: limits })
     expect(calls).toEqual([])

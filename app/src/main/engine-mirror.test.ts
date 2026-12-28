@@ -117,6 +117,22 @@ describe('EngineMirror', () => {
     expect(mirror.catchUp(snapshot([]))).toEqual([])
   })
 
+  it('tells of the requests of the agents and of the servers that they left', () => {
+    const mirror = new EngineMirror()
+    const request = { id: 'r', sessionId: 1, agent: null, environment: null, environmentChange: null, items: [], newProjects: [] }
+    const server = { id: 'd', sessionId: 1, agent: null, projectId: 'p', name: 'x', command: 'x', folder: '/p', ports: [1], stopping: false }
+    mirror.learn(snapshot([], { requests: [], detected: [] }))
+    mirror.receive({ event: 'requests.updated', data: { requests: [request] } })
+    mirror.receive({ event: 'detected.updated', data: { detected: [server] } })
+    expect(mirror.catchUp(snapshot([], structuredClone({ requests: [request], detected: [server] })))).toEqual([])
+    const detected = [{ ...server, stopping: true }]
+    expect(mirror.catchUp(snapshot([], { requests: [], detected }))).toEqual([
+      { event: 'requests.updated', data: { requests: [] } },
+      { event: 'detected.updated', data: { detected } }
+    ])
+    expect(mirror.catchUp(snapshot([]))).toEqual([])
+  })
+
   it('calls the person again only for what happened meanwhile', () => {
     const mirror = new EngineMirror()
     mirror.learn(snapshot([session(1, calling('needs')), session(2, calling('needs')), session(3)]))

@@ -3,6 +3,7 @@ import type { Session } from '../../shared/api'
 import { Alerts } from './components/Alerts'
 import { AreaDialog } from './components/AreaDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
+import { AdoptDialog } from './components/Detected'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { EnvironmentDialog } from './components/EnvironmentDialog'
 import { EmptyState } from './components/EmptyState'
@@ -12,6 +13,7 @@ import { Now } from './components/Now'
 import { PageBar } from './components/PageBar'
 import { PaneGrid } from './components/PaneGrid'
 import { Panel } from './components/Panel'
+import { RequestDialog } from './components/Requests'
 import { Search } from './components/Search'
 import { ServiceDialog } from './components/ServiceDialog'
 import { SettingsDialog } from './components/SettingsDialog'
@@ -293,6 +295,10 @@ function Dialogs() {
         />
       )
     }
+    case 'request':
+      return <RequestDialog request={dialog.request} changed={dialog.changed} />
+    case 'adopt':
+      return <AdoptDialog key={dialog.server.id} server={dialog.server} />
     case 'area':
       return <AreaDialog area={dialog.area} projectId={dialog.projectId} />
     case 'settings':

@@ -6,6 +6,7 @@ import { useMeasures } from '../state/monitor'
 import { servicesOf, sessionOf } from '../state/services'
 import { currentProject, loggedContainer, loggedService, useStore, useStoreContext } from '../state/store'
 import { TerminalView } from '../terminal/TerminalView'
+import { DetectedGroup } from './Detected'
 import { EnvironmentGroup, NewEnvironmentButton } from './Environments'
 import { Icon } from './Icon'
 import { ContainerRow, ServiceRow } from './Services'
@@ -27,6 +28,7 @@ export function Panel() {
   const logged = loggedService(state)
   const containers = containersOf(state.containers, project?.id ?? null).filter(isOut)
   const loggedOne = loggedContainer(state)
+  const left = state.detected.filter(({ projectId }) => projectId === project?.id)
 
   // The focus would stay in a terminal that is hidden, or be nowhere after what
   // had it is gone.
@@ -34,7 +36,7 @@ export function Panel() {
     if (!onScreen) return
     const active = document.activeElement
     if (active === document.body || active?.closest('[hidden]')) page.current?.focus({ preventScroll: true })
-  }, [onScreen, focusRequest, sessions, state.services, state.containers, state.environments])
+  }, [onScreen, focusRequest, sessions, state.services, state.containers, state.environments, state.detected])
 
   if (!project) return null
   return (
@@ -49,7 +51,7 @@ export function Panel() {
               Adicionar serviço
             </button>
           </header>
-          {environments.length + services.length + containers.length === 0 && (
+          {environments.length + services.length + containers.length + left.length === 0 && (
             <p>
               Nenhum serviço neste projeto. Abra uma sessão do tipo Serviço para acompanhar porta, CPU e logs aqui.
             </p>
@@ -79,6 +81,7 @@ export function Panel() {
               onOpen={() => actions.showLog(container.id)}
             />
           ))}
+          <DetectedGroup servers={left} />
         </section>
         {logged && <ServiceLog service={logged} session={sessionOf(sessions, logged.id)} />}
         {loggedOne && <LogOfContainer container={loggedOne} />}

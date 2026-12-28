@@ -1,6 +1,6 @@
 // Names shown for projects and sessions.
 
-import type { AgentStatus, OpenKind, Project, Session, SessionKind } from '../../shared/api'
+import type { AgentStatus, OpenKind, Project, RequestChange, RequestedItem, ServiceRequest, Session, SessionKind } from '../../shared/api'
 import type { ContainerStatus } from './state/containers'
 import type { EnvironmentState, ItemStatus } from './state/environments'
 import { type ServiceStatus, serviceStatus } from './state/services'
@@ -57,6 +57,24 @@ export function environmentLabel({ status, ready, total, failed, blocked, active
   if (ready === total) return 'Rodando'
   return active ? `${progress} rodando` : 'Parado'
 }
+
+export const changeNames: Record<RequestChange, string> = { new: 'Novo', changed: 'Muda', same: 'Sem mudança' }
+
+/** `2 serviços e 1 contêiner` */
+export function requestSizeLabel(items: RequestedItem[]): string {
+  const containers = items.filter(({ type }) => type === 'container').length
+  const services = items.length - containers
+  return [
+    services > 0 ? `${services} ${services === 1 ? 'serviço' : 'serviços'}` : '',
+    containers > 0 ? `${containers} ${containers === 1 ? 'contêiner' : 'contêineres'}` : ''
+  ]
+    .filter(Boolean)
+    .join(' e ')
+}
+
+/** What a session waits for the person to allow. */
+export const requestLabel = ({ agent, items }: ServiceRequest, { title }: Session): string =>
+  `${agent ? kindNames[agent] : title} pede para iniciar ${requestSizeLabel(items)}`
 
 /** `api, worker e web` */
 export const listLabel = (names: string[]): string =>

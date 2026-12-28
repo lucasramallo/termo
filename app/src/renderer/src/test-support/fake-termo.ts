@@ -2,6 +2,7 @@
 // events of a request before the reply.
 
 import type {
+  AdoptedServer,
   Agent,
   AgentLimits,
   AgentName,
@@ -11,6 +12,7 @@ import type {
   ConnectionStatus,
   Container,
   DaemonEvent,
+  Detected,
   EngineSnapshot,
   Environment,
   EnvironmentChange,
@@ -22,8 +24,10 @@ import type {
   PluginState,
   Project,
   Replay,
+  RequestedItem,
   Result,
   Service,
+  ServiceRequest,
   Session,
   Settings,
   TermoApi,
@@ -90,6 +94,50 @@ export const containerItem = (
 
 export const environment = (id: string, items: EnvironmentItem[], name = id): Environment => ({ id, name, items })
 
+/** What an agent asks for: by default, a new service at the root of its project. */
+export const requestedItem = (name: string, more: Partial<RequestedItem> = {}): RequestedItem => ({
+  type: 'service',
+  name,
+  folder: '/work/loja',
+  command: `npm run ${name}`,
+  port: null,
+  files: [],
+  needs: [],
+  change: 'new',
+  restarts: false,
+  ...more
+})
+
+export const serviceRequest = (
+  id: string,
+  sessionId: number,
+  items: RequestedItem[],
+  more: Partial<ServiceRequest> = {}
+): ServiceRequest => ({
+  id,
+  sessionId,
+  agent: 'claude',
+  environment: null,
+  environmentChange: null,
+  items,
+  newProjects: [],
+  ...more
+})
+
+/** A server that Claude Code left running in the session 1. */
+export const detected = (id: string, projectId: string, more: Partial<Detected> = {}): Detected => ({
+  id,
+  sessionId: 1,
+  agent: 'claude',
+  projectId,
+  name: id,
+  command: `node ${id}.js`,
+  folder: `/work/${projectId}`,
+  ports: [],
+  stopping: false,
+  ...more
+})
+
 /** One for each name, in its area. */
 export const projectsIn = (areas: Record<string, string | null>): Project[] =>
   Object.entries(areas).map(([id, area]) => project(id, undefined, area))
@@ -131,6 +179,9 @@ export class FakeTermo implements TermoApi {
   /** Without them, it is one from before there were environments. */
   environments: Environment[] | undefined
   environmentProgress: EnvironmentProgress[] = []
+  /** Without them, it is one from before agents could ask, as with what was detected. */
+  requests: ServiceRequest[] | undefined
+  detected: Detected[] | undefined
   /** What Compose has, also with the setting off. */
   composed: Container[] = []
   /** The sessions with their logs, which the state does not have. */
@@ -206,7 +257,9 @@ export class FakeTermo implements TermoApi {
         ...(this.environments && {
           environments: [...this.environments],
           environmentProgress: [...this.environmentProgress]
-        })
+        }),
+        ...(this.requests && { requests: [...this.requests] }),
+        ...(this.detected && { detected: [...this.detected] })
       })
     )
   }
@@ -371,6 +424,52 @@ export class FakeTermo implements TermoApi {
     return this.answer('stopEnvironment', [id], () => undefined)
   }
 
+  /** What it starts is up to the test. */
+  async answerRequest(id: string, accept: boolean) {
+    const { held } = this
+    const answer = await this.answer('answerRequest', [id, accept], () => undefined)
+    await held
+    if (answer.ok) this.setRequests(this.requests!.filter((request) => request.id !== id))
+    return answer
+  }
+
+  /** As the engine sends them: none is the same object as before. */
+  setRequests(requests: ServiceRequest[]): void {
+    this.requests = structuredClone(requests)
+    this.emit({ event: 'requests.updated', data: { requests: this.requests } })
+  }
+
+  async stopDetected(id: string) {
+    const { held } = this
+    const answer = await this.answer('stopDetected', [id], () => undefined)
+    await held
+    if (answer.ok) this.setDetected(this.detected!.filter((server) => server.id !== id))
+    return answer
+  }
+
+  async adoptDetected(params: AdoptedServer): Promise<Result<Service>> {
+    const { held } = this
+    const answer = await this.answer('adoptDetected', [params], () => undefined)
+    await held
+    // Then there is nothing in its place.
+    if (answer.ok || answer.code === 'port_in_use') {
+      this.setDetected(this.detected!.filter((server) => server.id !== params.id))
+    }
+    if (!answer.ok) return answer
+    const project = this.projects.find(({ path }) => params.folder.startsWith(path))!
+    const { name, command, port } = params
+    const folder = params.folder.slice(project.path.length + 1)
+    const added: Service = { id: `service-${(this.services?.length ?? 0) + 1}`, projectId: project.id, name, command, folder, port }
+    this.changeServices([...(this.services ?? []), added])
+    this.replace(added.id)
+    return ok(added)
+  }
+
+  setDetected(detected: Detected[]): void {
+    this.detected = structuredClone(detected)
+    this.emit({ event: 'detected.updated', data: { detected: this.detected } })
+  }
+
   changeEnvironments(environments: Environment[]): void {
     this.environments = environments
     this.emit({ event: 'environments.updated', data: { environments } })
@@ -457,7 +556,7 @@ export class FakeTermo implements TermoApi {
     return created
   }
 
-  private changeServices(services: Service[]): void {
+  changeServices(services: Service[]): void {
     this.services = services
     this.emit({ event: 'services.updated', data: { services } })
   }

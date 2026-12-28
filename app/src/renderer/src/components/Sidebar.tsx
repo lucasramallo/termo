@@ -5,6 +5,7 @@ import { knowsAreas, listAreas } from '../state/areas'
 import { showsUnread, waitingCount } from '../state/attention'
 import { highestLimit, useLimitsClock } from '../state/limits'
 import { environmentState, shownEnvironments } from '../state/environments'
+import { requestOf } from '../state/requests'
 import { serviceStatus } from '../state/services'
 import { ariaKeysOf, hintProps, keysOf } from '../state/shortcuts'
 import {
@@ -287,6 +288,8 @@ function SessionItem({ session }: { session: Session }) {
   const exited = status === 'exited'
   const notes = sessionNotes(session)
   const service = session.serviceId != null ? serviceStatus(session) : undefined
+  // Even if no agent is known to be waiting for it.
+  const calls = requestOf(state.requests, id) ? 'needs' : agent?.status
 
   // After the field gives its place back to the button.
   useEffect(() => {
@@ -313,7 +316,7 @@ function SessionItem({ session }: { session: Session }) {
     <li
       className="row session"
       data-exited={exited || undefined}
-      data-status={agent?.status}
+      data-status={calls}
       onContextMenu={(event) => setMenu(anchorOf(event, button.current!))}
     >
       <button
@@ -330,7 +333,7 @@ function SessionItem({ session }: { session: Session }) {
         <span className="name">{title}</span>
         {exited && service !== 'stopped' && <span className="hint">{exitLabel(session)}</span>}
         {showsUnread(session, viewedSession(state)) && <span className="unread-dot" role="img" aria-label="Não lida" />}
-        {agent && <StatusGlyph status={agent.status} size={13} />}
+        {calls && <StatusGlyph status={calls} size={13} />}
         {service && <StatusGlyph status={service} size={13} />}
       </button>
       <button

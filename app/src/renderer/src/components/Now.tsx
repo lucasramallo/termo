@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AgentStatus, Project, Session } from '../../../shared/api'
-import { activity, elapsed, exitDescription, folderHint, headline, kindNames, shownKind, statusNames, waitingElsewhereLabel } from '../labels'
+import { activity, elapsed, exitDescription, folderHint, headline, kindNames, listLabel, requestLabel, shownKind, statusNames, waitingElsewhereLabel } from '../labels'
 import { waitingElsewhere } from '../state/areas'
 import { agentSessions } from '../state/attention'
+import { requestOf } from '../state/requests'
 import { hintProps } from '../state/shortcuts'
 import { shownProjects, useStore, useStoreContext } from '../state/store'
 import { AgentSetup } from './AgentSetup'
 import { PageBar } from './PageBar'
+import { RequestButton } from './Requests'
 import { Ribs } from './Ribs'
 import { StatusGlyph } from './StatusGlyph'
 
@@ -45,6 +47,7 @@ export function Now() {
               </button>
             </p>
           )}
+          <OtherRequests agents={sessions} />
           {sessions.length === 0 && <NoAgents />}
           {projects.length > 0 && <Lights sessions={sessions} />}
           {sessions.length > 0 && (
@@ -65,6 +68,23 @@ export function Now() {
       </div>
     </>
   )
+}
+
+/** Of the sessions that are not in the list, since no agent is known in them. */
+function OtherRequests({ agents }: { agents: Session[] }) {
+  const { state } = useStore()
+  const projects = shownProjects(state)
+  return state.sessions.map((session) => {
+    const request = requestOf(state.requests, session.id)
+    if (!request || agents.includes(session) || projects.every(({ id }) => id !== session.projectId)) return null
+    return (
+      <p key={session.id} className="elsewhere">
+        <StatusGlyph status="needs" size={15} decorative />
+        <span>{requestLabel(request, session)}</span>
+        <RequestButton request={request} session={session} />
+      </p>
+    )
+  })
 }
 
 /** The time, once a minute. */
@@ -199,10 +219,11 @@ interface RowProps {
 }
 
 function SessionRow({ session, project, now, first, last }: RowProps) {
-  const { actions } = useStore()
+  const { state, actions } = useStore()
   const { id, title, status, agent } = session
   const open = () => actions.showSession(id)
-  const asks = agent?.status === 'needs'
+  const request = requestOf(state.requests, id)
+  const asks = agent?.status === 'needs' || request !== undefined
   const detail = agent?.detail ?? (status === 'exited' ? exitDescription(session) : null)
 
   const name = useRef<HTMLButtonElement>(null)
@@ -229,7 +250,14 @@ function SessionRow({ session, project, now, first, last }: RowProps) {
         <span className="now-detail">{!asks && detail}</span>
         {agent && <time dateTime={new Date(agent.since).toISOString()}>{elapsed(agent.since, now)}</time>}
       </div>
-      {asks && (
+      {request && (
+        <div className="ask">
+          <p>{requestLabel(request, session)}</p>
+          <code className="verbatim">{listLabel(request.items.map(({ name }) => name))}</code>
+          <RequestButton request={request} session={session} primary />
+        </div>
+      )}
+      {asks && !request && (
         <div className="ask">
           <p>{kindNames[shownKind(session)]} espera sua resposta</p>
           {detail && <code>{detail}</code>}

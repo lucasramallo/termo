@@ -6,6 +6,7 @@ import type { State } from './store'
 const state = (change: Partial<State> = {}) =>
   ({
     view: 'project',
+    requests: [],
     projects: [project('api'), project('web'), project('api2', '/other/api')],
     sessions: [
       session(1, 'api', { title: 'Terminal' }),

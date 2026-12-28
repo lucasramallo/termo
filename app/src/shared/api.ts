@@ -9,6 +9,7 @@ import type {
   Container,
   ContainerUsage,
   DaemonEvent,
+  Detected,
   EngineSnapshot,
   Environment,
   EnvironmentItem,
@@ -20,7 +21,10 @@ import type {
   MonitorSample,
   OpenKind,
   Project,
+  RequestChange,
+  RequestedItem,
   Service,
+  ServiceRequest,
   Session,
   SessionKind,
   Settings,
@@ -35,6 +39,7 @@ export type {
   Container,
   ContainerUsage,
   DaemonEvent,
+  Detected,
   EngineSnapshot,
   Environment,
   EnvironmentItem,
@@ -46,7 +51,10 @@ export type {
   MonitorSample,
   OpenKind,
   Project,
+  RequestChange,
+  RequestedItem,
   Service,
+  ServiceRequest,
   Session,
   SessionKind,
   Settings,
@@ -167,6 +175,15 @@ export interface EnvironmentChange {
   items: EnvironmentItem[]
 }
 
+export interface AdoptedServer {
+  /** Of what was detected. */
+  id: string
+  name: string
+  command: string
+  folder: string
+  port: number | null
+}
+
 export interface TermoApi {
   platform: Platform
   state(): Promise<Result<EngineSnapshot>>
@@ -212,6 +229,18 @@ export interface TermoApi {
   /** Only what does not run. Answered at once, as the next one: the rest comes as events. */
   startEnvironment(id: string): Promise<Result<void>>
   stopEnvironment(id: string): Promise<Result<void>>
+  /**
+   * The code is `request_changed` if it is not what the engine showed any more, and
+   * `not_found` if nobody waits for it. What it starts comes as events.
+   */
+  answerRequest(id: string, accept: boolean): Promise<Result<void>>
+  /** Answered once it ended, which may take 20 s, as the next one. The code is `stop_failed` if it does not. */
+  stopDetected(id: string): Promise<Result<void>>
+  /**
+   * Stops it, and starts a service in its place. The folder is the whole path, in a project.
+   * With the code `port_in_use` it was stopped, and there is no service.
+   */
+  adoptDetected(p: AdoptedServer): Promise<Result<Service>>
   /** To get `monitor.sample`, also from the engines to come, until it is turned off. */
   watchMonitor(on: boolean): Promise<Result<void>>
   setSettings(settings: Settings): Promise<Result<Settings>>
@@ -279,6 +308,9 @@ export const channels = {
   removeEnvironment: 'termo:remove-environment',
   startEnvironment: 'termo:start-environment',
   stopEnvironment: 'termo:stop-environment',
+  answerRequest: 'termo:answer-request',
+  stopDetected: 'termo:stop-detected',
+  adoptDetected: 'termo:adopt-detected',
   watchMonitor: 'termo:watch-monitor',
   attach: 'termo:attach',
   loadLayout: 'termo:load-layout',

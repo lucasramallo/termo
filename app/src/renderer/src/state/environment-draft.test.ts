@@ -31,6 +31,14 @@ describe('what can be in an environment', () => {
       'Contêineres de infra: fila'
     ])
   })
+
+  it('has once, and chosen, a container that the environment has without its files', () => {
+    const of = environment('e', [{ ...containerItem('db', 'loja'), files: [] }])
+    const all = choices([db], of)
+    expect(all.map(({ group, name }) => `${group}: ${name}`)).toEqual(['loja: api', 'blog: site', 'Contêineres de infra: db'])
+    // It is saved as it was.
+    expect(itemsOf(draftOf(of), all, of)).toEqual(of.items)
+  })
 })
 
 describe('the draft', () => {

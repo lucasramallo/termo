@@ -5,6 +5,7 @@ import { serviceStatus } from '../state/services'
 import { hintProps, keysOf } from '../state/shortcuts'
 import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
+import { RequestStrip } from './Requests'
 import { useServiceControls } from './Services'
 import { RenameField, useRename } from './SessionTitle'
 import { StatusGlyph } from './StatusGlyph'
@@ -159,6 +160,7 @@ export function PaneFrame(props: Props) {
           </button>
         </div>
       </div>
+      <RequestStrip session={session} />
       <div className="terminal-slot">{children}</div>
     </section>
   )

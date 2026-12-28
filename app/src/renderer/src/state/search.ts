@@ -142,6 +142,10 @@ export function searchItems(state: State): SearchItem[] {
         progress: state.environmentProgress.find(({ id }) => id === environment.id)
       })
     ),
+    ...state.requests.flatMap(({ id, sessionId }) => {
+      const session = sessions.find((session) => session.id === sessionId)
+      return session ? [action(`request-${id}`, `Ver pedido de ${session.title}`, (actions) => actions.openRequest(id))] : []
+    }),
     ...projects.map(ofProject),
     ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow(), { shortcut: 'toggle-now' })]),
     ...(view === 'monitor'

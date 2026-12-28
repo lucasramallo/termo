@@ -204,6 +204,61 @@ test('says what went wrong, what waited for it, and starts only what is missing'
   await expect(page.getByRole('button', { name: 'Monitor', exact: true })).toBeVisible()
 })
 
+test('changes one, and shows in both what two of them share', async ({ termo }) => {
+  const { docker, page } = termo
+  writeFileSync(termo.file('compose.yaml'), 'services: {}\n')
+  await termo.addProject()
+  docker.offer([{ service: 'db', folder: termo.project }])
+  const api = await addService(termo, 'projeto', 'api', 'exec sleep 600')
+  const site = await addService(termo, 'projeto', 'site', 'exec sleep 601')
+  const db = containerItem(termo.project, 'db')
+  const { id } = await setEnvironment(termo, 'Loja', [db, serviceItem(api, 'db')])
+  await setEnvironment(termo, 'Filas', [db, serviceItem(site, 'db')])
+  await openPanel(termo)
+  const rowIn = (environment: string, name: string) => group(termo, environment).getByRole('article', { name, exact: true })
+  const runs = (environment: string, name: string) => rowIn(environment, name).getByRole('img', { name: 'Rodando' })
+
+  await group(termo).getByRole('button', { name: 'Iniciar tudo: Loja' }).click()
+  for (const environment of ['Loja', 'Filas']) await expect(runs(environment, 'db')).toBeVisible()
+  await expect(group(termo).locator('.environment-state')).toHaveText('Rodando')
+  await expect(group(termo, 'Filas').locator('.environment-state')).toHaveText('1 de 2 rodando')
+  await expect(rowIn('Filas', 'site').getByRole('img', { name: 'Parado' })).toBeVisible()
+  await group(termo, 'Filas').getByRole('button', { name: 'Iniciar o que falta: Filas' }).click()
+  await expect(group(termo, 'Filas').locator('.environment-state')).toHaveText('Rodando')
+  expect(docker.calls('compose').filter((call) => call.includes(' up '))).toHaveLength(1)
+
+  // It is changed with all of it running, which goes on.
+  await group(termo).getByRole('button', { name: 'Mais ações do ambiente Loja' }).click()
+  await page.getByRole('menuitem', { name: 'Editar' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Editar ambiente' })
+  await expect(dialog.getByRole('checkbox', { name: 'db', exact: true })).toBeChecked()
+  await expect(dialog.getByRole('checkbox', { name: 'site', exact: true })).not.toBeChecked()
+  await dialog.getByRole('textbox', { name: 'Nome', exact: true }).fill('Vendas')
+  await dialog.getByRole('checkbox', { name: 'site', exact: true }).check()
+  await dialog.getByRole('button', { name: /^Do que api depende/ }).click()
+  await dialog.getByRole('group', { name: 'api depende de' }).getByRole('checkbox', { name: 'db' }).uncheck()
+  await dialog.getByRole('button', { name: 'Salvar' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(group(termo)).toHaveCount(0)
+  await expect(group(termo, 'Vendas').locator('.environment-state')).toHaveText('Rodando')
+  for (const environment of ['Vendas', 'Filas']) await expect(runs(environment, 'site')).toBeVisible()
+  await expect(rowIn('Vendas', 'api')).not.toContainText('depende de')
+  const changed = (await termo.state()).environments!.find((environment) => environment.id === id)!
+  expect(changed).toMatchObject({ name: 'Vendas', items: [{ needs: [] }, { needs: [] }, { needs: [] }] })
+
+  // What the other one uses goes on, and it says why.
+  await pressService(group(termo, 'Filas').getByRole('button', { name: 'Parar tudo: Filas' }), () =>
+    expect(rowIn('Filas', 'db')).toContainText('Vendas', { timeout: 2000 })
+  )
+  for (const name of ['db', 'site']) {
+    await expect(rowIn('Filas', name)).toContainText('Vendas')
+    await expect(runs('Vendas', name)).toBeVisible()
+  }
+  await pressService(group(termo, 'Vendas').getByRole('button', { name: 'Parar tudo: Vendas' }), () =>
+    expect(rowIn('Vendas', 'api').getByRole('img', { name: 'Parado' })).toBeVisible({ timeout: 5000 })
+  )
+})
+
 test('fits in every size with many items, of more than a project', async ({ termo }) => {
   const { docker, page } = termo
   await termo.addProject('blog')

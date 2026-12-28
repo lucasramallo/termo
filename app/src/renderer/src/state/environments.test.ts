@@ -75,6 +75,26 @@ describe('the container of an item', () => {
   })
 })
 
+describe('the container that the engine tells of', () => {
+  const other = container('db', 'loja', { id: 'other/db/1', files: ['/else/x.yaml'] })
+  const found = (container?: string | null) => {
+    const item: ItemProgress = { key: 'db', state: 'ready', detail: null, ...(container !== undefined && { container }) }
+    const environmentProgress = [{ id: 'e', phase: 'idle' as const, items: [item] }]
+    return environmentsOf(state({ containers: [db, other], environmentProgress }), 'loja')[0]!.items[1]!.container?.id
+  }
+
+  it('is the one of the item, whatever its files look like', () => {
+    expect(found('other/db/1')).toBe('other/db/1')
+    // Not there yet, or not told of.
+    expect(found(null)).toBeUndefined()
+    expect(found('gone/db/1')).toBeUndefined()
+  })
+
+  it('is looked for by an engine that does not tell', () => {
+    expect(found()).toBe(db.id)
+  })
+})
+
 describe('the environments of a project', () => {
   it('are those that it takes part in, with all that they have', () => {
     const [view] = environmentsOf(state({ sessions: [serviceSession(1, api)] }), 'blog')

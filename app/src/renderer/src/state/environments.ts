@@ -43,17 +43,23 @@ function absolute(folder: string, file: string): string {
   return `/${parts.join('/')}`
 }
 
+type Origin = Pick<Container, 'folder' | 'files' | 'service'>
+
+/** The same service of the same files of Compose, which either may leave out. */
+export function sameContainer(a: Origin, b: Origin): boolean {
+  const folder = clean(a.folder)
+  if (a.service !== b.service || clean(b.folder) !== folder) return false
+  const [own, other] = [a.files, b.files].map((files) => files.map((file) => absolute(folder, file)))
+  if (own!.length > 0 && other!.length > 0) return own!.join('\n') === other!.join('\n')
+  return [...own!, ...other!].every(
+    (file) => file.startsWith(`${folder}/`) && DEFAULT_FILE.test(file.slice(folder.length + 1))
+  )
+}
+
 /** The container of an item, as the engine finds it: one that runs comes first. */
 export function containerOf(target: ItemTarget, containers: Container[]): Container | undefined {
   if (target.type !== 'container') return undefined
-  const folder = clean(target.folder)
-  const wanted = target.files.map((file) => absolute(folder, file)).join('\n')
-  const ours = containers.filter((container) => {
-    if (container.service !== target.service || clean(container.folder) !== folder) return false
-    const files = container.files.map((file) => absolute(folder, file))
-    if (target.files.length > 0) return files.join('\n') === wanted
-    return files.every((file) => file.startsWith(`${folder}/`) && DEFAULT_FILE.test(file.slice(folder.length + 1)))
-  })
+  const ours = containers.filter((container) => sameContainer(target, container))
   return ours.find(isContainerActive) ?? ours[0]
 }
 
@@ -76,7 +82,10 @@ export function viewsOf(state: Known, environment: Environment): ItemView[] {
   const names = new Map(environment.items.map((item) => [item.key, nameOf(item)]))
   return environment.items.map((item): ItemView => {
     const service = serviceOf(item)
-    const container = containerOf(item, containers)
+    const own = progress?.items.find(({ key }) => key === item.key)
+    // An engine from before it told which one it is leaves it to be found.
+    const container =
+      own?.container === undefined ? containerOf(item, containers) : containers.find(({ id }) => id === own.container)
     const projectId = service?.projectId ?? container?.projectId
     return {
       key: item.key,
@@ -89,7 +98,7 @@ export function viewsOf(state: Known, environment: Environment): ItemView[] {
           : projectOf(item.folder, projects),
       service,
       container,
-      progress: progress?.items.find(({ key }) => key === item.key),
+      progress: own,
       active: service
         ? starting.includes(service.id) || sessionOf(sessions, service.id)?.status === 'running'
         : container !== undefined && isContainerActive(container)

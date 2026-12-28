@@ -39,6 +39,15 @@ it('keeps the last samples of each session, until it ends', () => {
   stop()
 })
 
+it('keeps those of the servers that agents left, which an older engine does not send', () => {
+  monitor.watch()
+  const detected = [{ id: 'd', cpu: 3, memory: 9 }]
+  termo.emit({ event: 'monitor.sample', data: { machine, sessions: [], detected } })
+  expect(monitor.usageOf('d')).toEqual({ ...detected[0], history: [3] })
+  termo.emit({ event: 'monitor.sample', data: { machine, sessions: [] } })
+  expect(monitor.usageOf('d')).toBeUndefined()
+})
+
 it('keeps those of the containers too, which an older engine does not send', () => {
   const stop = monitor.watch()
   const containers = [{ id: 'infra/db/1', cpu: 3, memory: 9 }]

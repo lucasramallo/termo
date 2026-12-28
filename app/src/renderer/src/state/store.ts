@@ -11,6 +11,7 @@ import type {
   ConnectionStatus,
   Container,
   DaemonEvent,
+  Detected,
   Environment,
   EnvironmentItem,
   EnvironmentProgress,
@@ -22,6 +23,7 @@ import type {
   Result,
   Service,
   ServicePlace,
+  ServiceRequest,
   Session,
   Settings,
   TermoApi,
@@ -46,6 +48,7 @@ import {
   showSession,
   swapPanes
 } from './panes'
+import { folderOf, keepSame, placeOfServices, requestOf } from './requests'
 import { readPlace, serviceProblem, servicesOf, sessionOf, type TypedPlace } from './services'
 
 const SAVE_DELAY_MS = 300
@@ -71,6 +74,10 @@ export type DialogState =
   | { type: 'environment'; id: string | null }
   | { type: 'remove-environment'; id: string }
   | { type: 'remove-project'; id: string }
+  /** As it is shown, which stays while the engine works on the answer. `changed` since it was opened. */
+  | { type: 'request'; request: ServiceRequest; changed: boolean }
+  /** What was detected becomes a service. As it was when the dialog opened. */
+  | { type: 'adopt'; server: Detected }
   /** A new one if `area` is null, with `projectId` already in it, if given. `opening` is another each time. */
   | { type: 'area'; area: string | null; projectId: string | null; opening: number }
   | { type: 'settings' }
@@ -112,6 +119,10 @@ interface EngineState {
   environments: Environment[] | null
   /** One for each environment, though it may come after it. */
   environmentProgress: EnvironmentProgress[]
+  /** What the agents wait for the person to allow. One that did not change is the same object. */
+  requests: ServiceRequest[]
+  /** What the agents left running. Both are empty for an engine from before them. */
+  detected: Detected[]
   /** The engine keeps the folder and the port of a service. */
   knowsPlaces: boolean
   /** Of Claude Code. Null for an engine from before there were limits. */
@@ -143,6 +154,10 @@ export interface State extends EngineState {
   acting: Partial<Record<string, { verb: ContainerVerb }>>
   /** What was asked to each environment, until it is known to be doing it. */
   asked: Partial<Record<string, { how: 'start' | 'stop' }>>
+  /** The request whose answer is on its way. */
+  answering: string | null
+  /** What was detected and is being stopped here, to become a service or not. */
+  ending: string[]
   /** The environment to bring into sight, until it is. */
   sought: string | null
   /** Of the container that the Painel shows, if it is one. */
@@ -191,6 +206,8 @@ const initial: State = {
   starting: [],
   acting: {},
   asked: {},
+  answering: null,
+  ending: [],
   sought: null,
   containerLog: null,
   nowGroup: 'status',
@@ -204,6 +221,8 @@ const initial: State = {
   containers: [],
   environments: null,
   environmentProgress: [],
+  requests: [],
+  detected: [],
   knowsPlaces: false,
   limits: null,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
@@ -319,6 +338,10 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
     }
     case 'environment.progress':
       return { ...engine, environmentProgress: upsert(engine.environmentProgress, data) }
+    case 'requests.updated':
+      return { ...engine, requests: keepSame(engine.requests, data.requests) }
+    case 'detected.updated':
+      return { ...engine, detected: data.detected }
     case 'limits.updated':
       return { ...engine, limits: data.limits }
     default:
@@ -330,6 +353,8 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
 function targetExists(dialog: DialogState, { projects, sessions, services, environments }: EngineState): boolean {
   if (dialog.type === 'settings' || dialog.type === 'search' || dialog.type === 'shortcuts') return true
   if (dialog.type === 'update') return true
+  // Closed by what happens to them, which is told.
+  if (dialog.type === 'request' || dialog.type === 'adopt') return true
   if (dialog.type === 'area') return dialog.area === null ? knowsAreas(projects) : areaExists(projects, dialog.area)
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   if (dialog.type === 'edit-service' || dialog.type === 'remove-service') {
@@ -368,6 +393,8 @@ export function createStore(api: TermoApi) {
   const pressed = new Map<string, number>()
   /** Services being removed here. */
   const removing = new Set<string>()
+  /** Those detected that ended for a service that there is not. */
+  const stopped = new Set<string>()
   /** What waits for the state to be some way. */
   const waits = new Set<{ until: () => boolean; done: () => void }>()
 
@@ -531,6 +558,8 @@ export function createStore(api: TermoApi) {
       containers: [],
       environments: null,
       environmentProgress: [],
+      requests: [],
+      detected: [],
       knowsPlaces: result.value.environments !== undefined,
       limits: null,
       ...result.value
@@ -567,6 +596,10 @@ export function createStore(api: TermoApi) {
       phase,
       acting: {},
       asked: {},
+      answering: null,
+      ending: [],
+      requests: [],
+      detected: [],
       sought: null,
       containerLog: null,
       sessions: [],
@@ -599,6 +632,9 @@ export function createStore(api: TermoApi) {
     if (!state.sessions.some((session) => session.id === id)) return
     set({ dialog: null })
     actions.showSession(id)
+    // What the notification was about, which the person came for.
+    const request = requestOf(state.requests, id)
+    if (request) actions.openRequest(request.id)
   }
 
   function receive(event: DaemonEvent): void {
@@ -630,6 +666,8 @@ export function createStore(api: TermoApi) {
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
     if (event.event === 'limits.updated' || event.event === 'containers.updated') return set(engine)
+    if (event.event === 'requests.updated') return followRequests(engine)
+    if (event.event === 'detected.updated') return followDetected(engine)
     if (event.event === 'environment.progress') {
       const before = progressOf(state, event.data.id)
       set(engine)
@@ -705,6 +743,56 @@ export function createStore(api: TermoApi) {
     const what = isStart ? 'não iniciou por completo' : 'não parou por completo'
     const names = failed.length > 3 ? `${failed.slice(0, 3).join(', ')} e mais ${failed.length - 3}` : failed.join(', ')
     say(`O ambiente ${environment.name} ${what}. Falhou: ${names}.`)
+  }
+
+  const titleOf = (sessionId: number) => state.sessions.find(({ id }) => id === sessionId)?.title ?? 'uma sessão encerrada'
+
+  /** The dialog always has what the engine would take as allowed. None opens by itself. */
+  function followRequests({ requests }: EngineState): void {
+    const { dialog, requests: before, answering } = state
+    // Of an agent, its status calls for the person.
+    const silent = requests.find(
+      ({ id, agent, sessionId }) =>
+        agent === null && before.every((other) => other.id !== id) && sessionId !== viewedSession(state)
+    )
+    if (dialog?.type !== 'request') set({ requests })
+    else {
+      const { request } = dialog
+      const now = requests.find(({ id }) => id === request.id)
+      // It may be out of the list only until the answer is done.
+      if (!now && answering !== request.id) {
+        set({ requests, dialog: null })
+        return tellGone(request)
+      }
+      const isNew = now !== undefined && now !== request
+      set({ requests, ...(isNew && { dialog: { type: 'request', request: now, changed: true } }) })
+    }
+    if (silent) say(`${titleOf(silent.sessionId)} pede para iniciar serviços.`)
+  }
+
+  function tellGone({ sessionId }: ServiceRequest): void {
+    const title = titleOf(sessionId)
+    if (requestOf(state.requests, sessionId)) say(`O pedido de ${title} foi trocado por outro.`)
+    else say(`O pedido de ${title} não espera mais. Ele já foi respondido ou foi cancelado.`)
+  }
+
+  function followDetected({ detected }: EngineState): void {
+    const { dialog } = state
+    set({ detected })
+    if (dialog?.type !== 'adopt') return
+    const { id, name } = dialog.server
+    if (detected.some((server) => server.id === id) || state.ending.includes(id) || stopped.has(id)) return
+    set({ dialog: null })
+    say(`${name} não está mais rodando.`)
+  }
+
+  /** Runs what stops one of those detected. */
+  async function end<T>(id: string, request: () => Promise<Result<T>>): Promise<Result<T>> {
+    set({ ending: [...state.ending, id] })
+    const result = await request()
+    if (!result.ok && result.code === 'port_in_use') stopped.add(id)
+    set({ ending: state.ending.filter((other) => other !== id) })
+    return result
   }
 
   /** The answer comes before the start or the stop shows. */
@@ -1243,6 +1331,100 @@ export function createStore(api: TermoApi) {
     /** The environment that was sought is in front of the person. */
     foundEnvironment(): void {
       if (state.sought !== null) set({ sought: null })
+    },
+
+    /** Only because the person asked for it. */
+    openRequest(id: string): void {
+      const request = state.requests.find((request) => request.id === id)
+      if (state.phase === 'ready' && request) set({ dialog: { type: 'request', request, changed: false } })
+    },
+
+    /**
+     * Answers what the person saw, which is `request`, and nothing newer. The value is why it was not
+     * done, for the dialog, which stays open. Once it is allowed, the person goes where it shows.
+     */
+    async answerRequest(request: ServiceRequest, accept: boolean): Promise<string | null> {
+      const { id } = request
+      // The dialog already has what is there now.
+      if (state.answering !== null || !state.requests.includes(request)) return null
+      set({ answering: id })
+      const result = await api.answerRequest(id, accept)
+      // Of another engine.
+      if (state.answering !== id) return null
+      const open = state.dialog?.type === 'request' && state.dialog.request.id === id
+      const waits = state.requests.some((other) => other.id === id)
+      set({ answering: null })
+      if (!result.ok) {
+        if (open && waits && result.code !== 'not_found') return result.message
+        if (open) set({ dialog: null })
+        say(result.message)
+        return null
+      }
+      if (open) set({ dialog: null, ...requestFocus() })
+      const others = state.requests.filter((other) => other.id !== id).length
+      if (others > 0) say(others === 1 ? 'Outro pedido espera sua resposta.' : `Outros ${others} pedidos esperam sua resposta.`)
+      if (!accept || !open) return null
+      const { dialog, view, layout, focusedId } = state
+      const place = () => placeOfServices(state, request)
+      await waitAtMost(NEWS_MS, () => state.phase !== 'ready' || place() !== null)
+      const found = place()
+      // The person may have gone elsewhere by then.
+      const stayed =
+        state.dialog === dialog &&
+        state.view === view &&
+        state.layout.projectId === layout.projectId &&
+        state.focusedId === focusedId
+      if (state.phase !== 'ready' || !found || !stayed) return null
+      if ('environment' in found) actions.showEnvironment(found.environment)
+      else actions.showLog(found.service)
+      return null
+    },
+
+    async stopDetected(id: string): Promise<void> {
+      const server = state.detected.find((server) => server.id === id)
+      if (!server || state.ending.includes(id)) return
+      const result = await end(id, () => api.stopDetected(id))
+      if (!result.ok) say(`${server.name}: ${result.message}`)
+    },
+
+    openAdoption(id: string): void {
+      const server = state.detected.find((server) => server.id === id)
+      if (state.phase !== 'ready' || !server || server.stopping || state.ending.includes(id)) return
+      set({ dialog: { type: 'adopt', server } })
+    },
+
+    /**
+     * Puts a service in the place of what was detected. The problem is for the dialog, which stays open.
+     * It is `over` if the program ended all the same, so that there is nothing to try again with.
+     */
+    async adoptDetected(
+      server: Detected,
+      { name, command, ...typed }: { name: string; command: string } & TypedPlace
+    ): Promise<{ problem: string | null; over: boolean }> {
+      const { id } = server
+      const wrong = serviceProblem(name, command)
+      if (wrong) return { problem: wrong.message, over: false }
+      const place = readPlace(typed)
+      if ('problem' in place) return { problem: place.problem, over: false }
+      if (state.ending.includes(id)) return { problem: null, over: false }
+      const { dialog } = state
+      const folder = folderOf(state, { ...server, folder: place.folder })
+      const params = { id, name: name.trim(), command: command.trim(), folder, port: place.port }
+      const result = await end(id, () => api.adoptDetected(params))
+      const isOpen = () => state.dialog !== null && state.dialog === dialog
+      if (!result.ok) {
+        if (!isOpen()) say(`${server.name}: ${result.message}`)
+        return { problem: result.message, over: result.code === 'port_in_use' }
+      }
+      const added = result.value
+      if (isOpen()) {
+        await waitAtMost(NEWS_MS, () => state.services?.some((service) => service.id === added.id) ?? false)
+      }
+      if (isOpen()) {
+        set({ dialog: null })
+        actions.showLog(added.id)
+      } else say(`${added.name} agora é um serviço.`)
+      return { problem: null, over: false }
     },
 
     groupNow(nowGroup: State['nowGroup']): void {

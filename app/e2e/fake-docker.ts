@@ -11,9 +11,6 @@ import { join } from 'node:path'
  *
  * Compose creates what was given with `offer`, and stops it. `wait-<service>` holds it
  * up, as an image that takes long, and `fail-<service>` makes it fail with its text.
- *
- * While Docker is down, a new `events` waits for `ps` to be the one that fails: the
- * engine keeps showing the containers if `events` fails first (`watch_containers`).
  */
 const PROGRAM = `#!/bin/sh
 cd "$HOME/docker" || exit 1
@@ -28,7 +25,6 @@ case "$1" in
   ps) grep -o '"id":"[0-9a-f]*"' containers | cut -d'"' -f4 ;;
   inspect) cat containers ;;
   events)
-    while [ -e down ]; do sleep 0.02; done
     tail -n +1 -f events &
     while [ ! -e down ]; do sleep 0.05; done
     kill -9 $!

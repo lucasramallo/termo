@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { attentionText } from '../../../shared/attention'
+import { requestOf } from '../state/requests'
 import { type Alert, shownProjects, useStore } from '../state/store'
 import { Icon } from './Icon'
 import { StatusGlyph } from './StatusGlyph'
@@ -44,6 +45,8 @@ function AlertCard({ alert }: { alert: Alert }) {
   }, [leaves, actions, key])
 
   if (!session?.agent) return null
+  // What it waits for is not in its terminal.
+  const request = status === 'needs' ? requestOf(state.requests, id) : undefined
   const text = attentionText(session.agent.name, status)
   return (
     <li
@@ -54,7 +57,11 @@ function AlertCard({ alert }: { alert: Alert }) {
       onFocus={() => setHeld(true)}
       onBlur={() => setHeld(false)}
     >
-      <button className="alert-open" title="Abrir a sessão" onClick={() => actions.showSession(id)}>
+      <button
+        className="alert-open"
+        title={request ? 'Ver o pedido' : 'Abrir a sessão'}
+        onClick={() => (request ? actions.openRequest(request.id) : actions.showSession(id))}
+      >
         <StatusGlyph status={status} size={16} decorative />
         <span className="alert-text">
           <strong>{text}</strong>

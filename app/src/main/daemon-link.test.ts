@@ -78,7 +78,7 @@ describe('DaemonLink', () => {
     void link.connect()
     const settings = { codexOwnProcess: true, autoServices: false }
     const lists = { projects: [], sessions: [], services: [], containers: [], limits: [] }
-    const value = { ...lists, settings, environments: [], environmentProgress: [] }
+    const value = { ...lists, settings, environments: [], environmentProgress: [], requests: [], detected: [] }
     await expect(link.state()).resolves.toEqual({ ok: true, value })
     expect(states).toEqual([value])
     expect(link.status).toBe('connected')

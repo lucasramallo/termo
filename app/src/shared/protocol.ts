@@ -126,6 +126,8 @@ export interface ItemProgress {
   detail: string | null
   /** Of some failures: `port_in_use`, `timeout` or `docker_failed`. */
   code?: string
+  /** Only of a container: its id, or null if it does not exist. An engine from before this does not send it. */
+  container?: string | null
 }
 
 /** How the items are, whatever started or stopped them. */
@@ -134,6 +136,58 @@ export interface EnvironmentProgress {
   id: string
   phase: 'idle' | 'starting' | 'stopping'
   items: ItemProgress[]
+}
+
+/** What an agent asks to register and start, which only the person allows. One at a time for each session. */
+export interface ServiceRequest {
+  id: string
+  sessionId: number
+  /** Null if it did not come from an agent that is known. */
+  agent: AgentName | null
+  /** The name of the one that has the items, and that starts with all that it has. */
+  environment: string | null
+  environmentChange: RequestChange | null
+  items: RequestedItem[]
+  /** Folders that become projects. */
+  newProjects: string[]
+}
+
+/** Against what is registered. */
+export type RequestChange = 'new' | 'changed' | 'same'
+
+export interface RequestedItem {
+  type: 'service' | 'container'
+  name: string
+  /** The whole path, as in `previous`. */
+  folder: string
+  /** Null for a container. */
+  command: string | null
+  port: number | null
+  /** Of Compose. Without any, those that it reads by itself. */
+  files: string[]
+  /** The names of others in the environment. */
+  needs: string[]
+  change: RequestChange
+  /** Of a service that changes. */
+  previous?: { command: string; folder: string; port: number | null }
+  /** It is running, and is stopped to start with what changed. */
+  restarts: boolean
+}
+
+/** A program that an agent left running out of its terminal, with a port open. */
+export interface Detected {
+  id: string
+  /** Null once it is closed. */
+  sessionId: number | null
+  agent: AgentName | null
+  projectId: string
+  name: string
+  /** As the system tells it, which may not be what was typed. */
+  command: string
+  /** The whole path. */
+  folder: string
+  ports: number[]
+  stopping: boolean
 }
 
 /** How much a service uses, with all that it started. */
@@ -167,6 +221,7 @@ export interface Container {
   ports: number[]
 }
 
+/** Of a container, or of what was detected. */
 export interface ContainerUsage {
   id: string
   /** As in `Usage`. */
@@ -181,6 +236,8 @@ export interface MonitorSample {
   sessions: Usage[]
   /** Only those that run. An engine from before there were containers does not send it. */
   containers?: ContainerUsage[]
+  /** The same. */
+  detected?: ContainerUsage[]
 }
 
 /** What `state` answers. */
@@ -199,6 +256,9 @@ export interface EngineSnapshot {
   environments?: Environment[]
   /** One for each environment. */
   environmentProgress?: EnvironmentProgress[]
+  /** Those that wait for the person. An engine from before them does not send them, nor the next. */
+  requests?: ServiceRequest[]
+  detected?: Detected[]
 }
 
 export type DaemonEvent =
@@ -222,6 +282,10 @@ export type DaemonEvent =
   | { event: 'environments.updated'; data: { environments: Environment[] } }
   /** Of a single one. */
   | { event: 'environment.progress'; data: EnvironmentProgress }
+  /** All of them. One with the same id may have changed. */
+  | { event: 'requests.updated'; data: { requests: ServiceRequest[] } }
+  /** All of them. */
+  | { event: 'detected.updated'; data: { detected: Detected[] } }
   /** Every 2 s, only to who asked for it. */
   | { event: 'monitor.sample'; data: MonitorSample }
   /**

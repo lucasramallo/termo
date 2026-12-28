@@ -2,7 +2,7 @@
 // runs the tests is seen: not their home, shell, programs, display or clipboard.
 
 import type { ChildProcess } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -175,6 +175,7 @@ export class Termo {
   async dispose(): Promise<void> {
     await this.close()
     await this.stopEngine()
+    this.endLeftovers()
     rmSync(this.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 
@@ -209,6 +210,19 @@ export class Termo {
     }
     process.kill(pid, 'SIGTERM')
     await expect.poll(() => isAlive(pid), { message: `engine ${pid} to stop` }).toBe(false)
+  }
+
+  /** What the agents of this test left out of their terminals, which no engine ends. Only they have this home. */
+  private endLeftovers(): void {
+    if (process.platform !== 'linux') return
+    for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+      try {
+        const vars = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+        if (vars.includes(`HOME=${this.home}`)) process.kill(Number(pid), 'SIGKILL')
+      } catch {
+        // Gone, or of somebody else.
+      }
+    }
   }
 
   /** Changes what the commands about plugins do. */

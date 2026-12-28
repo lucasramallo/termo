@@ -8,7 +8,7 @@ import { useStoreContext } from './store'
 /** How many samples the bars show. */
 export const HISTORY = 21
 
-/** A session has a number, and a container has a text. */
+/** A session has a number. A container and what was detected have a text. */
 type UsageId = (Usage | ContainerUsage)['id']
 
 export interface MeasuredUsage {
@@ -40,7 +40,7 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
     failure = null
     // The ones that are not there have ended, and their numbers with them.
     usages = new Map(
-      [...sample.sessions, ...(sample.containers ?? [])].map((usage) => {
+      [...sample.sessions, ...(sample.containers ?? []), ...(sample.detected ?? [])].map((usage) => {
         const history = [...(usages.get(usage.id)?.history ?? []), usage.cpu].slice(-HISTORY)
         return [usage.id, { ...usage, history }]
       })
@@ -97,7 +97,7 @@ export function useMeasures(on: boolean): void {
   useEffect(() => (on ? monitor.watch() : undefined), [monitor, on])
 }
 
-/** Of a session, or of a container. */
+/** Of a session, of a container or of what was detected. */
 export function useUsage(id: UsageId | undefined): MeasuredUsage | undefined {
   const { monitor } = useStoreContext()
   return useSyncExternalStore(monitor.subscribe, () => monitor.usageOf(id))

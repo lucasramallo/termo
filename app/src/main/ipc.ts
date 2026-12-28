@@ -151,7 +151,8 @@ export function registerIpc(deps: IpcDependencies): void {
     [channels.restartContainer, 'container.restart'],
     [channels.removeEnvironment, 'environment.remove'],
     [channels.startEnvironment, 'environment.start'],
-    [channels.stopEnvironment, 'environment.stop']
+    [channels.stopEnvironment, 'environment.stop'],
+    [channels.stopDetected, 'detected.stop']
   ] as const) {
     handle(channel, invalid, (id) => (isString(id) ? voided(link.request(method, { id })) : invalid))
   }
@@ -165,6 +166,15 @@ export function registerIpc(deps: IpcDependencies): void {
     const known = items.map(itemOf)
     if (known.includes(undefined)) return invalid
     return link.request<Environment>('environment.set', { ...(id !== undefined && { id }), name, items: known })
+  })
+  handle(channels.answerRequest, invalid, (id, accept) =>
+    isString(id) && typeof accept === 'boolean' ? voided(link.request('request.answer', { id, accept })) : invalid
+  )
+  handle(channels.adoptDetected, invalid, (params) => {
+    const { id, name, command, folder, port } = (params ?? {}) as Record<string, unknown>
+    if (!isString(id) || !isString(name) || !isString(command) || !isString(folder)) return invalid
+    if (port !== null && !isSize(port)) return invalid
+    return link.request<Service>('detected.adopt', { id, name, command, folder, port })
   })
   handle(channels.watchMonitor, invalid, (on) =>
     typeof on === 'boolean' ? voided(link.watchMonitor(on)) : invalid

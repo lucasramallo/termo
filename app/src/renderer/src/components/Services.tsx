@@ -250,7 +250,7 @@ interface RowContentProps extends Omit<RowProps, 'view' | 'onOpen'> {
   children: ReactNode
 }
 
-function Row({ name, status, controls, usage, ports, menu, current, title, onOpen, children }: RowContentProps) {
+export function Row({ name, status, controls, usage, ports, menu, current, title, onOpen, children }: RowContentProps) {
   const { toggle, restart } = controls ?? {}
   return (
     <article className="service-row" aria-label={name}>

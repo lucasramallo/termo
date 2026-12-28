@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef } from 'react'
-import type { AgentLimits, AgentName, CodexLimits, Container, Service } from '../../../shared/api'
+import type { AgentLimits, AgentName, CodexLimits, Container, Detected, Service } from '../../../shared/api'
 import { kindNames, memoryOfLabel, percentLabel, servicesElsewhereLabel } from '../labels'
 import { containerName, containersElsewhere, containersOf, isActive } from '../state/containers'
 import { type EnvironmentView, idsIn, itemStatus, type ItemView, shownEnvironments } from '../state/environments'
@@ -8,6 +8,7 @@ import { type MeasuredUsage, useMachine, useMeasures, useUsage } from '../state/
 import { activeElsewhere, servicesOf, sessionOf } from '../state/services'
 import { type State, shownProjects, useStore, useStoreContext } from '../state/store'
 import { BusyButton } from './AgentSetup'
+import { aboutDetected, AdoptButton, useDetectedControls, whoLeft } from './Detected'
 import { EnvironmentHeader, EnvironmentProblems, NewEnvironmentButton, useSought } from './Environments'
 import { Icon } from './Icon'
 import { PageBar } from './PageBar'
@@ -32,7 +33,7 @@ import { type GlyphStatus, StatusGlyph } from './StatusGlyph'
 /** What the computer, the limits of the agents and the services are at. */
 export function Monitor() {
   const { state } = useStore()
-  const { focusRequest, sessions, services, containers, environments, plugins } = state
+  const { focusRequest, sessions, services, containers, environments, detected, plugins } = state
   const page = useRef<HTMLDivElement>(null)
   useMeasures(true)
 
@@ -40,7 +41,7 @@ export function Monitor() {
   useEffect(() => {
     const active = document.activeElement
     if (active === document.body || active?.closest('[hidden]')) page.current?.focus({ preventScroll: true })
-  }, [focusRequest, sessions, services, containers, environments, plugins])
+  }, [focusRequest, sessions, services, containers, environments, detected, plugins])
 
   return (
     <>
@@ -296,6 +297,9 @@ function Services() {
     ...containersOf(containers, id).map((container) => <ContainerLine key={container.id} container={container} />)
   ])
   const others = [activeElsewhere(services, sessions, projects), containersElsewhere(containers, projects)]
+  // Under the project that each one is of.
+  const left = projects.flatMap(({ id }) => state.detected.filter(({ projectId }) => projectId === id))
+  others.push({ running: state.detected.length - left.length, failed: 0 })
   const count = (what: 'running' | 'failed') => others.reduce((sum, counts) => sum + counts[what], 0)
   const elsewhere = { running: count('running'), failed: count('failed') }
   return (
@@ -314,13 +318,13 @@ function Services() {
         </p>
       )}
       {state.services === null && <p>{oldEngine(state)}</p>}
-      {state.services !== null && lines.length + environments.length === 0 && (
+      {state.services !== null && lines.length + environments.length + left.length === 0 && (
         <p>
           Nenhum serviço{layout.area == null ? '' : ' nesta área'}. Abra uma sessão do tipo Serviço para acompanhar
           porta, CPU e memória aqui.
         </p>
       )}
-      {lines.length + environments.length > 0 && (
+      {lines.length + environments.length + left.length > 0 && (
         <table>
           <thead>
             <tr>
@@ -347,6 +351,18 @@ function Services() {
                 </tr>
               )}
               {lines}
+            </tbody>
+          )}
+          {left.length > 0 && (
+            <tbody>
+              <tr className="environment-line">
+                <th colSpan={6} scope="rowgroup" className="other-services">
+                  Deixados rodando por agents. Ainda não são serviços do Termo, por isso não têm logs aqui.
+                </th>
+              </tr>
+              {left.map((server) => (
+                <DetectedLine key={server.id} server={server} />
+              ))}
             </tbody>
           )}
         </table>
@@ -423,6 +439,30 @@ function ContainerLine({ container, view }: { container: Container; view?: ItemV
             <ContainerNote container={container} status={status} />
           </>
         )
+      }
+    />
+  )
+}
+
+function DetectedLine({ server }: { server: Detected }) {
+  const { status, ...controls } = useDetectedControls(server)
+  const who = whoLeft(server)
+  return (
+    <Line
+      id={server.id}
+      name={server.name}
+      about={aboutDetected(server)}
+      projectId={server.projectId}
+      hasLog={false}
+      status={status}
+      controls={controls}
+      usage={useUsage(server.id)}
+      ports={server.ports}
+      note={
+        <>
+          {who && <span>{who}</span>}
+          {status === 'running' && <AdoptButton server={server} />}
+        </>
       }
     />
   )
