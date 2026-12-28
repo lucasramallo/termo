@@ -2093,20 +2093,21 @@ dialog[open]:has(> .search) {
   color: var(--ink-4);
   font-size: 12px;
 }
-.service-table th:nth-child(1) {
-  width: 24%;
-}
+/* The name takes the rest. */
 .service-table th:nth-child(2) {
-  width: 23%;
+  width: 21%;
 }
 .service-table th:nth-child(3) {
   width: 12%;
 }
 .service-table th:nth-child(4) {
-  width: 20%;
+  width: 19%;
 }
 .service-table th:nth-child(5) {
   width: 11%;
+}
+.service-table th:nth-child(6) {
+  width: 100px;
 }
 .service-table :is(th, td):last-child {
   padding-right: 0;
@@ -2120,6 +2121,15 @@ dialog[open]:has(> .search) {
 }
 .service-cell:has(.service-port) {
   flex-wrap: wrap;
+}
+.service-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.service-actions .icon-button {
+  width: 32px;
+  height: 32px;
 }
 .service-table .service-cpu {
   width: auto;
@@ -2146,11 +2156,8 @@ dialog[open]:has(> .search) {
   .service-table .cpu-bars {
     display: none;
   }
-  .service-table th:nth-child(1) {
-    width: 25%;
-  }
   .service-table th:nth-child(2) {
-    width: 19%;
+    width: 18%;
   }
   .service-table th:nth-child(3) {
     width: 15%;
@@ -2159,7 +2166,7 @@ dialog[open]:has(> .search) {
     width: 11%;
   }
   .service-table th:nth-child(5) {
-    width: 16%;
+    width: 15%;
   }
 }
 

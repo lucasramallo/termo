@@ -101,11 +101,12 @@ function engineEnv(from: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env
 }
 
-/** Connects to an engine that is there or about to be, and never starts one. */
+/** Connects to an engine that is there or about to be, and never starts one. `goOn` is asked before each new try. */
 export async function findDaemon(
   env: NodeJS.ProcessEnv,
   handlers: DaemonHandlers,
-  timeoutMs: number
+  timeoutMs: number,
+  goOn: () => boolean = () => true
 ): Promise<DaemonClient> {
   const endpoint = endpointPath(engineEnv(env))
   const end = Date.now() + timeoutMs
@@ -114,6 +115,7 @@ export async function findDaemon(
       return await DaemonClient.connect(endpoint, handlers, Math.max(end - Date.now(), RETRY_MS))
     } catch (error) {
       if (Date.now() >= end || !(error instanceof DaemonError) || error.code !== 'connection_failed') throw error
+      if (!goOn()) throw error
     }
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
   }
@@ -161,7 +163,7 @@ export async function endDaemon(client: DaemonClient, env: NodeJS.ProcessEnv, ti
   }
 }
 
-function isRunning(pid: number): boolean {
+export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true

@@ -5,12 +5,13 @@
 import type { ConnectionStatus, Replay, Result } from '../shared/api'
 import type { DaemonEvent, EngineSnapshot } from '../shared/protocol'
 import { connectionLost, type DaemonClient, DaemonError, type DaemonHandlers } from './daemon-client'
+import { isRunning } from './daemon-process'
 import { EngineMirror } from './engine-mirror'
 
 export interface LinkOptions {
   connect(handlers: DaemonHandlers): Promise<DaemonClient>
-  /** To an engine that is already running, or fails. */
-  reconnect(handlers: DaemonHandlers, timeoutMs: number): Promise<DaemonClient>
+  /** To an engine that is already running, or fails: also once `goOn` is false. */
+  reconnect(handlers: DaemonHandlers, timeoutMs: number, goOn: () => boolean): Promise<DaemonClient>
   /** Ends an engine with its sessions, or fails with the engine as it was. */
   end(client: DaemonClient): Promise<void>
   onStatus(status: ConnectionStatus): void
@@ -27,8 +28,10 @@ const LIMITS = {
   quietMs: 5000,
   /** For the engine to refuse a new program or to give it its place. It tries the program twice, 5 s at most each. */
   replaceMs: 15_000,
-  /** For the new program to answer, with everything attached again. */
-  resumeMs: 5000
+  /** For the new program to answer, whatever is known of its process. */
+  resumeMs: 5000,
+  /** The same while its process is alive, with everything attached again. The sessions may be there. */
+  patienceMs: 20_000
 }
 
 type Failure = Extract<Result<never>, { ok: false }>
@@ -334,9 +337,12 @@ export class DaemonLink {
 
   /** Connects to the program that took the place of the engine, and goes on from where things were. */
   private async resume(change: Change): Promise<DaemonClient> {
-    const end = performance.now() + this.limits.resumeMs
-    const next = await this.options.reconnect(this.handlers, this.limits.resumeMs)
-    const timer = setTimeout(() => next.close(), end - performance.now())
+    const { resumeMs, patienceMs } = this.limits
+    const start = performance.now()
+    const longest = Math.max(resumeMs, patienceMs)
+    const goOn = () => performance.now() - start < resumeMs || isRunning(change.pid)
+    const next = await this.options.reconnect(this.handlers, longest, goOn)
+    const timer = setTimeout(() => next.close(), start + longest - performance.now())
     try {
       if (next.pid !== change.pid) throw connectionLost()
       const now = await next.request<EngineSnapshot>('state')

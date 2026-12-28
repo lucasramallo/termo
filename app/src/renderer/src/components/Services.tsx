@@ -1,5 +1,6 @@
 // What the Painel and the panes show of a service.
 
+import type { KeyboardEvent, MouseEvent } from 'react'
 import type { Service, Session } from '../../../shared/api'
 import { memoryLabel, percentLabel } from '../labels'
 import { HISTORY, type MeasuredUsage, useUsage } from '../state/monitor'
@@ -19,21 +20,34 @@ export function useServiceControls(id: string, session: Session | undefined) {
   // One on its way can be stopped too, also while the one before it ends.
   const active = status === 'running' || state.starting.includes(id)
   const stopping = status === 'stopping' && !active
+  /** For a menu, which closes with the click, and for a button, which stays there. */
+  const control = (act: () => void) => {
+    const run = (clicks = 1) => {
+      if (actions.pressService(id, clicks)) act()
+    }
+    const button = { onClick: (event: MouseEvent) => run(event.detail), onKeyDown: ignoreHeld }
+    return { run: () => run(), button }
+  }
   return {
     status,
     toggle: {
       label: active || stopping ? 'Parar' : 'Iniciar',
       icon: active || stopping ? ('stop' as const) : ('start' as const),
       disabled: stopping,
-      run: () => {
+      ...control(() => {
         if (!stopping) void (active ? actions.stopService(id) : actions.startService(id))
-      }
+      })
     },
     /** For what is stopped it would be the same as to start it. */
     restart: active
-      ? { label: 'Reiniciar', icon: 'restart' as const, run: () => void actions.restartService(id) }
+      ? { label: 'Reiniciar', icon: 'restart' as const, ...control(() => void actions.restartService(id)) }
       : null
   }
+}
+
+/** A key held down clicks over and over, also on what the button turns into. */
+function ignoreHeld(event: KeyboardEvent): void {
+  if (event.repeat) event.preventDefault()
 }
 
 interface RowProps {
@@ -74,7 +88,7 @@ export function ServiceRow({ service, session, current, title, onOpen }: RowProp
         <Memory usage={usage} />
       </div>
       {restart ? (
-        <button className="icon-button" aria-label={`Reiniciar ${name}`} title={restart.label} onClick={restart.run}>
+        <button className="icon-button" aria-label={`Reiniciar ${name}`} title={restart.label} {...restart.button}>
           <Icon name={restart.icon} size={14} />
         </button>
       ) : (
@@ -84,7 +98,7 @@ export function ServiceRow({ service, session, current, title, onOpen }: RowProp
         className="service-toggle"
         aria-label={`${toggle.label} ${name}`}
         aria-disabled={toggle.disabled || undefined}
-        onClick={toggle.run}
+        {...toggle.button}
       >
         {toggle.label}
       </button>

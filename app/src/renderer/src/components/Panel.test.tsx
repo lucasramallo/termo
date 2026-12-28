@@ -17,6 +17,8 @@ describe('services in the window', () => {
 
   beforeEach(() => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const clock = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => clock() + passed)
     Element.prototype.scrollIntoView = () => {}
     termo = new FakeTermo()
     termo.projects = [project('loja'), project('blog')]
@@ -48,6 +50,9 @@ describe('services in the window', () => {
   const inRow = (service: string, name: string | RegExp) => within(row(service)).getByRole('button', { name })
   const dialog = () => screen.getByRole('dialog')
   const sidebar = () => within(screen.getByRole('navigation', { name: 'Projetos e sessões' }))
+  /** For the next click on a service not to be the second of a double one. */
+  let passed = 0
+  const pause = () => void (passed += 2500)
   const toggleKey = () =>
     fireEvent.keyDown(document.activeElement!, { key: 'L', code: 'KeyL', ctrlKey: true, shiftKey: true })
   const sample = (cpu: number, ports: number[] = [], id = 2) =>
@@ -148,12 +153,67 @@ describe('services in the window', () => {
       expect(termo.called('stopService')).toHaveLength(1)
       act(() => termo.end('api', true))
       expect(document.activeElement).toBe(inRow('api', 'Iniciar api'))
+      pause()
       await user.keyboard('{Enter}')
       expect(termo.called('startService')).toEqual([[{ id: 'api', cols: 80, rows: 24 }]])
       expect(document.activeElement).toBe(inRow('api', 'Parar api'))
+      pause()
       await user.click(inRow('api', 'Reiniciar api'))
       expect(termo.called('restartService')).toHaveLength(1)
       expect(document.activeElement).toBe(inRow('api', 'Reiniciar api'))
+    })
+
+    it('does not stop a service with the second click of the one that started it, nor the other way', async () => {
+      await openPanel()
+      await user.dblClick(inRow('web', 'Iniciar web'))
+      expect(termo.called('startService')).toHaveLength(1)
+      expect(inRow('web', 'Parar web')).toBeTruthy()
+      expect(termo.called('stopService')).toEqual([])
+      pause()
+      termo.stopService = async (id) => {
+        termo.calls.push(['stopService', id])
+        termo.end(id, true)
+        return { ok: true, value: undefined }
+      }
+      await user.dblClick(inRow('web', 'Parar web'))
+      expect(termo.called('stopService')).toEqual([['web']])
+      expect(termo.called('startService')).toHaveLength(1)
+      pause()
+      await user.click(inRow('web', 'Iniciar web'))
+      expect(termo.called('startService')).toHaveLength(2)
+    })
+
+    it('does nothing with a key that is held down', async () => {
+      await openPanel()
+      // A browser clicks for each repetition that nobody prevents, for longer than any double click.
+      const held = () => {
+        pause()
+        const button = document.activeElement!
+        if (fireEvent.keyDown(button, { key: 'Enter', code: 'Enter', repeat: true })) fireEvent.click(button)
+      }
+      inRow('web', 'Iniciar web').focus()
+      await user.keyboard('{Enter}')
+      expect(document.activeElement).toBe(inRow('web', 'Parar web'))
+      held()
+      expect([termo.called('startService').length, termo.called('stopService').length]).toEqual([1, 0])
+      inRow('web', 'Reiniciar web').focus()
+      await user.keyboard('{Enter}')
+      held()
+      expect(termo.called('restartService')).toHaveLength(1)
+    })
+
+    it('stops one that is slow to start', async () => {
+      await openPanel()
+      termo.held = new Promise(() => {})
+      await user.click(inRow('web', 'Iniciar web'))
+      expect(termo.called('startService')).toHaveLength(1)
+      pause()
+      await user.click(inRow('web', 'Parar web'))
+      expect(termo.called('stopService')).toEqual([['web']])
+      await user.click(inRow('api', 'Reiniciar api'))
+      pause()
+      await user.click(inRow('api', 'Parar api'))
+      expect(termo.called('stopService')).toEqual([['web'], ['api']])
     })
 
     it('says that there are none, and adds one', async () => {
@@ -248,6 +308,22 @@ describe('services in the window', () => {
       expect(within(pane(/^api/)).queryByRole('button', { name: 'Reiniciar api' })).toBeNull()
       fireEvent.contextMenu(item())
       expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Iniciar', 'Editar'])
+    })
+
+    it('does only the first of two quick clicks in the bar of the pane and in the menu', async () => {
+      termo.sessions = [session(1, 'loja', { title: 'testes' }), serviceSession(2, api, { status: 'exited', stopped: true })]
+      await open()
+      await user.dblClick(within(pane(/^api/)).getByRole('button', { name: 'Iniciar api' }))
+      // It is where the other one was.
+      await user.click(within(pane(/^api/)).getByRole('button', { name: 'Reiniciar api' }))
+      fireEvent.contextMenu(sidebar().getByRole('button', { name: /^api/ }))
+      await user.click(screen.getByRole('menuitem', { name: 'Parar' }))
+      const calls = () => ['startService', 'restartService', 'stopService'].map((name) => termo.called(name as never).length)
+      expect(calls()).toEqual([1, 0, 0])
+      pause()
+      fireEvent.contextMenu(sidebar().getByRole('button', { name: /^api/ }))
+      await user.click(screen.getByRole('menuitem', { name: 'Parar' }))
+      expect(calls()).toEqual([1, 0, 1])
     })
 
     it('keeps its pane, and the focus, when it starts again', async () => {

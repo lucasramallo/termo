@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef } from 'react'
-import type { AgentLimits, AgentName, Service } from '../../../shared/api'
+import type { AgentLimits, AgentName, CodexLimits, Service } from '../../../shared/api'
 import { kindNames, memoryOfLabel, percentLabel, servicesElsewhereLabel } from '../labels'
 import { ageLabel, currentWindows, levelOf, renewalLabel, useLimitsClock, windowName } from '../state/limits'
 import { useMachine, useMeasures, useUsage } from '../state/monitor'
@@ -38,6 +38,9 @@ export function Monitor() {
     </>
   )
 }
+
+/** How old what Codex told may be in front of the person. */
+const CODEX_REFRESH_MS = 5 * 60_000
 
 /** For what an engine from before this version does not tell. */
 const oldEngine = ({ update }: State): string =>
@@ -85,6 +88,7 @@ function Limits() {
   const claude = state.limits?.find(({ agent }) => agent === 'claude') ?? null
   const codex = state.codexLimits.limits
   const now = useLimitsClock([claude, codex])
+  useFreshCodex(state.codexLimits, now)
   const id = useId()
   return (
     <section className="card limits" aria-labelledby={id}>
@@ -97,6 +101,26 @@ function Limits() {
       </AgentWindows>
     </section>
   )
+}
+
+/** Asks Codex again as time goes by, since it tells nothing by itself. */
+function useFreshCodex(codexLimits: CodexLimits, now: number): void {
+  const { api } = useStoreContext()
+  useEffect(() => {
+    const timer = setInterval(() => api.refreshCodexLimits(), CODEX_REFRESH_MS)
+    return () => clearInterval(timer)
+    // From the last answer on.
+  }, [api, codexLimits])
+
+  const { limits } = codexLimits
+  const renewed = (limits?.windows.length ?? 0) - currentWindows(limits, now).length
+  const known = useRef({ limits, renewed })
+  useEffect(() => {
+    const before = known.current
+    known.current = { limits, renewed }
+    // What comes already renewed was asked for just now.
+    if (before.limits === limits && renewed > before.renewed) api.refreshCodexLimits()
+  }, [api, limits, renewed])
 }
 
 interface AgentWindowsProps {
@@ -113,7 +137,7 @@ function AgentWindows({ agent, limits, now, children }: AgentWindowsProps) {
   const windows = currentWindows(limits, now)
   const age = limits && windows.length > 0 ? ageLabel(limits.readAt, now) : null
   // What is shown is from before it.
-  const failed = agent === 'codex' && ['failed', 'unavailable'].includes(codexLimits.status)
+  const failed = agent === 'codex' && codexLimits.status === 'failed'
   return (
     <div className="agent-limits" role="group" aria-labelledby={id}>
       <h3>
@@ -186,7 +210,7 @@ function WhyNoCodex() {
     case 'off':
       return (
         <PluginAnswer agent="codex">
-          <p>Os limites ainda não foram lidos. O Termo pergunta de novo ao abrir o Monitor.</p>
+          <p>Os limites ainda não foram lidos. O Termo pergunta de novo em alguns minutos.</p>
         </PluginAnswer>
       )
     case 'unavailable':
@@ -199,12 +223,12 @@ function WhyNoCodex() {
     case 'failed':
       return (
         <p>
-          Não foi possível ler os limites do Codex. O Termo tenta de novo ao abrir o Monitor e quando um Codex termina.
+          Não foi possível ler os limites do Codex. O Termo tenta de novo em alguns minutos e quando um Codex termina.
         </p>
       )
     default:
       if (!limits || limits.windows.length === 0) return <p>O plano não informa limites.</p>
-      return <p>O limite já renovou. O novo valor aparece ao abrir o Monitor ou quando um Codex terminar.</p>
+      return <p>O limite já renovou. O novo valor aparece em alguns minutos.</p>
   }
 }
 
@@ -295,7 +319,7 @@ function ServiceLine({ service }: { service: Service }) {
   const { state, actions } = useStore()
   const { id, name, command, projectId } = service
   const session = sessionOf(state.sessions, id)
-  const { status, toggle } = useServiceControls(id, session)
+  const { status, toggle, restart } = useServiceControls(id, session)
   const usage = useUsage(session?.status === 'running' ? session.id : undefined)
   const project = state.projects.find((project) => project.id === projectId)
   return (
@@ -328,14 +352,26 @@ function ServiceLine({ service }: { service: Service }) {
         <Memory usage={usage} />
       </td>
       <td>
-        <button
-          className="service-toggle"
-          aria-label={`${toggle.label} ${name}`}
-          aria-disabled={toggle.disabled || undefined}
-          onClick={toggle.run}
-        >
-          {toggle.label}
-        </button>
+        <span className="service-actions">
+          {restart && (
+            <button
+              className="icon-button"
+              aria-label={`${restart.label} ${name}`}
+              title={restart.label}
+              {...restart.button}
+            >
+              <Icon name={restart.icon} size={14} />
+            </button>
+          )}
+          <button
+            className="service-toggle"
+            aria-label={`${toggle.label} ${name}`}
+            aria-disabled={toggle.disabled || undefined}
+            {...toggle.button}
+          >
+            {toggle.label}
+          </button>
+        </span>
       </td>
     </tr>
   )

@@ -19,7 +19,7 @@ export interface IpcDependencies {
   notifications: Pick<Notifications, 'requestedSession' | 'opened'>
   updater: Pick<Updater, 'state' | 'update'>
   plugins: Pick<AgentActivation, 'states' | 'install' | 'remove'>
-  codexLimits: Pick<CodexLimitsReader, 'current' | 'refresh'>
+  codexLimits: Pick<CodexLimitsReader, 'current' | 'refreshInSight'>
   /** Where the layout is kept. */
   dataDir: string
   dialog: Pick<Dialog, 'showOpenDialog'>
@@ -138,7 +138,7 @@ export function registerIpc(deps: IpcDependencies): void {
   handle(channels.codexLimits, invalid, () => ({ ok: true, value: deps.codexLimits.current }))
   handle(channels.attach, invalid, (id) => (isId(id) ? link.attach(id) : invalid))
 
-  on(channels.refreshCodexLimits, () => deps.codexLimits.refresh())
+  on(channels.refreshCodexLimits, () => deps.codexLimits.refreshInSight())
   on(channels.detach, (id) => {
     if (isId(id)) link.detach(id)
   })

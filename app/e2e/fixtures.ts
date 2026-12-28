@@ -390,6 +390,17 @@ function isListening(endpoint: string): Promise<boolean> {
   })
 }
 
+/**
+ * Clicks on what a service can do, as a person who waits to see what it did. The
+ * window takes a click right after another as part of the same one.
+ */
+export async function pressService(button: Locator, happened: () => Promise<void>): Promise<void> {
+  await expect(async () => {
+    await button.click({ timeout: 1000 })
+    await happened()
+  }).toPass({ timeout: 20_000 })
+}
+
 export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)

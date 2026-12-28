@@ -38,7 +38,7 @@ describe('the Monitor', () => {
 
   beforeEach(() => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now, shouldAdvanceTime: true })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'], now, shouldAdvanceTime: true })
     Element.prototype.scrollIntoView = () => {}
     termo = new FakeTermo()
     termo.settings = { codexOwnProcess: true }
@@ -265,6 +265,55 @@ describe('the Monitor', () => {
       expect(limitsOf('Codex').textContent).toContain('A última leitura falhou')
     })
 
+    it('says nothing of a failure when there is no login', async () => {
+      termo.codex = { status: 'unavailable', limits: null }
+      await openMonitor()
+      expect(limitsOf('Codex').textContent).not.toContain('A última leitura falhou')
+    })
+
+    it('asks Codex every five minutes while it is open, and never after', async () => {
+      termo.codex = codex(week(5, at(32, 9)))
+      await openMonitor()
+      const asked = () => termo.called('refreshCodexLimits').length
+      expect(asked()).toBe(1)
+      await later(4 * MINUTE)
+      act(() => termo.readCodexLimits(codex(week(6, at(32, 9)))))
+      await later(4 * MINUTE)
+      expect(asked()).toBe(1)
+      await later(MINUTE + 1000)
+      expect(asked()).toBe(2)
+      // Without an answer too.
+      await later(5 * MINUTE)
+      expect(asked()).toBe(3)
+      act(() => store.actions.openNow())
+      await later(11 * MINUTE)
+      expect(asked()).toBe(3)
+    })
+
+    it('asks Codex when one of its windows renews, once, and not for one of Claude Code', async () => {
+      termo.limits = [claude(window(38, now + 20_000))]
+      termo.codex = codex(window(22, now + 90_000), week(5, at(32, 9)))
+      await openMonitor()
+      const asked = () => termo.called('refreshCodexLimits').length
+      await later(80_000)
+      expect(asked()).toBe(1)
+      await later(12_000)
+      expect(asked()).toBe(2)
+      await later(2 * MINUTE)
+      expect(asked()).toBe(2)
+    })
+
+    it.each([
+      [{ status: 'off', limits: null }, 'O Termo pergunta de novo em alguns minutos'],
+      [{ status: 'failed', limits: null }, 'O Termo tenta de novo em alguns minutos'],
+      [codex(window(5, now - 1)), 'O novo valor aparece em alguns minutos']
+    ] as [CodexLimits, string][])('never tells to open what is open: %j', async (reading, text) => {
+      termo.codex = reading
+      await openMonitor()
+      expect(limitsOf('Codex').textContent).toContain(text)
+      expect(limitsOf('Codex').textContent).not.toContain('abrir o Monitor')
+    })
+
     it('says that Windows has none yet', async () => {
       termo.platform = 'win32'
       termo.plugins = { claude: 'absent', codex: 'absent' }
@@ -339,6 +388,24 @@ describe('the Monitor', () => {
       await user.click(within(row('site')).getByRole('button', { name: 'Iniciar site' }))
       expect(termo.called('startService')).toHaveLength(1)
       expect(page()).toBeTruthy()
+    })
+
+    it('starts again only those that run', async () => {
+      await openMonitor()
+      expect(within(row('site')).queryByRole('button', { name: 'Reiniciar site' })).toBeNull()
+      const restart = within(row('api')).getByRole('button', { name: 'Reiniciar api' })
+      expect(restart.title).toBe('Reiniciar')
+      await user.dblClick(restart)
+      expect(termo.called('restartService')).toEqual([[{ id: 'api', cols: 80, rows: 24 }]])
+      expect(within(row('api')).getByRole('img', { name: 'Rodando' })).toBeTruthy()
+      act(() => termo.end('api', false))
+      expect(within(row('api')).queryByRole('button', { name: 'Reiniciar api' })).toBeNull()
+    })
+
+    it('does not stop with the second click what the first one started', async () => {
+      await openMonitor()
+      await user.dblClick(within(row('site')).getByRole('button', { name: 'Iniciar site' }))
+      expect([termo.called('startService').length, termo.called('stopService').length]).toEqual([1, 0])
     })
 
     it('opens the log in the Painel of the project', async () => {

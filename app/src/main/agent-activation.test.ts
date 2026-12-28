@@ -9,11 +9,13 @@ const states: PluginStates = { claude: 'installed', codex: 'installed' }
 let marked: AgentName[]
 let told: AgentName[]
 let result: Result<void>
+let changes: unknown[]
 let activation: AgentActivation
 
 beforeEach(() => {
   marked = []
   told = []
+  changes = []
   result = done
   activation = new AgentActivation({
     plugins: {
@@ -22,7 +24,8 @@ beforeEach(() => {
       remove: async () => result,
       markActive: (agent) => void marked.push(agent)
     },
-    onActive: (agent) => void told.push(agent)
+    onActive: (agent) => void told.push(agent),
+    onChange: (...change) => void changes.push(change)
   })
 })
 
@@ -81,4 +84,14 @@ it('goes on as before after a change that failed, and with another engine', asyn
   activation.forget()
   update(1, 'claude')
   expect(marked).toHaveLength(3)
+})
+
+it('tells of each change of a plugin, and whether it worked', async () => {
+  await activation.install('codex')
+  result = { ok: false, code: 'x', message: 'x' }
+  await activation.remove('claude')
+  expect(changes).toEqual([
+    ['codex', 'install', true],
+    ['claude', 'remove', false]
+  ])
 })

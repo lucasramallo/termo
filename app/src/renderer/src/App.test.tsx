@@ -617,6 +617,23 @@ describe('App', () => {
       expect(inSidebar('Nova sessão')).toBeTruthy()
     })
 
+    it('does not say that the sessions are gone when the engine does not answer after an update', async () => {
+      await openWithSessions()
+      act(() => termo.setStatus('updating'))
+      act(() => termo.crash())
+      const text = 'O motor não respondeu depois da atualização. Se ele ainda estiver rodando, as sessões voltam ao conectar.'
+      expect(screen.getByRole('alert').textContent).toContain(text)
+      expect(screen.getByRole('alert').textContent).not.toContain('perdidas')
+      // A try that fails does not make it another loss.
+      act(() => termo.setStatus('connecting'))
+      act(() => termo.crash())
+      expect(screen.getByRole('alert').textContent).toContain(text)
+      await user.click(button('Conectar de novo'))
+      await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+      act(() => termo.crash())
+      expect(screen.getByRole('alert').textContent).toContain('foram perdidas')
+    })
+
     it('explains a first connection that failed, and tries again', async () => {
       termo.errors.state = 'Não foi possível iniciar o motor (/x).'
       await open()

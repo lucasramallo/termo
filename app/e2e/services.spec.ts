@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator } from '@playwright/test'
 import type { TermoApi } from '../src/shared/api'
-import { expect, isAlive, type Termo, test } from './fixtures'
+import { expect, isAlive, pressService, type Termo, test } from './fixtures'
 
 declare const window: { termo: TermoApi }
 
@@ -82,11 +82,10 @@ test('creates a service from the dialog, and follows it as it runs, stops, start
   await expect.poll(() => termo.screen(log(termo))).toContain(`ouvindo em ${port}`)
   expect(isAlive(pids(termo)[0]!)).toBe(false)
 
-  await server.getByRole('button', { name: 'Iniciar server', exact: true }).click()
+  const starts = (count: number) => () => expect.poll(() => pids(termo).length, { timeout: 2000 }).toBe(count)
+  await pressService(server.getByRole('button', { name: 'Iniciar server', exact: true }), starts(2))
   await status(server, 'Rodando')
-  await expect.poll(() => pids(termo).length).toBe(2)
-  await server.getByRole('button', { name: 'Reiniciar server' }).click()
-  await expect.poll(() => pids(termo).length).toBe(3)
+  await pressService(server.getByRole('button', { name: 'Reiniciar server' }), starts(3))
   await status(server, 'Rodando')
   await expect.poll(() => isAlive(pids(termo)[1]!)).toBe(false)
 
@@ -115,12 +114,17 @@ test('tells that a service failed, and starts it with another command', async ({
 
   await menu(termo, 'api', 'Editar')
   const dialog = termo.page.getByRole('dialog')
-  await dialog.getByRole('textbox', { name: 'Comando do serviço' }).fill('echo com banco; exec sleep 600')
+  await dialog.getByRole('textbox', { name: 'Comando do serviço' }).fill('echo x >> starts; echo com banco; exec sleep 600')
   await dialog.getByRole('button', { name: 'Salvar' }).click()
   await expect(dialog).toHaveCount(0)
-  await api.getByRole('button', { name: 'Iniciar api', exact: true }).click()
+  // With the key held down, for longer than any double click.
+  await api.getByRole('button', { name: 'Iniciar api', exact: true }).focus()
+  const start = Date.now()
+  while (Date.now() - start < 1500) await termo.page.keyboard.down('Enter')
+  await termo.page.keyboard.up('Enter')
   await status(api, 'Rodando')
   await expect.poll(() => termo.screen(log(termo))).toContain('com banco')
+  await termo.expectFile('starts', 'x\n')
 })
 
 test('types nothing in the terminals behind the Painel, nor in the log', async ({ termo }) => {

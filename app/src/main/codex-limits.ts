@@ -55,7 +55,7 @@ function windowOf(kind: string, value: unknown): LimitWindow[] {
 
 export interface CodexLimitsOptions {
   read(): Promise<CodexReading>
-  /** After each reading. */
+  /** After each reading, and when the plugin changes. */
   onChange(limits: CodexLimits): void
 }
 
@@ -64,9 +64,13 @@ export class CodexLimitsReader {
 
   /** Sessions where Codex has finished, until it works again. */
   private readonly finished = new Set<number>()
-  private reading = false
+  /** The one under way. */
+  private reading: symbol | undefined
   private timer: NodeJS.Timeout | undefined
   private nextAt = -Infinity
+  private hidden = false
+  /** The window asked while it was out of sight. */
+  private missed = false
   private readonly options: CodexLimitsOptions
 
   constructor(options: CodexLimitsOptions) {
@@ -84,6 +88,32 @@ export class CodexLimitsReader {
       void this.read()
     }, wait)
     this.timer.unref()
+  }
+
+  /** For the window, whose page goes on asking without knowing that nobody sees it. */
+  refreshInSight(): void {
+    if (this.hidden) this.missed = true
+    else this.refresh()
+  }
+
+  hide(hidden: boolean): void {
+    this.hidden = hidden
+    if (hidden || !this.missed) return
+    this.missed = false
+    this.refresh()
+  }
+
+  /** After a change of the plugin of Codex, without which nothing is read. */
+  pluginChanged(change: 'install' | 'remove', worked: boolean): void {
+    if (worked && change === 'remove') {
+      // What is on its way is from before.
+      clearTimeout(this.timer)
+      this.timer = undefined
+      this.reading = undefined
+      return this.learn({ status: 'off', limits: null })
+    }
+    if (worked && this.current.status === 'off') this.learn({ status: 'unread', limits: null })
+    this.refresh()
   }
 
   /** Reads again when Codex finishes, since it has just used some of the limits. */
@@ -104,20 +134,26 @@ export class CodexLimitsReader {
   }
 
   private async read(): Promise<void> {
-    this.reading = true
+    const id = Symbol()
+    this.reading = id
     this.nextAt = performance.now() + INTERVAL_MS
     const reading = await this.options.read().catch((error): CodexReading => {
       console.error('Não foi possível ler os limites do Codex:', error)
       return { status: 'failed' }
     })
-    this.reading = false
+    if (this.reading !== id) return
+    this.reading = undefined
     const { status } = reading
     if (status === 'read') {
-      this.current = { status, limits: { agent: 'codex', windows: reading.windows, readAt: Date.now() } }
+      this.learn({ status, limits: { agent: 'codex', windows: reading.windows, readAt: Date.now() } })
     } else {
-      // What was known goes on with its age, except when the person turned this off.
-      this.current = { status, limits: status === 'off' ? null : this.current.limits }
+      // What was known goes on with its age after a failure. Otherwise it may be of a login that is gone.
+      this.learn({ status, limits: status === 'failed' ? this.current.limits : null })
     }
-    this.options.onChange(this.current)
+  }
+
+  private learn(limits: CodexLimits): void {
+    this.current = limits
+    this.options.onChange(limits)
   }
 }

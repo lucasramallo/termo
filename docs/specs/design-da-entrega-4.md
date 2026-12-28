@@ -110,7 +110,7 @@ Codex
 De onde vêm os números:
 
 - **Claude Code:** o plugin do Termo recebe do próprio Claude Code os limites depois de cada resposta. A status line da pessoa não muda. É preciso atualizar o plugin e abrir uma sessão nova. Exige Claude Code 2.1.287 ou mais novo.
-- **Codex:** o Termo pergunta ao programa do Codex, que consulta o servidor dele com o login da pessoa. Isso acontece ao abrir o Termo, ao abrir o Monitor e quando um Codex termina, no máximo uma vez por minuto. Só com os avisos do Codex ativados no Termo.
+- **Codex:** o Termo pergunta ao programa do Codex, que consulta o servidor dele com o login da pessoa. Isso acontece ao abrir o Termo, quando um Codex termina e, com o Monitor à vista, ao abrir a tela e a cada 5 minutos. Nunca mais de uma vez por minuto. Só com os avisos do Codex ativados no Termo.
 
 O Termo não lê credenciais nem fala com os servidores da Anthropic ou da OpenAI.
 

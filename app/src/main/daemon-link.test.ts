@@ -1,9 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ConnectionStatus } from '../shared/api'
 import type { DaemonEvent, EngineSnapshot, Project, Session } from '../shared/protocol'
-import { DaemonLink } from './daemon-link'
+import { DaemonLink, type LinkOptions } from './daemon-link'
 import { buildOf, endDaemon, ensureDaemon, findDaemon } from './daemon-process'
 import {
   binary,
@@ -35,15 +35,19 @@ beforeEach(() => {
   states = []
   outputs = []
   received = []
-  link = new DaemonLink({
+  link = makeLink({ resumeMs: 1500 })
+})
+
+const makeLink = (limits: LinkOptions['limits']) =>
+  new DaemonLink({
     connect: async (handlers) => {
       const client = await ensureDaemon({ binary: engineBinary, env: box.env, handlers })
       box.track(client.pid)
       return client
     },
-    reconnect: (handlers, timeoutMs) => findDaemon(box.env, handlers, timeoutMs),
+    reconnect: (handlers, timeoutMs, goOn) => findDaemon(box.env, handlers, timeoutMs, goOn),
     end: (client) => endDaemon(client, box.env, 1500),
-    limits: { resumeMs: 1500 },
+    limits,
     onStatus: (status) => statuses.push(status),
     onEvent: (event) => events.push(event),
     onState: (state) => states.push(state),
@@ -52,7 +56,6 @@ beforeEach(() => {
       received.push({ offset, data: Buffer.from(data) })
     }
   })
-})
 
 afterEach(async () => {
   link.close()
@@ -285,6 +288,50 @@ describe('updating the engine', () => {
       type(id, 'echo right > other\n')
       await until(() => file('other') === 'right\n', 'the next shell')
       expect(file('typed')).toBe('')
+    })
+
+    /** Another build, that does `body` before it goes on as the engine. */
+    const lateBuild = (body: string) => {
+      const other = otherBuild(at('other'))
+      const script = `#!/bin/sh\nif [ "$1" = serve ]; then : > '${at('asked')}'; ${body}; fi\nexec '${other}' "$@"\n`
+      writeFileSync(at('late'), script, { mode: 0o755 })
+      return at('late')
+    }
+
+    it('waits for an engine that takes long to answer, while its process is alive', async () => {
+      link = makeLink({ resumeMs: 1 })
+      await link.connect()
+      const { pid } = link.engine!
+      const { id } = await openShell()
+      const updated = link.replace(lateBuild(`n=0; while [ ! -e '${at('go')}' ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n + 1)); done`))
+      type(id, 'echo kept > typed\n')
+      await until(() => existsSync(at('asked')), 'the new engine')
+      expect(statuses).toEqual(['connected', 'updating'])
+      writeFileSync(at('go'), '')
+      await expect(updated).resolves.toEqual({ ok: true, value: undefined })
+      expect([link.pid, statuses]).toEqual([pid, ['connected', 'updating', 'connected']])
+      await until(() => file('typed') === 'kept\n', 'what was typed')
+    })
+
+    it('does not wait for one whose process is gone', async () => {
+      link = makeLink({ resumeMs: 1, patienceMs: 600_000 })
+      await link.connect()
+      await expect(link.replace(lateBuild('exit 1'))).resolves.toMatchObject({ ok: false })
+      expect(statuses).toEqual(['connected', 'updating', 'lost'])
+    })
+
+    it('gives up on one that is alive and never answers', async () => {
+      link = makeLink({ resumeMs: 1, patienceMs: 300 })
+      await link.connect()
+      const { pid } = link.engine!
+      try {
+        await expect(link.replace(lateBuild('exec sleep 60'))).resolves.toMatchObject({ ok: false })
+        expect(statuses).toEqual(['connected', 'updating', 'lost'])
+        expect(isAlive(pid)).toBe(true)
+      } finally {
+        // It has the signals blocked, as the engine leaves them for the next one.
+        process.kill(pid, 'SIGKILL')
+      }
     })
 
     it('refuses a second update during the first', async () => {

@@ -9,6 +9,8 @@ export interface AgentActivationOptions {
   plugins: Omit<AgentPlugins, 'codexLimits'>
   /** Once for each agent, after its state was asked for or its plugin changed. */
   onActive(agent: Agent): void
+  /** After each change of a plugin, whether it worked or not. */
+  onChange(agent: Agent, change: 'install' | 'remove', worked: boolean): void
 }
 
 export class AgentActivation {
@@ -29,14 +31,15 @@ export class AgentActivation {
   }
 
   async install(agent: Agent): Promise<Result<void>> {
-    return this.changed(agent, await this.options.plugins.install(agent))
+    return this.changed(agent, 'install', await this.options.plugins.install(agent))
   }
 
   async remove(agent: Agent): Promise<Result<void>> {
-    return this.changed(agent, await this.options.plugins.remove(agent))
+    return this.changed(agent, 'remove', await this.options.plugins.remove(agent))
   }
 
-  private changed(agent: Agent, result: Result<void>): Result<void> {
+  private changed(agent: Agent, change: 'install' | 'remove', result: Result<void>): Result<void> {
+    this.options.onChange(agent, change, result.ok)
     if (!result.ok) return result
     for (const [id, name] of this.running) if (name === agent) this.old.add(id)
     this.told.delete(agent)

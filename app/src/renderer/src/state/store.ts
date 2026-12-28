@@ -40,6 +40,10 @@ import { serviceProblem, servicesOf, sessionOf } from './services'
 
 const SAVE_DELAY_MS = 300
 const TOAST_MS = 6000
+/** A click on a service this soon after another belongs to the same one: a double click at most. */
+const QUICK_MS = 500
+/** The same for one that the system counts as a double click, which the person may have made slower. */
+const REPEATED_MS = 2000
 /** Until a terminal is attached and tells its own. */
 const INITIAL_SIZE = { cols: 80, rows: 24 }
 const NO_PROJECT = 'Adicione um projeto antes de abrir uma sessão.'
@@ -97,6 +101,8 @@ export interface State extends EngineState {
   /** Why, in `failed`. */
   failure: string
   restarting: boolean
+  /** In `lost`: the engine did not come back from an update. Its sessions may still be there. */
+  lostInUpdate: boolean
   update: UpdateState
   /** Since the click until there is an answer, or while another engine takes the place of this one. */
   updating: boolean
@@ -144,6 +150,7 @@ const initial: State = {
   phase: 'connecting',
   failure: '',
   restarting: false,
+  lostInUpdate: false,
   update: { available: false, failure: null },
   updating: false,
   view: 'project',
@@ -283,6 +290,8 @@ export function createStore(api: TermoApi) {
   const replaced = new Map<string, number>()
   /** Sessions that an event brought or took away while a service was starting. */
   const told = new Set<number>()
+  /** When each service was last clicked, wherever that was. */
+  const pressed = new Map<string, number>()
   /** Services being removed here. */
   const removing = new Set<string>()
   /** What waits for the state to be some way. */
@@ -450,7 +459,11 @@ export function createStore(api: TermoApi) {
   function follow(status: ConnectionStatus): void {
     const wasReplacing = replacing
     replacing = status === 'updating'
-    if (status === 'lost') lose()
+    if (status === 'lost') {
+      // Not again after a try that fails, which is not another loss.
+      if (state.phase !== 'lost') set({ lostInUpdate: wasReplacing })
+      lose()
+    }
     // The sessions ended with the engine from before the update.
     else if (status === 'connecting' && wasReplacing) lose('connecting')
     set({ updating: replacing || askedToUpdate })
@@ -892,6 +905,17 @@ export function createStore(api: TermoApi) {
       }
       if (open) set({ dialog: null, ...requestFocus() })
       return null
+    },
+
+    /**
+     * Whether a click on what a service can do is one of its own. The button may
+     * do the opposite by the second click of a double one.
+     */
+    pressService(id: string, clicks: number): boolean {
+      const now = performance.now()
+      const before = pressed.get(id) ?? -Infinity
+      pressed.set(id, now)
+      return now - before >= (clicks > 1 ? REPEATED_MS : QUICK_MS)
     },
 
     async startService(id: string): Promise<void> {

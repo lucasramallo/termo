@@ -31,9 +31,13 @@ A instalação é só para o seu usuário, sem `sudo`. O Termo aparece no menu d
 
 ## Atualizar
 
-Atualize o código e repita `npm ci`, `npm run dist` e `./scripts/install-local.sh`. Depois feche e abra o Termo.
+Atualize o código e repita `npm ci`, `npm run dist` e `./scripts/install-local.sh`, com o Termo aberto ou não. O rodapé da lateral passa a mostrar "Nova versão instalada", em até um minuto. Clique em **Reiniciar para atualizar**: a janela abre de novo e o motor é trocado.
 
-Dá para atualizar com o Termo aberto, mas a janela aberta só passa para a versão nova, e só funciona direito, depois de fechar e abrir de novo. A versão antiga fica no disco até a próxima instalação em que ela já não esteja em uso. O motor em execução também continua sendo o antigo, com as sessões dele, até encerrar. Vindo de uma versão sem [áreas](#áreas), elas só aparecem depois que o motor reinicia, o que encerra as sessões: veja [Encerrar o motor à mão](#encerrar-o-motor-à-mão).
+- **No Linux, as sessões continuam vivas**, com os programas rodando. A versão nova é testada antes da troca. Se ela falhar no teste, nada muda e o Termo diz o motivo.
+- **No macOS, no Windows e vindo de uma versão sem este botão**, a troca encerra as sessões. O Termo pergunta antes se houver alguma em andamento.
+- Vindo de uma versão sem o botão, feche e abra o Termo uma vez depois de instalar. Ele aparece em seguida, para trocar o motor.
+
+A versão antiga fica no disco até a próxima instalação em que ela já não esteja em uso.
 
 ## Desinstalar
 
@@ -61,11 +65,13 @@ O botão de teclado, no rodapé da lateral, abre esta lista no Termo, com um fil
 | Ir para o painel ao lado | Ctrl+Shift+setas | Cmd+Option+setas |
 | Ir para o painel 1 a 4 | Alt+1 a Alt+4 | Cmd+1 a Cmd+4 |
 | Focar em um painel ou voltar à grade | Ctrl+Shift+M | Cmd+M |
-| Tirar do painel (a sessão continua) | Ctrl+Shift+W | Cmd+W |
+| Tirar da tela (a sessão continua) | Ctrl+Shift+W | Cmd+W |
 | Projeto anterior | Ctrl+Shift+PageUp | Cmd+Shift+↑ |
 | Próximo projeto | Ctrl+Shift+PageDown | Cmd+Shift+↓ |
 | Trocar de área | Ctrl+Shift+S | Cmd+Shift+S |
 | Abrir Agora ou voltar ao projeto | Ctrl+Shift+A | Cmd+Shift+A |
+| Abrir o Monitor ou voltar ao projeto | Ctrl+Shift+G | Cmd+Shift+G |
+| Alternar entre Terminais e Painel | Ctrl+Shift+L | Cmd+Shift+L |
 | Copiar a seleção | Ctrl+Shift+C | Cmd+C |
 | Colar | Ctrl+Shift+V | Cmd+V |
 | Quebra de linha no Claude Code e no Codex | Shift+Enter | Shift+Enter |
@@ -80,9 +86,31 @@ Encerrar pergunta antes se a sessão ainda roda. No Linux e no Windows, as combi
 
 Uma área separa projetos, como os do trabalho e os pessoais. Com pelo menos um projeto, o topo da lateral mostra a área escolhida. Clique nele para trocar de área, criar uma em "Nova área" ou editar uma pelo lápis. Para mover um só projeto, clique nele com o botão direito.
 
-- Com uma área escolhida, a lateral e a tela **Agora** mostram só os projetos dela, e um projeto novo entra nela. Projetos sem área aparecem em "Todas as áreas".
+- Com uma área escolhida, a lateral, a tela **Agora** e os serviços do **Monitor** mostram só os projetos dela, e um projeto novo entra nela. Projetos sem área aparecem em "Todas as áreas".
 - Os avisos, o número ao lado de Agora, a busca e o atalho para a próxima sessão que precisa de você valem para todas as áreas. Abrir algo de outra área troca a área escolhida.
 - Cada projeto fica em uma só área. Excluir uma área não remove os projetos dela.
+
+## Serviços
+
+Um serviço é um comando que fica rodando no projeto, como `npm run dev`. Crie um em **Nova sessão**, no tipo Serviço, ou na aba **Painel** do projeto, que mostra porta, CPU, memória e logs.
+
+- O serviço continua cadastrado quando está parado. O Termo não inicia nem reinicia serviços sozinho.
+- **Parar** pede que ele termine e força depois de 10 segundos, com tudo que o comando iniciou naquele terminal. O mesmo vale para o que sobrar quando ele termina sozinho. Por isso, não use `&` no fim do comando.
+- A porta é descoberta pelo que o serviço abriu. Clique nela para abrir `localhost` no navegador.
+- Em CPU, 100% é um núcleo inteiro. A memória é aproximada.
+- Para um contêiner do Docker, os logs aparecem, mas porta, CPU e memória dele não.
+- O comando fica salvo como texto em `services.json`. Não coloque senhas nele.
+
+A tela **Monitor** junta o uso da máquina, os limites dos agents e os serviços de todos os projetos.
+
+## Limites dos agents
+
+O Monitor mostra quanto você já usou de cada limite do plano e quando ele renova. O item na lateral fica âmbar a partir de 80% e vermelho a partir de 95%.
+
+- **Claude Code:** precisa da versão 2.1.287 ou mais nova, de um plano por assinatura e do plugin do Termo. Se ele aparecer como desatualizado em Configurações, atualize e abra uma sessão nova. O valor chega depois de cada resposta.
+- **Codex:** precisa dos avisos ativados e do login do ChatGPT. O Termo pergunta ao próprio Codex, que consulta o servidor dele, no máximo uma vez por minuto.
+
+O Termo não lê suas credenciais. Com chave de API não há limites para mostrar.
 
 ## Status dos agents
 
@@ -101,7 +129,7 @@ O status não aparece dentro do `tmux`, no Windows, nem com `codex` digitado em 
 
 | | Linux | macOS |
 | --- | --- | --- |
-| Projetos e suas áreas (`projects.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
+| Projetos e suas áreas (`projects.json`), serviços (`services.json`), configurações (`settings.json`) e log do motor (`termod.log`) | `~/.local/share/termo` | `~/Library/Application Support/termo` |
 | Disposição dos painéis e área escolhida (`layout.json`) e plugins de status (`agent-plugins`) | `~/.config/Termo` | `~/Library/Application Support/Termo` |
 
 No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não grava log em arquivo: para ver as mensagens dela, abra pelo terminal com `~/.local/bin/termo`.
@@ -111,7 +139,7 @@ No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não
 - Fechar a janela não encerra nada: o motor continua com as sessões, e ao abrir de novo elas voltam com os últimos 2 MiB de saída de cada uma.
 - Ao sair do Claude Code ou do Codex, o painel vira um terminal comum na pasta do projeto. Para fechar a sessão, use o X, o atalho de encerrar ou `exit`.
 - Sem sessões rodando e sem janela por 60 segundos, o motor se encerra sozinho. A última saída das sessões encerradas some com ele.
-- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos, as áreas e a disposição ficam salvos.
+- Sair da conta do sistema (logout) ou reiniciar o computador encerra as sessões. Os projetos, os serviços, as áreas e a disposição ficam salvos.
 
 ## Encerrar o motor à mão
 
@@ -119,7 +147,7 @@ No Linux, `XDG_DATA_HOME` e `XDG_CONFIG_HOME` mudam esses lugares. A janela não
 pkill -x termod
 ```
 
-Isso encerra todas as sessões. É também a saída quando o Termo avisa que o motor em execução é de outra versão: rode o comando e abra o Termo de novo.
+Isso encerra todas as sessões. Só é preciso se o botão de atualizar não resolver: rode o comando e abra o Termo de novo.
 
 ## Desenvolvimento
 

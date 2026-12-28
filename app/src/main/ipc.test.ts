@@ -61,7 +61,7 @@ describe('ipc', () => {
       notifications: { requestedSession: record('requestedSession', 7), opened: record('opened') },
       updater: { state: update, update: record('update', ok) },
       plugins: { states: record('states', states), install: record('install', ok), remove: record('remove', ok) },
-      codexLimits: { current: limits, refresh: record('refreshLimits') },
+      codexLimits: { current: limits, refreshInSight: record('refreshLimits') },
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
       shell: { openExternal: async (url: string) => void calls.push(['open', url]) },

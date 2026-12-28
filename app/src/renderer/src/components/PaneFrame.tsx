@@ -173,7 +173,7 @@ function ServiceButtons({ id, session }: { id: string; session: Session }) {
         aria-label={`${toggle.label} ${session.title}`}
         title={toggle.label}
         aria-disabled={toggle.disabled || undefined}
-        onClick={toggle.run}
+        {...toggle.button}
       >
         <Icon name={toggle.icon} size={13} />
       </button>
@@ -182,7 +182,7 @@ function ServiceButtons({ id, session }: { id: string; session: Session }) {
           className="icon-button"
           aria-label={`${restart.label} ${session.title}`}
           title={restart.label}
-          onClick={restart.run}
+          {...restart.button}
         >
           <Icon name={restart.icon} size={13} />
         </button>

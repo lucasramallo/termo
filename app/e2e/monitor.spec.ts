@@ -3,7 +3,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, type Termo, test } from './fixtures'
+import { expect, pressService, type Termo, test } from './fixtures'
 
 const HOUR = 3600_000
 const SERVER = `
@@ -107,8 +107,22 @@ test('shows the machine, the limits of both agents and the services', async ({ t
   await expect(card(termo, 'Serviços').getByRole('img', { name: 'Falhou' })).toBeVisible()
   await shoot(termo, 'com-dados')
 
-  await server.getByRole('button', { name: 'Parar servidor' }).click()
-  await expect(server.getByRole('img', { name: 'Parado' })).toBeVisible()
+  // The second click does not undo the first.
+  const failing = card(termo, 'Serviços').getByRole('row').filter({ hasText: 'falha' })
+  await expect(failing.getByRole('button', { name: 'Reiniciar falha' })).toHaveCount(0)
+  const before = (await termo.state()).sessions.find(({ title }) => title === 'servidor')!.id
+  await server.getByRole('button', { name: 'Reiniciar servidor' }).dblclick()
+  await expect
+    .poll(async () => (await termo.state()).sessions.find(({ title }) => title === 'servidor')?.id ?? before)
+    .toBeGreaterThan(before)
+  await expect(server.getByRole('img', { name: 'Rodando' })).toBeVisible()
+  await pressService(server.getByRole('button', { name: 'Parar servidor' }), () =>
+    expect(server.getByRole('img', { name: 'Parado' })).toBeVisible({ timeout: 2000 })
+  )
+  await pressService(server.getByRole('button', { name: 'Iniciar servidor', exact: true }), () =>
+    expect(server.getByRole('img', { name: 'Rodando' })).toBeVisible({ timeout: 2000 })
+  )
+  await expect(server.getByRole('button', { name: /^Abrir a porta \d+ de servidor/ })).toBeVisible()
   await server.getByRole('button', { name: 'servidor', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Painel' })).toContainText('Logs de servidor')
 
@@ -121,6 +135,15 @@ test('shows the machine, the limits of both agents and the services', async ({ t
   ])
   await expect(item(termo).locator('.badge')).toHaveText('97%')
   await expect(item(termo).locator('.badge')).toHaveAttribute('data-level', 'critical')
+
+  // Without the notices the limits of Codex are gone at once.
+  await item(termo).click()
+  await expect(limitsOf(termo, 'Codex').getByRole('listitem')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Configurações' }).click()
+  await page.getByRole('dialog', { name: 'Configurações' }).getByRole('button', { name: 'Remover: Codex' }).click()
+  await page.getByRole('dialog', { name: /^Remover os avisos/ }).getByRole('button', { name: 'Remover' }).click()
+  await expect(limitsOf(termo, 'Codex')).toContainText('Ative os avisos do Codex')
+  await expect(limitsOf(termo, 'Codex').getByRole('listitem')).toHaveCount(0)
 })
 
 test('takes the signal away by itself when the limit renews', async ({ termo }) => {

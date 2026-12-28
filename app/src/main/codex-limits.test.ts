@@ -78,17 +78,86 @@ describe('CodexLimitsReader', () => {
     await answer(read)
     const limits = { agent: 'codex', windows, readAt: 1000 }
     expect(reader.current).toEqual({ status: 'read', limits })
-    for (const status of ['failed', 'unavailable'] as const) {
-      await vi.advanceTimersByTimeAsync(60_000)
-      reader.refresh()
-      await answer({ status })
-      expect(reader.current).toEqual({ status, limits })
-    }
     await vi.advanceTimersByTimeAsync(60_000)
     reader.refresh()
-    await answer({ status: 'off' })
+    await answer({ status: 'failed' })
+    expect(reader.current).toEqual({ status: 'failed', limits })
+    expect(changes.map(({ status }) => status)).toEqual(['read', 'failed'])
+  })
+
+  it.each(['unavailable', 'off'] as const)('drops them when they may be of another login: %s', async (status) => {
+    reader.refresh()
+    await answer(read)
+    for (const now of [status, 'failed'] as const) {
+      await vi.advanceTimersByTimeAsync(60_000)
+      reader.refresh()
+      await answer({ status: now })
+      expect(reader.current).toEqual({ status: now, limits: null })
+    }
+  })
+
+  it('forgets them as soon as the plugin is removed, also those on their way', async () => {
+    reader.refresh()
+    await answer(read)
+    await vi.advanceTimersByTimeAsync(60_000)
+    reader.refresh()
+    reader.pluginChanged('remove', true)
+    expect(changes.at(-1)).toEqual({ status: 'off', limits: null })
+    await answer(read)
     expect(reader.current).toEqual({ status: 'off', limits: null })
-    expect(changes.map(({ status }) => status)).toEqual(['read', 'failed', 'unavailable', 'off'])
+    expect(changes).toHaveLength(2)
+  })
+
+  it('does not read what was asked for before the plugin was removed', async () => {
+    reader.refresh()
+    await answer(read)
+    reader.refresh()
+    reader.pluginChanged('remove', true)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(answers).toHaveLength(1)
+  })
+
+  it('reads once the plugin is there, a minute after the last reading at least', async () => {
+    reader.refresh()
+    await answer({ status: 'off' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    reader.pluginChanged('install', true)
+    expect(changes.at(-1)).toEqual({ status: 'unread', limits: null })
+    await vi.advanceTimersByTimeAsync(39_999)
+    expect(answers).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(answers).toHaveLength(2)
+    await answer(read)
+    expect(reader.current.status).toBe('read')
+  })
+
+  it('keeps what it has when the plugin is updated, and asks when a change did not work', async () => {
+    reader.refresh()
+    await answer(read)
+    for (const [change, worked] of [['install', true], ['remove', false], ['install', false]] as const) {
+      const before = answers.length
+      reader.pluginChanged(change, worked)
+      expect(reader.current.status).toBe('read')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(answers).toHaveLength(before + 1)
+      await answer(read)
+    }
+  })
+
+  it('reads for the window only while it is in sight, or when it is again', async () => {
+    reader.hide(true)
+    reader.refreshInSight()
+    reader.refreshInSight()
+    expect(answers).toHaveLength(0)
+    reader.hide(false)
+    expect(answers).toHaveLength(1)
+    await answer(read)
+    await vi.advanceTimersByTimeAsync(60_000)
+    reader.hide(true)
+    reader.hide(false)
+    expect(answers).toHaveLength(1)
+    reader.refreshInSight()
+    expect(answers).toHaveLength(2)
   })
 
   it('reads at most once a minute, and what is asked for sooner waits', async () => {

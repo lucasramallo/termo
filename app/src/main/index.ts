@@ -62,7 +62,7 @@ const link = new DaemonLink({
       env: process.env,
       handlers
     }),
-  reconnect: (handlers, timeoutMs) => findDaemon(process.env, handlers, timeoutMs),
+  reconnect: (handlers, timeoutMs, goOn) => findDaemon(process.env, handlers, timeoutMs, goOn),
   end: (client) => endDaemon(client, process.env),
   onStatus: (status) => {
     // The second one also follows an engine that was ended for an update.
@@ -120,7 +120,11 @@ function createWindow(): void {
   window.webContents.on('did-navigate', () => link.detachAll())
   window.webContents.on('render-process-gone', () => link.detachAll())
   window.on('focus', () => void updater.check())
-  const followSight = () => link.hideMonitor(window.isMinimized() || !window.isVisible())
+  const followSight = () => {
+    const hidden = window.isMinimized() || !window.isVisible()
+    link.hideMonitor(hidden)
+    codexLimits?.hide(hidden)
+  }
   window.on('minimize', followSight)
   window.on('restore', followSight)
   window.on('hide', followSight)
@@ -132,6 +136,7 @@ function createWindow(): void {
     link.detachAll()
     // The next window starts in sight.
     link.hideMonitor(false)
+    codexLimits?.hide(false)
   })
 
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']
@@ -153,7 +158,10 @@ function start(): void {
     const plugins = createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env })
     activation = new AgentActivation({
       plugins,
-      onActive: (agent) => send(channels.pluginActive, agent)
+      onActive: (agent) => send(channels.pluginActive, agent),
+      onChange: (agent, change, worked) => {
+        if (agent === 'codex') codexLimits?.pluginChanged(change, worked)
+      }
     })
     codexLimits = new CodexLimitsReader({
       read: () => plugins.codexLimits(),
