@@ -127,7 +127,7 @@ type ItemState = 'stopped' | 'waiting' | 'starting' | 'ready' | 'failed' | 'bloc
 | Mensagem | Conteúdo |
 |---|---|
 | campo `requests` de `state`, evento `requests.updated` | `{id, sessionId, agent, environment, items: {name, folder, command, port, change: 'new' \| 'changed' \| 'same', previous?}[], newProjects: string[]}[]` |
-| `request.answer` | `{id, accept: boolean}`; aceitar adiciona os projetos, cadastra e inicia |
+| `request.answer` | `{id, accept: boolean, revision}`, com a `revision` do pedido que a pessoa viu; aceitar adiciona os projetos, cadastra e inicia |
 
 O pedido também tem `environmentChange` (`new`, `changed`, `same` ou nulo), e cada item, `type`, `files`, `needs` e `restarts` (aceitar reinicia algo que está rodando). `command` é nulo em contêineres. `request.answer` pode responder `request_changed` (algo mudou; nada rodou, e o pedido precisa ser mostrado de novo), `not_found` ou `internal` (nada foi salvo).
 
@@ -188,8 +188,8 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 7: autorização e detectados na janela
 
-- [ ] Pedido com os comandos inteiros, o que mudou e as pastas novas. Aviso para quem está em outra tela.
-- [ ] Detectados no Painel e no Monitor, com parar e transformar em serviço.
+- [x] Pedido com os comandos inteiros, o que mudou e as pastas novas. Aviso para quem está em outra tela.
+- [x] Detectados no Painel e no Monitor, com parar e transformar em serviço.
 
 ## Tarefa 8: ponta a ponta, revisão, documentação e pacote
 
