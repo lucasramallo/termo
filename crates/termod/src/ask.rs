@@ -123,7 +123,10 @@ pub fn read(request: Value) -> Result<Wanted> {
                  Put a longer one in a script of the project."
             ));
         }
-        if command.contains(is_hidden) {
+        if command.contains(is_reversed) {
+            return Err(reversed("command", &name));
+        }
+        if command.contains(is_unclear) {
             return Err(format!(
                 "The command of {name} must be a single line, without control or invisible \
                  characters."
@@ -176,7 +179,10 @@ fn item(name: String, folder: &str, needs: Option<Vec<String>>, what: What) -> R
 
 fn check_name(name: &str) -> Result<String> {
     let name = name.trim();
-    if !(1..=MAX_NAME).contains(&name.chars().count()) || name.contains(is_hidden) {
+    if name.contains(is_reversed) {
+        return Err(format!("A name {REVERSED}"));
+    }
+    if !(1..=MAX_NAME).contains(&name.chars().count()) || name.contains(is_unclear) {
         return Err(format!(
             "A name must have from 1 to {MAX_NAME} characters, all of them visible."
         ));
@@ -184,9 +190,41 @@ fn check_name(name: &str) -> Result<String> {
     Ok(name.into())
 }
 
+const REVERSED: &str = "cannot have letters that are written from right to left: they show the \
+     rest in another order.";
+
+fn reversed(what: &str, name: &str) -> String {
+    format!("The {what} of {name} {REVERSED}")
+}
+
+/// Letters and digits that are written from right to left. In a command, what is
+/// between two of them, such as a `>`, shows with its sides swapped.
+fn is_reversed(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{fefe}' | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+}
+
+/// Whether who reads it sees all of it, in the order that it has.
+pub fn shows_as_it_is(text: &str) -> bool {
+    !text.contains(|c| is_reversed(c) || is_unclear(c))
+}
+
+/// Stricter than what is hidden elsewhere: also what most fonts do not have, or show
+/// as a space.
+fn is_unclear(c: char) -> bool {
+    is_hidden(c)
+        || matches!(c, '\u{fff0}'..='\u{fffc}' | '\u{fdd0}'..='\u{fdef}' | '\u{e000}'..='\u{f8ff}'
+            | '\u{13430}'..='\u{1345f}' | '\u{16fe4}' | '\u{1bca0}'..='\u{1bcaf}'
+            | '\u{1d159}' | '\u{f0000}'..)
+        || u32::from(c) & 0xfffe == 0xfffe
+}
+
 /// The real path of something that has to exist.
 fn find(name: &str, what: &str, path: &str, is_right: fn(&Path) -> bool) -> Result<String> {
-    if path.contains(is_hidden) || path.chars().count() > MAX_PATH {
+    if path.contains(is_reversed) {
+        return Err(reversed(what, name));
+    }
+    if path.contains(is_unclear) || path.chars().count() > MAX_PATH {
         return Err(format!("The {what} of {name} is not a valid path."));
     }
     if !Path::new(path).is_absolute() {
@@ -199,7 +237,10 @@ fn find(name: &str, what: &str, path: &str, is_right: fn(&Path) -> bool) -> Resu
         .ok()
         .filter(|real| is_right(real));
     let real = real.ok_or_else(|| format!("The {what} of {name} does not exist: {path}"))?;
-    let real = real.to_str().filter(|real| !real.contains(is_hidden));
+    if real.to_str().is_some_and(|real| real.contains(is_reversed)) {
+        return Err(reversed(what, name));
+    }
+    let real = real.to_str().filter(|real| !real.contains(is_unclear));
     real.filter(|real| real.chars().count() <= MAX_PATH)
         .map(str::to_owned)
         .ok_or_else(|| format!("The {what} of {name} is not a valid path."))
@@ -226,6 +267,56 @@ mod tests {
 
     fn service(command: &str) -> Value {
         json!({"services": [{"name": "api", "folder": "/", "command": command}]})
+    }
+
+    #[test]
+    fn what_shows_in_another_order_is_refused() {
+        for text in [
+            "echo \u{5d0} > \u{5d1}",
+            "a \u{627}",
+            "a \u{661}",
+            "a \u{fb2a}",
+            "a \u{1e900}",
+        ] {
+            let error = read(service(text)).unwrap_err();
+            assert!(error.contains("right to left"), "{text:?}: {error}");
+            assert!(check_name(text).unwrap_err().contains("right to left"));
+        }
+        for c in [
+            '\u{1bca0}',
+            '\u{16fe4}',
+            '\u{13430}',
+            '\u{1345f}',
+            '\u{1d159}',
+            '\u{fff0}',
+            '\u{e000}',
+            '\u{fdd0}',
+            '\u{1ffff}',
+            '\u{100000}',
+            '\u{2800}',
+        ] {
+            assert!(read(service(&format!("a{c}b"))).is_err(), "{c:?}");
+        }
+        for text in [
+            "echo olá",
+            "echo 日本",
+            "echo \u{1f680}",
+            "echo привет",
+            "echo ¥ ß ≠",
+        ] {
+            assert!(read(service(text)).is_ok(), "{text}");
+        }
+        // Folders, and through a link too.
+        let dir = tempfile::tempdir().unwrap();
+        let hebrew = dir.path().join("\u{5d0}");
+        fs::create_dir(&hebrew).unwrap();
+        let link = dir.path().join("plain");
+        std::os::unix::fs::symlink(&hebrew, &link).unwrap();
+        for folder in [&hebrew, &link] {
+            let mut request = service("ls");
+            request["services"][0]["folder"] = json!(folder);
+            assert!(read(request).unwrap_err().contains("right to left"));
+        }
     }
 
     #[test]

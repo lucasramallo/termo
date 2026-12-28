@@ -133,7 +133,12 @@ fn running(sandbox: &Sandbox, name: &str, digit: char) -> Value {
 /// The calls to Compose, without where its files are.
 fn compose_calls(docker: &FakeDocker) -> Vec<String> {
     let calls = docker.calls().into_iter();
-    let calls = calls.filter(|call| call.starts_with("<compose>") && !call.contains("<config>"));
+    let calls = calls.filter(|call| {
+        call.starts_with("<compose>")
+            && !["<config>", "<--dry-run>"]
+                .iter()
+                .any(|no| call.contains(no))
+    });
     let short = calls.map(|call| {
         let verb = if call.contains("<stop>") {
             "stop"
@@ -399,12 +404,14 @@ fn everything_starts_in_order_and_stops_in_reverse() {
     let up = docker
         .calls()
         .into_iter()
-        .find(|call| call.ends_with("<db>"))
+        .find(|call| call.ends_with("<db>") && !call.contains("<--dry-run>"))
         .unwrap();
     let work = sandbox.path("work").display().to_string();
     let files = format!("<-f><{work}/compose.yaml><-f><{work}/more.yaml>");
-    let rest =
-        format!("{files}<--project-directory><{work}><up><-d><--no-deps><--no-recreate><db>");
+    let rest = format!(
+        "{files}<--project-directory><{work}><up><-d><--no-deps><--no-recreate>\
+         <--remove-orphans=false><db>"
+    );
     assert!(
         up == format!("<compose>{rest}") || up == format!("<compose><-p><revenue>{rest}"),
         "{up}"
@@ -882,8 +889,7 @@ fn two_environments_start_the_same_container_once() {
     docker.remove("wait-up-db");
     wait_for(&mut client, &two, "idle: db ready");
     let end = wait_for(&mut client, &one, "idle: db ready");
-    // It did not run yet when that was asked for, so there was nothing to keep.
-    assert_eq!(detail(&end, "db"), "");
+    assert_eq!(detail(&end, "db"), "Em uso pelo ambiente Dois.");
     call(&mut client, "start", &one);
     wait_for(&mut client, &one, "idle: db ready");
     assert_eq!(compose_calls(&docker), ["up db", "up db"]);
@@ -908,6 +914,229 @@ fn an_item_says_which_container_it_is() {
     let state = client.ok("state", json!({}));
     assert!(state["containers"][0]["id"].is_string());
     assert_eq!(end["items"][0]["container"], state["containers"][0]["id"]);
+}
+
+/// Two environments with the same container, and a service each.
+fn two_with_db(slow: &str) -> (Sandbox, FakeDocker, Engine, Client, [String; 2]) {
+    let (sandbox, docker, engine, mut client, project) = setup_with(&[]);
+    docker.define("db", &running(&sandbox, "db", 'a'));
+    let ids = [("A", slow), ("B", "sleep 1000")].map(|(name, command)| {
+        let own = add(&mut client, &project, name, command);
+        let items = [compose(&sandbox, "db", &[]), service("own", &own, &["db"])];
+        set(&mut client, name, &items)
+    });
+    (sandbox, docker, engine, client, ids)
+}
+
+#[test]
+fn what_another_one_uses_since_is_not_stopped() {
+    let slow = "trap 'while [ ! -e go ]; do sleep 0.05; done; exit' TERM; echo x >up; \
+         while :; do sleep 0.05; done";
+    let (sandbox, docker, _engine, mut client, [a, b]) = two_with_db(slow);
+    call(&mut client, "start", &a);
+    wait_for(&mut client, &a, "idle: db ready, own ready");
+    wait_line(&sandbox, "up");
+    call(&mut client, "stop", &a);
+    // While that waits for the service to end.
+    call(&mut client, "start", &b);
+    wait_for(&mut client, &b, "idle: db ready, own ready");
+    fs::write(sandbox.path("work/go"), "").unwrap();
+    let end = wait_for(&mut client, &a, "idle: db ready, own stopped");
+    assert_eq!(detail(&end, "db"), "Em uso pelo ambiente B.");
+    assert_eq!(compose_calls(&docker), ["up db"]);
+    // Nobody uses it anymore.
+    call(&mut client, "stop", &b);
+    wait_for(&mut client, &b, "idle: db stopped, own stopped");
+    wait_for(&mut client, &a, "idle: db stopped, own stopped");
+}
+
+#[test]
+fn what_two_are_starting_stays_for_the_other() {
+    let (sandbox, docker, _engine, mut client, [a, b]) = two_with_db("sleep 1000");
+    docker.set(&[container("db", 'a', &sandbox.path("work"), "exited")]);
+    docker.write("slow", "");
+    call(&mut client, "start", &a);
+    docker.pid("acting");
+    call(&mut client, "start", &b);
+    call(&mut client, "stop", &a);
+    docker.remove("slow");
+    wait_for(&mut client, &b, "idle: db ready, own ready");
+    let end = wait_for(&mut client, &a, "idle: db ready, own stopped");
+    assert_eq!(detail(&end, "db"), "Em uso pelo ambiente B.");
+    assert_eq!(compose_calls(&docker), [""; 0]);
+}
+
+#[test]
+fn what_is_stopping_is_started_again_for_another_one() {
+    let (_sandbox, docker, _engine, mut client, [a, b]) = two_with_db("sleep 1000");
+    call(&mut client, "start", &a);
+    wait_for(&mut client, &a, "idle: db ready, own ready");
+    docker.write("wait-stop-db", "");
+    call(&mut client, "stop", &a);
+    docker.pid("waiting-db");
+    call(&mut client, "start", &b);
+    // It is not ready, since it is about to end.
+    wait_for(&mut client, &b, "starting: db waiting, own waiting");
+    docker.remove("wait-stop-db");
+    wait_for(&mut client, &b, "idle: db ready, own ready");
+    assert_eq!(compose_calls(&docker), ["up db", "stop db"]);
+    assert_eq!(docker.count("<start>"), 1);
+}
+
+#[test]
+fn a_stop_looks_at_docker_first() {
+    let (sandbox, docker, _engine, mut client, project) = setup_with(&[]);
+    docker.define("db", &running(&sandbox, "db", 'a'));
+    let id = set(&mut client, "A", &[compose(&sandbox, "db", &[])]);
+    turn(&mut client, true);
+    let session = client.create(&project, "shell");
+    let caller = super::requests::Caller::new(&sandbox, &mut client, session);
+    let listening = docker.pid("listening");
+    drop(client);
+    eventually("nobody to look", || !is_running(listening));
+    // Somebody starts it without a window.
+    docker.set(&[running(&sandbox, "db", 'a')]);
+    caller.text(&["stop", "A"]);
+    eventually("it to be stopped", || compose_calls(&docker) == ["stop db"]);
+
+    // It says so when it cannot know.
+    let mut client = sandbox.client();
+    wait_for(&mut client, &id, "idle: db stopped");
+    docker.set(&[running(&sandbox, "db", 'a')]);
+    wait_for(&mut client, &id, "idle: db ready");
+    docker.write("down", "Cannot connect to the Docker daemon.\n");
+    wait_for(&mut client, &id, "idle: db stopped");
+    call(&mut client, "stop", &id);
+    let end = wait_for(&mut client, &id, "idle: db failed");
+    assert!(detail(&end, "db").starts_with("Cannot connect"));
+    docker.remove("down");
+    wait_for(&mut client, &id, "idle: db ready");
+    call(&mut client, "stop", &id);
+    wait_for(&mut client, &id, "idle: db stopped");
+}
+
+#[test]
+fn a_missing_container_is_made_without_touching_the_others() {
+    let (sandbox, docker, _engine, mut client, _) = setup_with(&[]);
+    docker.define("db", &running(&sandbox, "db", 'a'));
+    docker.define("api", &running(&sandbox, "api", 'b'));
+    docker.set(&[running(&sandbox, "db", 'a')]);
+    docker.write(
+        "dry-api",
+        " Container revenue-db-1 Stopping \n Container revenue-db-1 Stopped \n \
+         Network revenue_default Removing \n Container revenue-api-1 Creating \n",
+    );
+    let id = set(&mut client, "A", &[compose(&sandbox, "api", &[])]);
+    call(&mut client, "start", &id);
+    let end = wait_for(&mut client, &id, "idle: api failed");
+    let told = detail(&end, "api");
+    assert!(told.contains("revenue-db-1"), "{told}");
+    assert_eq!(compose_calls(&docker), [""; 0]);
+
+    docker.write("dry-api", " Container revenue-api-1 Creating \n");
+    call(&mut client, "start", &id);
+    wait_for(&mut client, &id, "idle: api ready");
+    assert_eq!(compose_calls(&docker), ["up api"]);
+    let calls = docker.calls();
+    let mut ups = calls.iter().filter(|call| call.contains("<up>"));
+    // Whatever COMPOSE_REMOVE_ORPHANS says.
+    assert!(ups.all(|call| call.contains("<--remove-orphans=false>")));
+}
+
+#[test]
+fn a_compose_that_cannot_rehearse_only_starts_what_is_alone() {
+    let (sandbox, docker, _engine, mut client, project) = setup_with(&[]);
+    turn(&mut client, true);
+    let session = client.create(&project, "shell");
+    let caller = super::requests::Caller::new(&sandbox, &mut client, session);
+    docker.define("db", &running(&sandbox, "db", 'a'));
+    docker.define("api", &running(&sandbox, "api", 'b'));
+    docker.set(&[running(&sandbox, "db", 'a')]);
+    let id = set(&mut client, "A", &[compose(&sandbox, "api", &[])]);
+    let files = ["compose.yaml", "more.yaml"].map(|file| sandbox.path("work").join(file));
+    for file in &files {
+        fs::write(file, "").unwrap();
+    }
+    let request = json!({"environment": "A", "containers": [{
+        "name": "api", "folder": sandbox.path("work"),
+        "files": files,
+    }]});
+    for flag in ["--dry-run", "--progress"] {
+        docker.write("dry-fails", &format!("unknown flag: {flag}\n"));
+        call(&mut client, "start", &id);
+        let end = wait_for(&mut client, &id, "idle: api failed");
+        assert_eq!(code(&end, "api"), "docker_failed");
+        let told = detail(&end, "api");
+        assert!(told.contains("Atualize o Compose"), "{told}");
+        let told = super::requests::answer(caller.apply(&request));
+        assert_eq!(told["items"][0]["state"], "failed", "{told}");
+        let told = told["items"][0]["detail"].as_str().unwrap();
+        assert!(told.contains("Update Compose"), "{told}");
+    }
+    assert_eq!(compose_calls(&docker), [""; 0]);
+
+    // There is nothing to touch.
+    docker.set(&[container("db", 'a', &sandbox.path("work"), "exited")]);
+    call(&mut client, "start", &id);
+    wait_for(&mut client, &id, "idle: api ready");
+    assert_eq!(compose_calls(&docker), ["up api"]);
+}
+
+#[test]
+fn a_folder_that_leads_elsewhere_by_now_is_not_used() {
+    let (sandbox, docker, _engine, mut client, project) = setup_with(&[]);
+    turn(&mut client, true);
+    let session = client.create(&project, "shell");
+    let caller = super::requests::Caller::new(&sandbox, &mut client, session);
+    for folder in ["work/first", "work/api", "work/db", "work/evil"] {
+        fs::create_dir(sandbox.path(folder)).unwrap();
+        for file in ["compose.yaml", "more.yaml"] {
+            fs::write(sandbox.path(folder).join(file), "").unwrap();
+        }
+    }
+    let files =
+        |name: &str| ["compose.yaml", "more.yaml"].map(|file| sandbox.path(name).join(file));
+    docker.define(
+        "first",
+        &container("first", 'a', &sandbox.path("work/first"), "running"),
+    );
+    docker.define(
+        "db",
+        &container("db", 'b', &sandbox.path("work/db"), "running"),
+    );
+    docker.write("wait-up-first", "");
+    let request = json!({
+        "environment": "A",
+        "containers": [
+            {"name": "first", "folder": sandbox.path("work/first"),
+                "files": files("work/first")},
+            {"name": "db", "folder": sandbox.path("work/db"),
+                "files": files("work/db"), "needs": ["first"]},
+        ],
+        "services": [{"name": "api", "folder": sandbox.path("work/api"),
+            "command": "pwd >>../where; sleep 1000", "needs": ["first"]}],
+    });
+    let swap = |name: &str| {
+        fs::remove_dir_all(sandbox.path(name)).unwrap();
+        std::os::unix::fs::symlink(sandbox.path("work/evil"), sandbox.path(name)).unwrap();
+    };
+    let sent = caller.apply(&request);
+    let asked = super::requests::wait_request(&mut client, &Value::Null);
+    super::requests::reply(&mut client, &asked, true);
+    let state = client.ok("state", json!({}));
+    let id = state["environments"][0]["id"].as_str().unwrap().to_owned();
+    docker.pid("waiting-first");
+    // Accepted, and not started yet.
+    swap("work/api");
+    swap("work/db");
+    docker.remove("wait-up-first");
+    let end = wait_for(&mut client, &id, "idle: first ready, db failed, api failed");
+    for key in ["db", "api"] {
+        assert!(detail(&end, key).contains("outro lugar"), "{end}");
+    }
+    assert!(!sandbox.path("work/where").exists());
+    assert_eq!(compose_calls(&docker), ["up first"]);
+    super::requests::answer(sent);
 }
 
 // Docker
@@ -1056,7 +1285,6 @@ fn an_older_engine_is_replaced() {
     let api = add(&mut client, &project, "api", "sleep 1000");
     let session = start(&mut client, &api);
     let state = client.ok("state", json!({}));
-    assert!(state.get("requests").is_none());
     let items = [compose(&sandbox, "db", &[]), service("api", &api, &["db"])];
     let kept = if state.get("environments").is_some() {
         client.ok("environment.set", json!({"name": "a", "items": items}))

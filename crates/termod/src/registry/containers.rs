@@ -59,8 +59,13 @@ pub(super) struct Containers {
     pub shown: Vec<Container>,
     /// Those that Termo stopped: however they end, it is no failure.
     stopped: BTreeSet<String>,
+    /// Those that Termo is stopping, and how many times: whoever needs one waits,
+    /// and then starts it.
+    ending: BTreeMap<String, u32>,
     /// Why nothing is known about them.
     problem: Option<Text>,
+    /// They are followed, and Docker answered since that began.
+    fresh: bool,
     /// Ends the task that follows them, if there is one.
     following: Option<CancellationToken>,
     /// By container, cancelled once the last action that was asked for is done.
@@ -74,6 +79,8 @@ pub(super) struct SavedContainers {
     seen: BTreeSet<String>,
     #[serde(default)]
     stopped: BTreeSet<String>,
+    #[serde(default)]
+    ending: BTreeMap<String, u32>,
     #[serde(default)]
     problem: Option<Text>,
     /// Programs that change one, which only a parent can wait for.
@@ -136,7 +143,7 @@ impl State {
     }
 
     /// Whether there may be any to show.
-    fn may_show_containers(&self) -> bool {
+    pub(super) fn may_show_containers(&self) -> bool {
         self.settings.auto_services || self.uses_containers(false)
     }
 
@@ -156,6 +163,36 @@ impl State {
 
     pub(super) fn expect_stopped(&mut self, container: &str) {
         self.containers.stopped.insert(container.into());
+    }
+
+    pub(super) fn is_ending(&self, container: &str) -> bool {
+        self.containers.ending.contains_key(container)
+    }
+
+    /// Until [`ended`](Self::ended).
+    pub(super) fn begin_end(&mut self, container: &str) {
+        self.expect_stopped(container);
+        *self.containers.ending.entry(container.into()).or_default() += 1;
+    }
+
+    pub(super) fn ended(&mut self, container: &str) {
+        if let Some(count) = self.containers.ending.get_mut(container) {
+            *count -= 1;
+            if *count == 0 {
+                self.containers.ending.remove(container);
+            }
+        }
+    }
+
+    /// Those that the programs of another engine are stopping.
+    pub(super) fn all_ending(&self) -> Vec<String> {
+        self.containers.ending.keys().cloned().collect()
+    }
+
+    /// Whether what is known of them is of now. Without a window nobody follows
+    /// them.
+    pub(super) fn sees_containers(&self) -> bool {
+        self.containers.fresh
     }
 
     pub(super) fn expect_running(&mut self, container: &str) {
@@ -208,6 +245,7 @@ impl State {
     pub(super) fn know_containers(&mut self, known: Vec<Found>) {
         let containers = &mut self.containers;
         containers.problem = None;
+        containers.fresh = containers.following.is_some();
         let runs = |all: &[Found], id: &str| {
             let mut all = all.iter();
             let found = all.find(|found| found.container.id == id);
@@ -233,6 +271,7 @@ impl State {
     /// to be shown.
     fn lose_containers(&mut self, problem: Text) {
         self.containers.problem = Some(problem);
+        self.containers.fresh = false;
         self.containers.known.clear();
         self.refresh_containers();
     }
@@ -244,6 +283,7 @@ impl State {
         }
         if let Some(following) = self.containers.following.take() {
             following.cancel();
+            self.containers.fresh = false;
         }
         if !self.may_show_containers() {
             self.containers.known.clear();
@@ -259,6 +299,7 @@ impl State {
             known: self.containers.known.clone(),
             seen: self.containers.seen.clone(),
             stopped: self.containers.stopped.clone(),
+            ending: self.containers.ending.clone(),
             problem: self.containers.problem.clone(),
             acting,
         }
@@ -429,17 +470,42 @@ impl Registry {
         Ok(())
     }
 
-    async fn act(&self, id: &str, verb: Verb) -> Result<Value> {
+    async fn act(self: &Arc<Self>, id: &str, verb: Verb) -> Result<Value> {
         let found = self.find_container(id).await?;
-        if !matches!(verb, Verb::Start) {
-            lock(&self.state).expect_stopped(id);
-        }
-        let acted = self.docker.act(&[verb.as_str(), &found.docker]).await;
-        if !matches!(verb, Verb::Stop) || acted.is_err() {
-            lock(&self.state).expect_running(id);
-        }
+        let acted = self.change_container(id, &found.docker, verb).await;
         acted.map_err(|failure| docker_failed(&failure))?;
         Ok(json!({}))
+    }
+
+    /// What an environment does with it meanwhile waits for a stop to be over.
+    pub(super) async fn change_container(
+        self: &Arc<Self>,
+        id: &str,
+        docker: &str,
+        verb: Verb,
+    ) -> std::result::Result<(), Failure> {
+        let stops = matches!(verb, Verb::Stop);
+        match verb {
+            Verb::Start => {}
+            Verb::Stop => lock(&self.state).begin_end(id),
+            Verb::Restart => lock(&self.state).expect_stopped(id),
+        }
+        let acted = self.docker.act(&[verb.as_str(), docker]).await;
+        if stops && acted.is_ok() && lock(&self.state).uses_containers(true) {
+            // Or it would seem to run until the next look.
+            let _ = self.look_at_containers(&self.docker.token()).await;
+        }
+        let mut state = lock(&self.state);
+        if stops {
+            state.ended(id);
+        }
+        if !stops || acted.is_err() {
+            state.expect_running(id);
+        }
+        if stops {
+            self.mind_environments(&mut state);
+        }
+        acted
     }
 
     async fn find_container(&self, id: &str) -> Result<Found> {
@@ -543,6 +609,7 @@ impl Registry {
         state.containers.known = saved.known;
         state.containers.seen = saved.seen;
         state.containers.stopped = saved.stopped;
+        state.containers.ending = saved.ending;
         state.containers.problem = saved.problem;
         state.refresh_containers();
         self.docker.adopt(saved.acting);

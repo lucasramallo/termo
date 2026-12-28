@@ -88,8 +88,8 @@ pub struct Source<'a> {
     pub files: &'a [String],
 }
 
-impl Source<'_> {
-    fn args(&self) -> Vec<&str> {
+impl<'a> Source<'a> {
+    fn args(&self) -> Vec<&'a str> {
         let mut args = vec!["compose"];
         if let Some(project) = self.project {
             args.extend(["-p", project]);
@@ -372,15 +372,34 @@ impl Docker {
         stop: &CancellationToken,
         said: &(dyn Fn(&str) + Sync),
     ) -> Result<()> {
-        let mut args = source.args();
-        args.extend(["up", "-d"]);
-        args.extend(["--no-deps", "--no-recreate", service]);
+        let args = up_args(source, service);
         let program = self.program(stop).await?;
         let told = self
             .run(&program.path, &args, &program.env, UP_LIMIT, stop, said)
             .await?;
         told.success()?;
         Ok(())
+    }
+
+    /// What [`up`](Self::up) would stop, remove or make again: with a file that
+    /// changed, some versions of Compose do that to what others use. `None` if
+    /// this one is too old to tell.
+    pub async fn harm_of_up(
+        &self,
+        source: &Source<'_>,
+        service: &str,
+        stop: &CancellationToken,
+    ) -> Result<Option<BTreeSet<String>>> {
+        let mut args = up_args(source, service);
+        // Whatever COMPOSE_PROGRESS says.
+        args.splice(1..1, ["--progress", "plain", "--dry-run"]);
+        let told = self.read(&args, stop).await?;
+        if !told.status.success() && told.stderr.contains("unknown flag") {
+            return Ok(None);
+        }
+        let harm = harm_in(&told.stderr);
+        told.success()?;
+        Ok(Some(harm))
     }
 
     /// The services of a Compose file that others wait to be over, and not only
@@ -573,6 +592,30 @@ impl Docker {
             }
         }
     }
+}
+
+/// The environment of the person, or the `.env` of the project, may ask for the
+/// containers of other files to be removed.
+fn up_args<'a>(source: &Source<'a>, service: &'a str) -> Vec<&'a str> {
+    let mut args = source.args();
+    args.extend(["up", "-d", "--no-deps", "--no-recreate"]);
+    args.extend(["--remove-orphans=false", service]);
+    args
+}
+
+/// What a rehearsal of Compose says that it does to things that exist.
+fn harm_in(said: &str) -> BTreeSet<String> {
+    let harms = |verb: &str| {
+        let verbs = ["Stop", "Kill", "Remov", "Recreat", "Restart"];
+        verbs.iter().any(|start| verb.starts_with(start))
+    };
+    let lines = said.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        words.find(|word| matches!(*word, "Container" | "Network" | "Volume"))?;
+        let name = words.next()?;
+        words.any(harms).then(|| name.trim_matches('"').to_owned())
+    });
+    lines.collect()
 }
 
 /// A time that the tests make shorter.
@@ -1064,6 +1107,20 @@ mod tests {
         ] {
             assert_eq!(parse_env(printed), None);
         }
+    }
+
+    #[test]
+    fn a_rehearsal_tells_what_would_be_touched() {
+        // As Compose 5.8.1 says it.
+        let said = "time=\"now\" level=warning msg=\"network \\\"shop_default\\\" config has \
+             changed: not recreated. Run the command on the whole project\"\n \
+             Container shop-api-1 Creating \n Container shop-api-1 Created \n \
+             Container shop-api-1 Starting \n Container shop-api-1 Started \n";
+        assert_eq!(harm_in(said), BTreeSet::new());
+        let said = " Container shop-db-1 Stopping \n Container shop-db-1 Stopped \n \
+             Network shop_default Removing \n DRY-RUN MODE -  Container old Recreate \n";
+        let harm: Vec<_> = harm_in(said).into_iter().collect();
+        assert_eq!(harm, ["old", "shop-db-1", "shop_default"]);
     }
 
     #[test]

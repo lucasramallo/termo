@@ -207,6 +207,7 @@ impl State {
                     project_id: project,
                     name: server.name,
                     command: server.command,
+                    title: server.title,
                     folder: server.folder,
                     ports: server.ports,
                     stopping: false,
@@ -540,9 +541,18 @@ impl Registry {
         state.services = services;
         state.detection.stops.remove(id);
         state.broadcast_services();
-        self.request_start(&mut state, &service.id, SIZE, false, None)?;
+        let started = self.request_start(&mut state, &service.id, SIZE, false, None);
         self.mind_environments(&mut state);
         state.mind_requests();
+        started.map_err(|failure| {
+            error(
+                "registered_not_started",
+                format!(
+                    "O serviço foi registrado, mas não iniciou: {}",
+                    failure.message
+                ),
+            )
+        })?;
         Ok(service)
     }
 
@@ -550,6 +560,13 @@ impl Registry {
     pub(super) fn resume_detection(self: &Arc<Self>, state: &mut State, saved: SavedDetection) {
         let ids: Vec<String> = saved.stops.keys().cloned().collect();
         state.detection.all = saved.all;
+        for known in &mut state.detection.all {
+            // Of an engine that took a title for a command.
+            if known.info.title.is_empty() {
+                known.info.command = None;
+                known.info.title.clone_from(&known.info.name);
+            }
+        }
         state.detection.closed = saved.closed;
         state.detection.stops = saved.stops;
         state.show_detected();

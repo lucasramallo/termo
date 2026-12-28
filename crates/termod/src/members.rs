@@ -20,6 +20,8 @@ pub type Member = (Pid, u64);
 pub struct Process {
     pub parent: i32,
     pub session: i32,
+    /// Has a terminal, which somebody may be looking at.
+    pub has_terminal: bool,
     /// In the unit of the system.
     pub started: u64,
 }
@@ -251,7 +253,8 @@ mod system {
         Some(Some(Process {
             parent: fields.next()?.parse().ok()?,
             session: fields.nth(1)?.parse().ok()?,
-            started: fields.nth(15)?.parse().ok()?,
+            has_terminal: fields.next()? != "0",
+            started: fields.nth(14)?.parse().ok()?,
         }))
     }
 
@@ -287,6 +290,9 @@ mod system {
 
     use super::{Look, Process, Term, Unknown};
 
+    /// `PROC_FLAG_CONTROLT` of `sys/proc_info.h`, which `libc` does not have.
+    const CONTROLT: u32 = 0x80;
+
     pub fn all() -> BTreeSet<i32> {
         // SAFETY: without a buffer it only tells how many there are.
         let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -315,6 +321,7 @@ mod system {
         Ok((process.pbi_status != libc::SZOMB).then_some(Process {
             parent: i32::try_from(process.pbi_ppid).map_err(|_| Unknown)?,
             session,
+            has_terminal: process.pbi_flags & CONTROLT != 0,
             started: process.pbi_start_tvsec * 1_000_000 + process.pbi_start_tvusec,
         }))
     }
@@ -352,6 +359,7 @@ mod tests {
         Ok(Some(Process {
             parent,
             session,
+            has_terminal: false,
             started,
         }))
     }

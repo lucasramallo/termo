@@ -74,7 +74,7 @@ impl Caller {
         String::from_utf8(output.stderr).unwrap()
     }
 
-    fn apply(&self, request: &Value) -> Child {
+    pub fn apply(&self, request: &Value) -> Child {
         self.spawn(&["apply"], &request.to_string())
     }
 }
@@ -85,7 +85,7 @@ fn success(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn answer(child: Child) -> Value {
+pub fn answer(child: Child) -> Value {
     serde_json::from_str(&success(child.wait_with_output().unwrap())).unwrap()
 }
 
@@ -95,7 +95,7 @@ fn requests(client: &mut Client) -> Vec<Value> {
 }
 
 /// The only one, once there is one that is not `old`.
-fn wait_request(client: &mut Client, old: &Value) -> Value {
+pub fn wait_request(client: &mut Client, old: &Value) -> Value {
     let mut found = Value::Null;
     eventually("a request", || {
         let all = requests(client);
@@ -105,8 +105,11 @@ fn wait_request(client: &mut Client, old: &Value) -> Value {
     found
 }
 
-fn reply(client: &mut Client, request: &Value, accept: bool) {
-    let params = json!({"id": request["id"], "accept": accept});
+pub fn reply(client: &mut Client, request: &Value, accept: bool) {
+    let mut params = json!({"id": request["id"], "accept": accept});
+    if accept {
+        params["revision"] = request["revision"].clone();
+    }
     assert_eq!(client.ok("request.answer", params), json!({}));
 }
 
@@ -215,7 +218,8 @@ fn nothing_runs_before_the_person_accepts_it() {
         request,
         json!({
             "id": request["id"], "sessionId": session, "agent": null, "environment": null,
-            "environmentChange": null, "newProjects": [],
+            "environmentChange": null, "newProjects": [], "others": [],
+            "revision": request["revision"],
             "items": [{
                 "type": "service", "name": "api", "folder": sandbox.path("work"),
                 "command": "echo ran >ran; sleep 1000", "port": null, "files": [], "needs": [],
@@ -299,7 +303,7 @@ fn what_is_registered_needs_no_authorization() {
     assert_eq!(
         item["previous"],
         json!({
-            "command": "echo $$ >pid; sleep 1000", "folder": sandbox.path("work"), "port": null,
+            "command": "echo $$ >pid; sleep 1000", "folder": sandbox.path("work"), "port": null, "needs": [],
         })
     );
     assert_eq!(wait_line(&sandbox, "pid"), first);
@@ -342,6 +346,53 @@ fn a_restart_is_waited_for() {
 }
 
 #[test]
+fn a_change_wins_over_a_start_that_is_under_way() {
+    let (sandbox, _engine, mut client, project, _, caller) = setup_with(&[]);
+    let mut last = Value::Null;
+    for turn in 0..15 {
+        let name = format!("s{turn}");
+        let old = add(&mut client, &project, &name, "echo old >>ran; sleep 1000");
+        let new = format!("echo x >new{turn}; sleep 1000");
+        let sent = caller.apply(&one(&sandbox, &name, &new));
+        let asked = wait_request(&mut client, &last);
+        last = asked["id"].clone();
+        assert_eq!(asked["items"][0]["restarts"], false);
+        client.send_request("service.start", json!({"id": old, "cols": 80, "rows": 24}));
+        // It is now told to restart, and most times did not even start.
+        let asked = requests(&mut client).remove(0);
+        assert_eq!(asked["items"][0]["restarts"], true);
+        reply(&mut client, &asked, true);
+        let told = answer(sent);
+        assert_eq!(told["items"][0]["state"], "ready", "{turn}: {told}");
+        wait_line(&sandbox, &format!("new{turn}"));
+        client.ok("service.stop", json!({"id": old}));
+    }
+}
+
+#[test]
+fn a_folder_that_changed_since_the_request_is_refused() {
+    let (sandbox, _engine, mut client, _, _, caller) = setup_with(&[]);
+    fs::create_dir(sandbox.path("work/api")).unwrap();
+    fs::create_dir(sandbox.path("work/evil")).unwrap();
+    let mut request = one(&sandbox, "api", "echo x >../ran; sleep 1000");
+    request["services"][0]["folder"] = json!(sandbox.path("work/api"));
+    let sent = caller.apply(&request);
+    let asked = wait_request(&mut client, &Value::Null);
+    fs::remove_dir(sandbox.path("work/api")).unwrap();
+    std::os::unix::fs::symlink(sandbox.path("work/evil"), sandbox.path("work/api")).unwrap();
+    let params = json!({"id": asked["id"], "accept": true, "revision": asked["revision"]});
+    assert_eq!(client.err("request.answer", params), "request_changed");
+    let told = answer(sent);
+    assert!(
+        told["cancelled"].as_str().unwrap().contains("elsewhere"),
+        "{told}"
+    );
+    assert_eq!(requests(&mut client), [] as [Value; 0]);
+    assert_eq!(services(&mut client), json!([]));
+    assert!(!sandbox.path("work/ran").exists());
+}
+
+#[test]
 fn a_request_follows_what_the_person_does_meanwhile() {
     let (sandbox, _engine, mut client, project, _, caller) = setup_with(&[]);
     let sent = caller.apply(&one(&sandbox, "api", "echo asked >asked; sleep 1000"));
@@ -356,10 +407,104 @@ fn a_request_follows_what_the_person_does_meanwhile() {
     assert_eq!(item["previous"]["command"], "sleep 1000");
     // What the agent asked for is always the same.
     assert_eq!(item["command"], "echo asked >asked; sleep 1000");
-    reply(&mut client, &asked, true);
+    // The answer is about what was shown before that, or does not say.
+    let now = told["requests"][0].clone();
+    assert_ne!(now["revision"], asked["revision"]);
+    for revision in [&asked["revision"], &Value::Null, &json!("")] {
+        let params = json!({"id": asked["id"], "accept": true, "revision": revision});
+        assert_eq!(client.err("request.answer", params), "request_changed");
+    }
+    let params = json!({"id": asked["id"], "accept": true});
+    assert_eq!(client.err("request.answer", params), "request_changed");
+    assert_eq!(services(&mut client)[0]["command"], "sleep 1000");
+    assert!(!sandbox.path("work/asked").exists());
+    // Nothing else changes it.
+    assert_eq!(requests(&mut client), std::slice::from_ref(&now));
+    reply(&mut client, &now, true);
     answer(sent);
     assert_eq!(wait_line(&sandbox, "asked"), "asked");
     assert_eq!(services(&mut client).as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_request_tells_what_else_starts_and_what_needs_what() {
+    let (sandbox, _engine, mut client, project, _, caller) = setup_with(&[]);
+    let ids = ["api", "web", "api"].map(|name| add(&mut client, &project, name, "sleep 1000"));
+    client.ok(
+        "service.update",
+        json!({"id": ids[2], "name": "api", "command": "sleep 1002"}),
+    );
+    // The person gave them other keys. The last one is called as the first.
+    let items = json!([
+        {"key": "one", "needs": [], "type": "service", "serviceId": ids[0]},
+        {"key": "two", "needs": ["one"], "type": "service", "serviceId": ids[1]},
+        {"key": "api", "needs": ["two"], "type": "service", "serviceId": ids[2]},
+    ]);
+    let kept = client.ok("environment.set", json!({"name": "Shop", "items": items}));
+    let ask = |needs: Value| {
+        json!({"environment": "Shop", "services": [
+            {"name": "web", "folder": sandbox.path("work"), "command": "sleep 1000",
+                "needs": needs},
+            {"name": "new", "folder": sandbox.path("work"), "command": "sleep 1001"},
+        ]})
+    };
+    let other = |command: &str, needs: Value| {
+        json!({
+            "type": "service", "name": "api", "folder": sandbox.path("work"),
+            "command": command, "port": null, "files": [], "needs": needs,
+            "change": "same", "restarts": false,
+        })
+    };
+    let sent = caller.apply(&ask(json!(["one", "new"])));
+    let asked = wait_request(&mut client, &Value::Null);
+    // By what they are, and not by the name.
+    let others = json!([
+        other("sleep 1000", json!([])),
+        other("sleep 1002", json!(["web"])),
+    ]);
+    assert_eq!(asked["others"], others);
+    let web = &asked["items"][0];
+    // Two are called api, so it is told by its key.
+    assert_eq!(web["needs"], json!(["one", "new"]));
+    assert_eq!(
+        (&web["change"], &web["restarts"]),
+        (&json!("changed"), &json!(false))
+    );
+    let previous = json!({
+        "command": "sleep 1000", "folder": sandbox.path("work"), "port": null, "needs": ["one"],
+    });
+    assert_eq!(web["previous"], previous);
+
+    // One of the others changes meanwhile.
+    client.ok(
+        "service.update",
+        json!({"id": ids[0], "name": "api", "command": "echo x >other; sleep 1000"}),
+    );
+    let old = json!({"id": asked["id"], "accept": true, "revision": asked["revision"]});
+    assert_eq!(client.err("request.answer", old), "request_changed");
+    assert_eq!(client.ok("state", json!({}))["environments"], json!([kept]));
+    let now = requests(&mut client).remove(0);
+    assert_ne!(now["revision"], asked["revision"]);
+    assert_eq!(now["others"][0]["command"], "echo x >other; sleep 1000");
+
+    // What only needs something else goes on running.
+    let web = start(&mut client, &ids[1]);
+    let now_running = requests(&mut client).remove(0);
+    assert_eq!(now_running["items"][0]["restarts"], false);
+    reply(&mut client, &now_running, true);
+    answer(sent);
+    wait_line(&sandbox, "other");
+    let sessions = client.ok("state", json!({}))["sessions"].take();
+    let mut sessions = sessions.as_array().unwrap().iter();
+    let same = sessions.find(|each| each["serviceId"] == ids[1]).unwrap();
+    assert_eq!(
+        (&same["id"], &same["status"]),
+        (&json!(web), &json!("running"))
+    );
+
+    // In another order it is the same.
+    answer(caller.apply(&ask(json!(["new", "one"]))));
+    assert_eq!(requests(&mut client), [] as [Value; 0]);
 }
 
 #[test]
@@ -515,7 +660,7 @@ fn accepting_is_all_or_nothing() {
     // The last of the files cannot be saved.
     let file = sandbox.path("data/environments.json");
     fs::create_dir_all(file.join("x")).unwrap();
-    let params = json!({"id": asked["id"], "accept": true});
+    let params = json!({"id": asked["id"], "accept": true, "revision": asked["revision"]});
     assert_eq!(client.err("request.answer", params), "internal");
     assert_eq!(client.ok("state", json!({})), before);
     let saved = |name: &str| fs::read_to_string(sandbox.path("data").join(name)).unwrap();
@@ -705,9 +850,15 @@ fn another_engine_goes_on_with_a_request() {
     let asked = wait_request(&mut client, &Value::Null);
     let termod = Path::new(env!("CARGO_BIN_EXE_termod"));
     let mut client = super::handoff::replace(&sandbox, client, termod);
-    assert_eq!(requests(&mut client), std::slice::from_ref(&asked));
+    let now = requests(&mut client).remove(0);
+    let mut same = asked.clone();
+    same["revision"] = now["revision"].clone();
+    assert_eq!(now, same);
+    // This engine did not show that one.
+    let old = json!({"id": asked["id"], "accept": true, "revision": asked["revision"]});
+    assert_eq!(client.err("request.answer", old), "request_changed");
     assert!(!sandbox.path("work/ran").exists());
-    reply(&mut client, &asked, true);
+    reply(&mut client, &now, true);
     // The command that waited lost the first engine, and found the next one.
     assert_eq!(answer(sent)["items"][0]["state"], "ready");
     assert_eq!(wait_line(&sandbox, "ran"), "ran");

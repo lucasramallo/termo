@@ -43,7 +43,7 @@ use rustix::termios::{Winsize, isatty, tcsetwinsize};
 use serde::{Deserialize, Serialize};
 
 use crate::members::{self, Family, Member, Table, Term};
-use crate::{descriptors, log, signals};
+use crate::{descriptors, detect, log, signals};
 
 use super::{
     CommandSpec, IO_CHUNK, InputQueue, Output, Result, SessionError, SpawnSpec, lock, pty_size,
@@ -125,6 +125,9 @@ struct SavedEnding {
     /// Until SIGKILL, in milliseconds.
     left: u64,
     asked: BTreeSet<i32>,
+    /// Somebody is still to be asked.
+    #[serde(default)]
+    late: bool,
 }
 
 /// The three threads of a session, before they start.
@@ -186,6 +189,9 @@ struct Ending {
     blocked: u32,
     /// The shell did not take it at some look.
     waited: bool,
+    /// The shell stopped taking it just as it was sent. If it ignores it then, it
+    /// never knows. Any other program that ignores it later already knows.
+    may_be_lost: bool,
 }
 
 impl Whole {
@@ -215,6 +221,7 @@ impl Whole {
             late: None,
             blocked: 0,
             waited: false,
+            may_be_lost: false,
         });
         let mut members: Vec<Member> = self.family.members().collect();
         // First the shell, or it could go on to its next command.
@@ -245,11 +252,19 @@ impl Whole {
             if ending.asked.insert(pid.as_raw_nonzero().get()) {
                 // With nothing under it, the shell may be about to start the
                 // command, and only notices once that ends. What it starts while
-                // something runs may be there to end it well.
-                if pid == leader && (ending.waited || !is_parent(pid)) {
+                // something runs may be there to end it well, as may all that any
+                // other program starts.
+                if pid == leader
+                    && (ending.waited || !is_parent(pid))
+                    && detect::runs_text(pid.as_raw_nonzero().get())
+                {
                     ending.late = Some(Instant::now());
                 }
                 let _ = members::signal(member, Signal::TERM);
+                if pid == leader {
+                    ending.may_be_lost = members::term(pid) != Term::Takes
+                        && detect::runs_text(pid.as_raw_nonzero().get());
+                }
                 // One that is stopped would not notice.
                 let _ = members::signal(member, Signal::CONT);
             }
@@ -373,9 +388,10 @@ impl Threads {
                 let ending = whole.ending.as_ref().map(|ending| Ending {
                     deadline: Instant::now() + Duration::from_millis(ending.left).min(STOP_GRACE),
                     asked: ending.asked.clone(),
-                    late: None,
+                    late: ending.late.then(Instant::now),
                     blocked: 0,
                     waited: false,
+                    may_be_lost: false,
                 });
                 Whole {
                     exited: saved.reaped,
@@ -608,6 +624,7 @@ impl Pty {
                     SavedEnding {
                         left: left.as_millis() as u64,
                         asked: ending.asked.clone(),
+                        late: ending.late.is_some(),
                     }
                 }),
             }),
@@ -779,8 +796,7 @@ impl Shared {
                 };
                 let deadline = ending.deadline;
                 let ignores = members::term(self.pid) == Term::Ignores;
-                if ignores {
-                    // What it was sent before may be lost.
+                if ignores && ending.may_be_lost {
                     ending.asked.remove(&leader);
                 }
                 if deadline <= Instant::now() {

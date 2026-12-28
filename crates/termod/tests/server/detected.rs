@@ -133,7 +133,8 @@ fn servers_of_an_agent_are_found_and_stopped() {
         *web,
         json!({
             "id": web["id"], "sessionId": setup.session, "agent": "claude", "projectId": project,
-            "name": "web.sh", "command": "sh web.sh", "folder": setup.sandbox.path("work"),
+            "name": "web.sh", "command": "sh web.sh", "title": "sh web.sh",
+            "folder": setup.sandbox.path("work"),
             "ports": [port], "stopping": false,
         })
     );
@@ -233,6 +234,189 @@ fn an_agent_that_left_only_servers_is_done() {
     setup.wait_shown("working");
 }
 
+/// Longer than what it takes to look twice at something new.
+fn stays(status: &str, setup: &mut Setup) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        assert_eq!(shown(&mut setup.client, setup.session).0, status);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_task_that_does_more_than_serve_is_not_done() {
+    let mut setup = Setup::new();
+    let port = free_port();
+    // Its loop only starts something from time to time.
+    let script = format!(
+        "{} &\nwhile :; do n=0; while [ $n -lt 20000 ]; do n=$((n+1)); done; sleep 0.05; done\n",
+        serve_command(port, false)
+    );
+    fs::write(setup.sandbox.path("work/e2e"), script).unwrap();
+    setup.ask("e2e", "sh e2e; true");
+    setup.wait_detected(1);
+    let stop = json!({"background": 1});
+    setup.agent.report(&setup.sandbox, "Stop", stop);
+    stays("working", &mut setup);
+}
+
+#[test]
+fn servers_below_shells_and_make_are_done() {
+    let mut setup = Setup::new();
+    let (port, other) = (free_port(), free_port());
+    let makefile = "dev:\n\t@sh run; true\n";
+    fs::write(setup.sandbox.path("work/Makefile"), makefile).unwrap();
+    let run = format!("{}\nexit\n", serve_command(port, false));
+    fs::write(setup.sandbox.path("work/run"), run).unwrap();
+    setup.ask("make", "make dev");
+    let nohup = format!(
+        "nohup env {} >/dev/null 2>&1 & echo ok",
+        serve_command(other, false)
+    );
+    setup.ask("nohup", &nohup);
+    let found = setup.wait_detected(2);
+    let made = found.iter().find(|each| each["command"] == "make dev");
+    assert_eq!(made.expect("make")["ports"], json!([port]), "{found:?}");
+    setup
+        .agent
+        .report(&setup.sandbox, "Stop", json!({"background": 1}));
+    setup.wait_shown("done");
+    setup
+        .client
+        .ok("detected.stop", json!({"id": made.unwrap()["id"]}));
+    assert!(is_free(port) && !is_free(other));
+}
+
+/// Runs what looks like Next: it waits for a server that has its own title.
+fn next(setup: &mut Setup, title: &str, launcher: &str, beside: &str) {
+    let server =
+        serve_command(free_port(), false).replacen(" '", &format!(" exec -a '{title}' '"), 1);
+    let folder = setup.sandbox.path("work/node_modules/.bin");
+    fs::create_dir_all(&folder).unwrap();
+    let script = format!("({server}) &\n{beside}\nwait\n");
+    fs::write(folder.join(launcher), script).unwrap();
+    // As `npm run dev` does it.
+    let command =
+        format!("bash -c 'exec -a node bash node_modules/.bin/{launcher} dev --turbo; true'; true");
+    setup.ask("next", &command);
+    setup.wait_detected(1);
+    let stop = json!({"background": 1});
+    setup.agent.report(&setup.sandbox, "Stop", stop);
+}
+
+#[test]
+fn next_with_only_its_server_is_done() {
+    let mut setup = Setup::new();
+    next(&mut setup, "next-server", "next", "");
+    setup.wait_shown("done");
+}
+
+#[test]
+fn next_with_something_else_is_working() {
+    for (title, launcher, beside) in [
+        ("next-server", "next", "sleep 1000 &"),
+        ("other-server", "next", ""),
+        ("next-server", "turbo", ""),
+    ] {
+        let mut setup = Setup::new();
+        next(&mut setup, title, launcher, beside);
+        stays("working", &mut setup);
+    }
+}
+
+#[test]
+fn another_agent_below_is_no_server() {
+    let mut setup = Setup::new();
+    let (port, tool, single) = (free_port(), free_port(), free_port());
+    fs::create_dir(setup.sandbox.path("work/bin")).unwrap();
+    // With the name of a real one. It leaves a server in a session of its own, as
+    // the first one does, and has a tool in the one that it is in.
+    let inner = format!(
+        "#!/bin/sh\necho $$ >inner.pid\nsetsid sh -c '{}; true' &\n{} &\nwhile :; do sleep 1; done\n",
+        serve_command(port, false).replace('\'', "\""),
+        serve_command(tool, false),
+    );
+    let claude = setup.sandbox.path("work/bin/claude");
+    fs::write(&claude, inner).unwrap();
+    fs::set_permissions(&claude, PermissionsExt::from_mode(0o700)).unwrap();
+    // Along with a server in the same script, which is not above it either.
+    let both = format!("{} &\n./bin/claude -p x\n", serve_command(single, false));
+    fs::write(setup.sandbox.path("work/both"), both).unwrap();
+    setup.ask("inner", "sh both; true");
+    let agent = wait_pid(&setup.sandbox, "inner.pid");
+    eventually("all to listen", || {
+        ![port, tool, single].into_iter().any(is_free)
+    });
+    let mut found = setup.wait_detected(2);
+    let mut ports: Vec<_> = found
+        .iter_mut()
+        .map(|each| each["ports"][0].take())
+        .collect();
+    ports.sort_by_key(Value::as_u64);
+    let mut expected = [port, single];
+    expected.sort_unstable();
+    assert_eq!(ports, expected);
+    for each in found {
+        setup.client.ok("detected.stop", json!({"id": each["id"]}));
+    }
+    assert!(is_free(port) && is_free(single));
+    assert!(is_running(agent) && !is_free(tool));
+}
+
+#[test]
+fn what_is_in_another_terminal_is_no_server() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        return;
+    }
+    let mut setup = Setup::new();
+    let (port, other) = (free_port(), free_port());
+    let pane = format!("{}\nexit\n", serve_command(port, false));
+    fs::write(setup.sandbox.path("work/pane"), pane).unwrap();
+    let project = setup.client.ok("state", json!({}))["projects"][0]["id"].take();
+    let shell = setup.client.create(project.as_str().unwrap(), "shell");
+    let command = "tmux -f /dev/null -S tmux.sock new-session -d \
+         'echo $$ >editor.pid; sleep 1000' \\; new-window 'sh pane; sleep 1000'\n";
+    setup.client.input(shell, command);
+    let editor = wait_pid(&setup.sandbox, "editor.pid");
+    eventually("the port", || !is_free(port));
+    // Found after it, by a later look.
+    setup.serve("web.sh", other);
+    let found = setup.wait_detected(1);
+    assert_eq!(found[0]["name"], "web.sh");
+    setup
+        .client
+        .ok("detected.stop", json!({"id": found[0]["id"]}));
+    assert!(is_running(editor) && !is_free(port));
+}
+
+#[test]
+fn a_program_does_not_choose_the_command_that_is_offered() {
+    let mut setup = Setup::new();
+    let ports = [free_port(), free_port()];
+    let program = std::env::current_exe().unwrap();
+    // Its first argument is a text of the agent.
+    let forged = serve_command(ports[0], false).replacen(
+        " '",
+        " exec -a 'true server.js; touch pwned; #' '",
+        1,
+    );
+    setup.ask("forged", &forged);
+    setup.ask("real", &format!("env {}", serve_command(ports[1], false)));
+    let found = setup.wait_detected(2);
+    let of = |port: u16| found.iter().find(|each| each["ports"][0] == port).unwrap();
+    assert_eq!(of(ports[0])["command"], Value::Null);
+    let title = of(ports[0])["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("true server.js; touch pwned; #"),
+        "{title}"
+    );
+    let command = format!(
+        "{} --exact environments::serve --ignored",
+        program.display()
+    );
+    assert_eq!(of(ports[1])["command"], *command);
+}
+
 #[test]
 fn a_server_becomes_a_service() {
     let mut setup = Setup::new();
@@ -253,7 +437,15 @@ fn a_server_becomes_a_service() {
     for (changes, code) in [
         (json!({"id": "1-1"}), "not_found"),
         (json!({"folder": "/"}), "invalid_params"),
+        (
+            json!({"folder": setup.sandbox.path("work/../..")}),
+            "invalid_params",
+        ),
         (json!({"command": ""}), "invalid_params"),
+        (json!({"command": null}), "invalid_params"),
+        (json!({"command": "a\nb"}), "invalid_params"),
+        (json!({"command": "a".repeat(5000)}), "invalid_params"),
+        (json!({"name": "a".repeat(500)}), "invalid_params"),
         (json!({"name": "a\nb"}), "invalid_params"),
         (json!({"port": 0}), "invalid_params"),
     ] {

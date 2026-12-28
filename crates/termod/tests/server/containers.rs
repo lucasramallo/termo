@@ -58,6 +58,12 @@ case "$1" in
       exit ;;
     esac
     for service in "$@"; do :; done
+    # What it would do, on its standard error as the real one.
+    case "$line" in *"<--dry-run>"*)
+      [ ! -e "dry-$service" ] || cat "dry-$service" >&2
+      [ ! -e "dry-fails" ] || fail dry-fails
+      exit ;;
+    esac
     case "$line" in *"<stop>"*) verb=stop ;; *) verb=up ;; esac
     if [ -e "wait-$verb-$service" ]; then
       echo $$ >"waiting-$service"

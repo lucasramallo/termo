@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::containers::{Found, project_of};
-use super::environments::{Look, Real, SIZE, find_places, in_english};
+use super::containers::{Found, Verb, project_of};
+use super::environments::{Look, Real, SIZE, find_places, in_english, stays};
 use super::{
     Entry, Registry, Reply, Result, RpcError, State, agent_of, blocking, ending, error, invalid,
     new_id, new_project, parse, random_key,
@@ -57,6 +57,7 @@ pub(super) struct Requests {
     pub tickets: Vec<Ticket>,
     /// What the clients were told.
     pub listed: Vec<ServiceRequest>,
+    pub vetted: Vetted,
 }
 
 /// Something that an agent asked to run.
@@ -99,6 +100,17 @@ pub(super) struct Applied {
     environments: BTreeSet<String>,
 }
 
+/// Folders that the person saw when accepting, which have no links. If one gets a
+/// link since, what is in it does not start. Forgotten once the person changes the
+/// service or the environment.
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(super) struct Vetted {
+    /// By service.
+    pub services: BTreeMap<String, String>,
+    /// And the files.
+    containers: BTreeSet<(String, Vec<String>)>,
+}
+
 /// What Termo would have after a request.
 struct Built {
     projects: Vec<Project>,
@@ -108,6 +120,10 @@ struct Built {
     /// The id and what happens to it.
     environment: Option<(String, Change)>,
     items: Vec<RequestedItem>,
+    /// The rest of the environment.
+    others: Vec<RequestedItem>,
+    /// Services that have something else to run.
+    replaced: BTreeSet<String>,
     /// As the agent finds them later.
     targets: Vec<(String, ItemTarget)>,
 }
@@ -138,6 +154,8 @@ struct Asked {
 struct AnswerRequest {
     id: String,
     accept: bool,
+    /// Needed to accept.
+    revision: Option<String>,
 }
 
 /// For the agent.
@@ -175,6 +193,26 @@ fn participates(state: &State, environment: &Environment, project: &str) -> bool
     })
 }
 
+/// How the items with these keys are told to the person. A key says more than a
+/// name that two of them have.
+fn names_of(services: &[Service], items: &[EnvironmentItem], keys: &[String]) -> Vec<String> {
+    let name = |item: &EnvironmentItem| match &item.target {
+        ItemTarget::Service { service_id } => {
+            let mut services = services.iter();
+            let service = services.find(|service| service.id == *service_id);
+            service.map_or(item.key.clone(), |service| service.name.clone())
+        }
+        ItemTarget::Container { service, .. } => service.clone(),
+    };
+    let keys = keys.iter().map(|key| {
+        let found = items.iter().find(|item| item.key == *key).map(name);
+        let is_only =
+            |found: &String| items.iter().filter(|item| name(item) == *found).count() == 1;
+        found.filter(is_only).unwrap_or_else(|| key.clone())
+    });
+    keys.collect()
+}
+
 fn full_folder(projects: &[Project], service: &Service) -> String {
     let project = projects.iter().find(|each| each.id == service.project_id);
     let root = project.map_or("", |project| &*project.path);
@@ -204,6 +242,28 @@ impl State {
         self.is_asking(session).then(|| ASKING.into())
     }
 
+    pub(super) fn is_vetted(&self, folder: &str, files: &[String]) -> bool {
+        let key = (folder.to_owned(), files.to_vec());
+        self.requests.vetted.containers.contains(&key)
+    }
+
+    /// Without what is gone.
+    pub(super) fn saved_vetted(&self) -> Vetted {
+        let mut vetted = self.requests.vetted.clone();
+        vetted.services.retain(|id, _| self.service(id).is_ok());
+        vetted
+    }
+
+    /// The person decided about these since.
+    pub(super) fn forget_vetted(&mut self, environment: &Environment) {
+        for item in &environment.items {
+            if let ItemTarget::Container { folder, files, .. } = &item.target {
+                let key = (folder.clone(), files.clone());
+                self.requests.vetted.containers.remove(&key);
+            }
+        }
+    }
+
     /// Works out what the request leads to, as things are now.
     fn build(&self, wanted: &Wanted) -> std::result::Result<Built, Text> {
         let mut projects = self.projects.clone();
@@ -222,6 +282,8 @@ impl State {
             environments: self.environments.all.clone(),
             environment: None,
             items: Vec::new(),
+            others: Vec::new(),
+            replaced: BTreeSet::new(),
             targets: Vec::new(),
         };
         for item in &wanted.items {
@@ -309,10 +371,12 @@ impl State {
             Some((_, old)) if same(old) => (old.clone(), Change::Same, None),
             Some((at, old)) => {
                 let previous = PreviousItem {
-                    command: old.command.clone(),
+                    command: Some(old.command.clone()),
                     folder: full_folder(&built.projects, old),
                     port: old.port,
+                    needs: Vec::new(),
                 };
+                built.replaced.insert(old.id.clone());
                 let service = Service {
                     command: command.into(),
                     folder,
@@ -447,8 +511,71 @@ impl State {
         environment::check(&new.items)?;
         for (item, shown) in wanted.items.iter().zip(&mut built.items) {
             let mut items = new.items.iter();
-            let known = items.find(|known| known.key == keys[&*item.name]);
-            shown.needs = known.map(|known| known.needs.clone()).unwrap_or_default();
+            let Some(known) = items.find(|known| known.key == keys[&*item.name]) else {
+                continue;
+            };
+            shown.needs = names_of(&built.services, &new.items, &known.needs);
+            let before = old.iter().flat_map(|old| &old.items);
+            let before = before.clone().find(|before| before.key == known.key);
+            let before = before.map_or(&[][..], |before| &before.needs);
+            // They are only written again if there is another one.
+            if shown.change == Change::Same && before != known.needs {
+                shown.change = Change::Changed;
+                shown.previous = Some(PreviousItem {
+                    command: shown.command.clone(),
+                    folder: shown.folder.clone(),
+                    port: shown.port,
+                    needs: Vec::new(),
+                });
+            }
+            if let Some(previous) = &mut shown.previous {
+                let items = old.as_ref().map_or(&[][..], |old| &old.items);
+                previous.needs = names_of(&self.services, items, before);
+            }
+        }
+        for known in &new.items {
+            let mut targets = built.targets.iter();
+            if targets.any(|(_, target)| self.is_same(&known.target, target)) {
+                continue;
+            }
+            let needs = names_of(&built.services, &new.items, &known.needs);
+            let other = match &known.target {
+                ItemTarget::Service { service_id } => {
+                    let mut services = built.services.iter();
+                    let Some(service) = services.find(|service| service.id == *service_id) else {
+                        continue;
+                    };
+                    RequestedItem {
+                        kind: ItemKind::Service,
+                        name: service.name.clone(),
+                        folder: full_folder(&built.projects, service),
+                        command: Some(service.command.clone()),
+                        port: service.port,
+                        files: Vec::new(),
+                        needs,
+                        change: Change::Same,
+                        previous: None,
+                        restarts: false,
+                    }
+                }
+                ItemTarget::Container {
+                    folder,
+                    files,
+                    service,
+                } => RequestedItem {
+                    kind: ItemKind::Container,
+                    name: service.clone(),
+                    folder: folder.clone(),
+                    command: None,
+                    port: None,
+                    files: files.clone(),
+                    needs,
+                    change: Change::Same,
+                    previous: None,
+                    restarts: false,
+                },
+            };
+            built.others.push(other);
         }
         let change = match &old {
             None => Change::New,
@@ -508,7 +635,18 @@ impl State {
                 continue;
             }
             match self.build(&ticket.wanted) {
-                Ok(built) => listed.push(show(ticket, &built)),
+                Ok(built) => {
+                    let mut before = self.requests.listed.iter();
+                    let before = before.find(|request| request.id == ticket.id);
+                    let revision = before.map(|request| request.revision.clone());
+                    let mut request = show(ticket, &built, revision.unwrap_or_default());
+                    if before != Some(&request) {
+                        // Not made from the content, which the agent chooses. Without
+                        // one it cannot be accepted.
+                        request.revision = random_key().unwrap_or_default();
+                    }
+                    listed.push(request);
+                }
                 Err(reason) => ticket.phase = Phase::Ended(json!({"cancelled": reason.en})),
             }
         }
@@ -833,7 +971,7 @@ fn with_detail(mut item: Value, detail: Option<Text>) -> Value {
     item
 }
 
-fn show(ticket: &Ticket, built: &Built) -> ServiceRequest {
+fn show(ticket: &Ticket, built: &Built, revision: String) -> ServiceRequest {
     let environment = ticket.wanted.environment.clone();
     ServiceRequest {
         id: ticket.id.clone(),
@@ -842,11 +980,13 @@ fn show(ticket: &Ticket, built: &Built) -> ServiceRequest {
         environment,
         environment_change: built.environment.as_ref().map(|(_, change)| *change),
         items: built.items.clone(),
+        others: built.others.clone(),
         new_projects: built
             .added
             .iter()
             .map(|project| project.path.clone())
             .collect(),
+        revision,
     }
 }
 
@@ -872,6 +1012,15 @@ impl Registry {
                 reply.ok(json!({"off": true}));
                 return Ok(());
             }
+        }
+        // Without a window nobody follows the containers.
+        let is_blind = {
+            let state = lock(self);
+            state.may_show_containers() && !state.sees_containers() && state.clients.is_empty()
+        };
+        if is_blind && !matches!(&*asked.verb, "apply" | "wait") {
+            // Without an answer, what is known is all that there is.
+            let _ = self.look_at_containers(&self.docker.token()).await;
         }
         let name = asked.name.as_deref();
         let answer = match &*asked.verb {
@@ -966,11 +1115,29 @@ impl Registry {
     fn start_built(self: &std::sync::Arc<Self>, state: &mut State, id: &str, built: &Built) {
         let session = state.requests.tickets.iter().find(|each| each.id == id);
         let session = session.map(|ticket| ticket.session);
-        let services = built.items.iter().zip(&built.targets);
-        let services = services.filter_map(|(item, (_, target))| match target {
-            ItemTarget::Service { service_id } => Some((service_id, item.restarts)),
-            ItemTarget::Container { .. } => None,
-        });
+        let vetted = &mut state.requests.vetted;
+        for (item, (_, target)) in built.items.iter().zip(&built.targets) {
+            match target {
+                ItemTarget::Service { service_id } => {
+                    let (id, folder) = (service_id.clone(), item.folder.clone());
+                    vetted.services.insert(id, folder);
+                }
+                ItemTarget::Container { folder, files, .. } => {
+                    vetted.containers.insert((folder.clone(), files.clone()));
+                }
+            }
+        }
+        let services = built.targets.iter();
+        let services: Vec<_> = services
+            .filter_map(|(_, target)| match target {
+                // Somebody may have started it since it was shown.
+                ItemTarget::Service { service_id } => {
+                    let changes = built.replaced.contains(service_id);
+                    Some((service_id, changes && state.runs(service_id)))
+                }
+                ItemTarget::Container { .. } => None,
+            })
+            .collect();
         let environment = built.environment.as_ref().map(|(id, _)| id.clone());
         for (service, restarts) in services {
             // The environment starts the others in their order.
@@ -1091,7 +1258,7 @@ impl Registry {
                          authorize it."
                     )));
                 }
-                let verb = if restart { "restart" } else { "start" };
+                let verb = if restart { Verb::Restart } else { Verb::Start };
                 self.act_for_agent(name, *found, verb).await
             }
         }
@@ -1116,7 +1283,7 @@ impl Registry {
                     .map_err(|failure| refuse(in_english(&failure).en))?;
                 Ok(json!({"name": name, "state": "stopping"}))
             }
-            Named::Container(found) => self.act_for_agent(name, *found, "stop").await,
+            Named::Container(found) => self.act_for_agent(name, *found, Verb::Stop).await,
         }
     }
 
@@ -1124,25 +1291,17 @@ impl Registry {
         self: &std::sync::Arc<Self>,
         name: String,
         found: Found,
-        verb: &'static str,
+        verb: Verb,
     ) -> Result<Value> {
         let id = found.container.id.clone();
-        if verb == "start" && found.container.state == ContainerState::Running {
+        if matches!(verb, Verb::Start) && found.container.state == ContainerState::Running {
             return Ok(json!({"name": name, "state": "running"}));
         }
         let registry = self.clone();
-        let acting = tokio::spawn(async move {
-            if verb != "start" {
-                lock(&registry).expect_stopped(&id);
-            }
-            let acted = registry.docker.act(&[verb, &found.docker]).await;
-            if verb != "stop" || acted.is_err() {
-                lock(&registry).expect_running(&id);
-            }
-            acted
-        });
+        let acting =
+            tokio::spawn(async move { registry.change_container(&id, &found.docker, verb).await });
         let (before, after) = match verb {
-            "stop" => ("stopping", "stopped"),
+            Verb::Stop => ("stopping", "stopped"),
             _ => ("starting", "running"),
         };
         match tokio::time::timeout(ACT_LIMIT, acting).await {
@@ -1196,8 +1355,15 @@ impl Registry {
         reply: &Reply<'_>,
         params: Value,
     ) -> Result<()> {
-        let AnswerRequest { id, accept } = parse(params)?;
+        let AnswerRequest {
+            id,
+            accept,
+            revision,
+        } = parse(params)?;
         let _saving = self.saving.lock().await;
+        if accept {
+            self.check_folders(&id).await?;
+        }
         let (built, old) = {
             let mut state = lock(self);
             if state.shutting_down {
@@ -1221,9 +1387,14 @@ impl Registry {
             }
             let built = state.build(&state.requests.tickets[at].wanted);
             let built = built.map_err(|failure| invalid(failure.pt))?;
-            // Never something else than what the person was shown.
+            // Never something else than what the person was looking at.
             let ticket = &state.requests.tickets[at];
-            if !state.requests.listed.contains(&show(ticket, &built)) {
+            let revision = revision.filter(|revision| !revision.is_empty());
+            let is_shown = revision.is_some_and(|revision| {
+                let request = show(ticket, &built, revision);
+                state.requests.listed.contains(&request)
+            });
+            if !is_shown {
                 state.mind_requests();
                 return Err(error(
                     "request_changed",
@@ -1282,6 +1453,39 @@ impl Registry {
         self.mind_environments(&mut state);
         state.refresh_containers();
         reply.ok(json!({}));
+        Ok(())
+    }
+
+    /// The person was shown the real paths, which may have links by now. The
+    /// request is then over: it is about something else.
+    async fn check_folders(&self, id: &str) -> Result<()> {
+        let items = {
+            let state = lock(self);
+            let mut tickets = state.requests.tickets.iter();
+            let ticket = tickets.find(|each| each.id == id && matches!(each.phase, Phase::Asking));
+            ticket.ok_or_else(no_request)?.wanted.items.clone()
+        };
+        for item in items {
+            let files = match &item.what {
+                What::Container { files } => &files[..],
+                What::Service { .. } => &[],
+            };
+            if stays(&item.folder, files).await {
+                continue;
+            }
+            let mut state = lock(self);
+            let name = &item.name;
+            let reason = format!("The folder of {name} leads elsewhere now. Send it again.");
+            let mut tickets = state.requests.tickets.iter_mut();
+            if let Some(ticket) = tickets.find(|each| each.id == id) {
+                ticket.phase = Phase::Ended(json!({"cancelled": reason}));
+            }
+            state.mind_requests();
+            return Err(error(
+                "request_changed",
+                format!("A pasta de {name} agora leva a outro lugar. O pedido foi cancelado."),
+            ));
+        }
         Ok(())
     }
 

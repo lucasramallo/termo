@@ -190,6 +190,9 @@ enum Step {
         code: Option<String>,
         /// It may still run.
         runs: bool,
+        /// It was to stop. If it does not run either, nobody could look at it.
+        #[serde(default)]
+        stops: bool,
     },
     Blocked {
         detail: Text,
@@ -212,6 +215,7 @@ impl Step {
             detail,
             code: None,
             runs: false,
+            stops: false,
         }
     }
 }
@@ -477,6 +481,9 @@ impl State {
             return problem.map_or(Real::Down, |problem| Real::Broken(problem.clone()));
         };
         let container = &found.container;
+        if container.state.is_active() && self.is_ending(&container.id) {
+            return Real::Ending;
+        }
         match (container.state, container.health) {
             (ContainerState::Exited, _) => {
                 let clean = container
@@ -531,9 +538,15 @@ impl State {
         for item in &environment.items {
             let real = self.real(&item.target, run.on);
             let past = match run.step(&item.key) {
+                // Until something else is known about it.
+                Step::Failed {
+                    stops: true, runs, ..
+                } => self.sees_containers() && (!runs || real.is_down()),
                 Step::Failed { runs: true, .. } => !matches!(real, Real::Coming | Real::Unwell),
                 Step::Failed { .. } | Step::Blocked { .. } => !real.is_down(),
-                Step::Kept { .. } => real.is_down(),
+                Step::Kept { .. } => {
+                    real.is_down() && self.user_of(&item.target, &environment.id).is_none()
+                }
                 Step::Finished => real != Real::Down,
                 _ => false,
             };
@@ -587,6 +600,7 @@ impl State {
                             detail: self.too_late(item, &real),
                             code: Some("timeout".into()),
                             runs: true,
+                            stops: false,
                         }
                     }
                     Real::Up if !fresh || at.elapsed() >= SETTLE || self.tells_health(item) => {
@@ -598,6 +612,7 @@ impl State {
                         detail: self.too_late(item, &real),
                         code: Some("timeout".into()),
                         runs: true,
+                        stops: false,
                     },
                     Real::Ending => continue,
                     Real::Down if self.has_finished(run, item, &real) => Step::Finished,
@@ -728,7 +743,12 @@ impl State {
             let real = self.real(&item.target, false);
             let next = match run.step(&item.key) {
                 Step::Leaving if run.busy.contains(&item.key) => continue,
-                Step::Leaving if real.is_down() => Step::Done,
+                // What is known of a container may be old: its task looks first.
+                Step::Leaving
+                    if real.is_down() && matches!(item.target, ItemTarget::Service { .. }) =>
+                {
+                    Step::Done
+                }
                 Step::Leaving => {
                     let mut others = environment.items.iter();
                     let needed = others.any(|other| {
@@ -739,13 +759,28 @@ impl State {
                         continue;
                     }
                     match &item.target {
-                        ItemTarget::Service { service_id } => self.stop_service(service_id),
+                        ItemTarget::Service { service_id } => {
+                            // Somebody may have begun to use it since.
+                            if let Some(detail) = self.kept(environment, run, item) {
+                                Step::Kept { detail }
+                            } else {
+                                self.stop_service(service_id);
+                                Step::Stopping
+                            }
+                        }
                         target => {
-                            let what = What::StopContainer(target.clone());
-                            tasks.push(run.task(environment, item, what));
+                            // It may be long until the other one lets it be looked at.
+                            let kept = self.sees_containers();
+                            let kept = kept.then(|| self.kept(environment, run, item));
+                            if let Some(detail) = kept.flatten() {
+                                Step::Kept { detail }
+                            } else {
+                                let what = What::StopContainer(target.clone());
+                                tasks.push(run.task(environment, item, what));
+                                Step::Stopping
+                            }
                         }
                     }
-                    Step::Stopping
                 }
                 // One that runs again was started by somebody.
                 Step::Stopping
@@ -770,8 +805,13 @@ impl State {
                 Phase::Starting => true,
                 Phase::Stopping => false,
                 Phase::Idle => {
-                    let mut items = environment.items.iter();
-                    run.on && items.any(|item| !self.real(&item.target, true).is_down())
+                    let runs = |item: &EnvironmentItem| {
+                        let is_container = matches!(item.target, ItemTarget::Container { .. });
+                        !self.real(&item.target, true).is_down()
+                            // It may be, for all that is known.
+                            || is_container && !self.sees_containers()
+                    };
+                    run.on && environment.items.iter().any(runs)
                 }
             });
             in_use && environment.id != except
@@ -783,40 +823,68 @@ impl State {
         users.next().map(|environment| environment.name)
     }
 
-    /// The steps to stop it, which leave out what another one uses.
+    /// Why an item that is about to stop is not to, if there is a reason: another
+    /// environment uses it, or something here that needs it and goes on running.
+    /// Those that need it were decided before.
+    fn kept(&self, environment: &Environment, run: &Run, item: &EnvironmentItem) -> Option<Text> {
+        if let Some(user) = self.user_of(&item.target, &environment.id) {
+            return Some(say(
+                format!("Em uso pelo ambiente {user}."),
+                format!("In use by the environment {user}."),
+            ));
+        }
+        let mut others = environment.items.iter();
+        let other = others.find(|other| {
+            other.needs.contains(&item.key) && matches!(run.step(&other.key), Step::Kept { .. })
+        })?;
+        let name = self.item_name(other);
+        Some(match self.user_behind(environment, other) {
+            Some(user) => say(
+                format!("{name} precisa dele e está em uso pelo ambiente {user}."),
+                format!("{name} needs it, and is in use by the environment {user}."),
+            ),
+            None => say(
+                format!("{name} precisa dele e continua rodando."),
+                format!("{name} needs it, and goes on running."),
+            ),
+        })
+    }
+
+    /// Who uses an item, or else something that needs it.
+    fn user_behind(&self, environment: &Environment, item: &EnvironmentItem) -> Option<String> {
+        self.user_of(&item.target, &environment.id).or_else(|| {
+            let others = environment.items.iter();
+            let mut others = others.filter(|other| other.needs.contains(&item.key));
+            others.find_map(|other| self.user_behind(environment, other))
+        })
+    }
+
+    /// The steps to stop it, which already leave out what another one uses. It is
+    /// looked at again before each one stops.
     fn steps_to_stop(&self, environment: &Environment) -> BTreeMap<String, Step> {
-        let mut steps: BTreeMap<String, Step> = BTreeMap::new();
-        let mut kept = Vec::new();
-        for item in &environment.items {
-            steps.insert(item.key.clone(), Step::Leaving);
-            if self.real(&item.target, false).is_down() {
-                continue;
-            }
-            if let Some(user) = self.user_of(&item.target, &environment.id) {
-                let detail = say(
-                    format!("Em uso pelo ambiente {user}."),
-                    format!("In use by the environment {user}."),
-                );
-                steps.insert(item.key.clone(), Step::Kept { detail });
-                kept.push((item, user));
-            }
+        let mut run = Run::default();
+        let steps = environment.items.iter();
+        run.steps = steps
+            .map(|item| (item.key.clone(), Step::Leaving))
+            .collect();
+        loop {
+            let mut items = environment.items.iter();
+            let found = items.find_map(|item| {
+                let is_known = match item.target {
+                    ItemTarget::Service { .. } => true,
+                    ItemTarget::Container { .. } => self.sees_containers(),
+                };
+                let stays = is_known
+                    && run.step(&item.key) == Step::Leaving
+                    && !self.real(&item.target, false).is_down();
+                let detail = stays.then(|| self.kept(environment, &run, item))??;
+                Some((item.key.clone(), Step::Kept { detail }))
+            });
+            let Some((key, step)) = found else {
+                return run.steps;
+            };
+            run.steps.insert(key, step);
         }
-        // What goes on running still needs these.
-        while let Some((item, user)) = kept.pop() {
-            for needed in &environment.items {
-                let is_needed = item.needs.contains(&needed.key);
-                if is_needed && steps.get(&needed.key) == Some(&Step::Leaving) {
-                    let name = self.item_name(item);
-                    let detail = say(
-                        format!("{name} precisa dele e está em uso pelo ambiente {user}."),
-                        format!("{name} needs it, and is in use by the environment {user}."),
-                    );
-                    steps.insert(needed.key.clone(), Step::Kept { detail });
-                    kept.push((needed, user.clone()));
-                }
-            }
-        }
-        steps
     }
 
     /// Of all the environments.
@@ -976,6 +1044,7 @@ pub(super) fn in_english(failure: &RpcError) -> Text {
         "invalid_params" => "The folder is outside of the project.".to_owned(),
         "not_found" => "It does not exist anymore.".to_owned(),
         "service_stopped" => "It was stopped before it started.".to_owned(),
+        "folder_moved" => "Its folder leads elsewhere now.".to_owned(),
         _ => failure.message.clone(),
     };
     say(&*failure.message, en)
@@ -1053,6 +1122,23 @@ fn who_has(
     ))
 }
 
+/// Whether these still are the real paths, as they were when the person saw them.
+pub(super) async fn stays(folder: &str, files: &[String]) -> bool {
+    let paths: Vec<String> = files.iter().cloned().chain([folder.to_owned()]).collect();
+    let look = move || {
+        let mut paths = paths.iter();
+        paths.all(|path| real_path(Path::new(path)) == *path)
+    };
+    blocking(look).await.unwrap_or(false)
+}
+
+fn moved(folder: &str) -> Text {
+    say(
+        format!("A pasta {folder} agora leva a outro lugar."),
+        format!("The folder {folder} leads elsewhere now."),
+    )
+}
+
 fn full_paths(folder: &str, files: &[String]) -> Vec<String> {
     let files = files.iter().map(|file| Path::new(folder).join(file));
     files
@@ -1111,21 +1197,24 @@ impl Registry {
     }
 
     async fn run_task(self: Arc<Self>, task: Task) {
-        let result = match &task.what {
-            What::StartService(service) => return self.launch_item(&task, service).await,
-            What::StartContainer(target) => self.start_item(&task, target).await,
-            What::StopContainer(target) => self.stop_item(target).await,
+        let failed = |detail, runs, stops| Step::Failed {
+            detail,
+            code: Some("docker_failed".into()),
+            runs,
+            stops,
         };
-        let step = match (result, &task.what) {
-            (Err(detail), what) => Step::Failed {
-                detail,
-                code: Some("docker_failed".into()),
-                runs: matches!(what, What::StopContainer(_)),
+        let step = match &task.what {
+            What::StartService(service) => return self.launch_item(&task, service).await,
+            What::StartContainer(target) => match self.start_item(&task, target).await {
+                Ok(()) => Step::Started {
+                    at: Instant::now(),
+                    fresh: true,
+                },
+                Err(detail) => failed(detail, false, false),
             },
-            (Ok(()), What::StopContainer(_)) => Step::Done,
-            (Ok(()), _) => Step::Started {
-                at: Instant::now(),
-                fresh: true,
+            What::StopContainer(target) => match self.stop_item(&task, target).await {
+                Ok(step) => step,
+                Err((detail, runs)) => failed(detail, runs, true),
             },
         };
         let mut state = lock(&self.state);
@@ -1179,6 +1268,7 @@ impl Registry {
                 detail,
                 code: Some("port_in_use".into()),
                 runs: false,
+                stops: false,
             },
             _ => {
                 let last = state.service_entry(service);
@@ -1196,7 +1286,7 @@ impl Registry {
     }
 
     /// Asks Docker for the containers, and tells everybody.
-    async fn look_at_containers(&self, stop: &CancellationToken) -> Result<(), Text> {
+    pub(super) async fn look_at_containers(&self, stop: &CancellationToken) -> Result<(), Text> {
         let known = self.docker.list(stop).await;
         let known = known.map_err(|failure| failure.text())?;
         lock(&self.state).know_containers(known);
@@ -1223,6 +1313,10 @@ impl Registry {
         };
         let stop = &task.cancel;
         or_cancelled(stop, self.docker.settled()).await?;
+        let vetted = lock(&self.state).is_vetted(folder, files);
+        if vetted && !stays(folder, files).await {
+            return Err(moved(folder));
+        }
         let (place, own) = {
             let mut state = lock(&self.state);
             let place = state.place(folder, files);
@@ -1328,6 +1422,45 @@ impl Registry {
             folder,
             files: &files,
         };
+        // Not even if the file changed, and it would change what they share.
+        let others = sibling.as_ref().is_some_and(|sibling| {
+            let state = lock(&self.state);
+            let mut known = state.known_containers().iter();
+            known.any(|found| {
+                found.container.compose_project == sibling.container.compose_project
+                    && found.container.state.is_active()
+            })
+        });
+        if others {
+            let harm = self.docker.harm_of_up(&source, service, &task.cancel);
+            let harm = harm.await.map_err(|failure| failure.text())?;
+            let Some(harm) = harm else {
+                return Err(say(
+                    format!(
+                        "O Compose instalado não consegue verificar se iniciar {service} mexeria \
+                         no que está rodando. Atualize o Compose ou crie o contêiner à mão."
+                    ),
+                    format!(
+                        "The installed Compose cannot check whether starting {service} would \
+                         touch what is running. Update Compose, or create the container by hand."
+                    ),
+                ));
+            };
+            if !harm.is_empty() {
+                let harm = harm.into_iter().collect::<Vec<_>>().join(", ");
+                return Err(say(
+                    format!(
+                        "O arquivo do Compose mudou, e criar {service} pararia ou refaria: \
+                         {harm}. Aplique a mudança com o Compose no projeto inteiro antes."
+                    ),
+                    format!(
+                        "The Compose file changed, and creating {service} would stop or \
+                         recreate: {harm}. Apply the change to the whole project with Compose \
+                         first."
+                    ),
+                ));
+            }
+        }
         let said = |line: &str| {
             if let Some(downloading) = is_downloading(line) {
                 let note = downloading.then(|| say("Baixando a imagem.", "Downloading the image."));
@@ -1350,14 +1483,19 @@ impl Registry {
         }
     }
 
-    async fn stop_item(self: &Arc<Self>, target: &ItemTarget) -> Result<(), Text> {
+    /// Returns where the item is then. A failure tells whether it was running.
+    async fn stop_item(
+        self: &Arc<Self>,
+        task: &Task,
+        target: &ItemTarget,
+    ) -> Result<Step, (Text, bool)> {
         let ItemTarget::Container {
             folder,
             files,
             service,
         } = target
         else {
-            return Ok(());
+            return Ok(Step::Done);
         };
         self.docker.settled().await;
         let own = {
@@ -1367,21 +1505,31 @@ impl Registry {
         };
         let _own = own.lock().await;
         let stop = self.docker.token();
-        self.look_at_containers(&stop).await?;
-        let project = {
+        let known = self.docker.list(&stop).await;
+        let known = known.map_err(|failure| (failure.text(), false))?;
+        let container = {
             let mut state = lock(&self.state);
+            state.know_containers(known);
             let found = state.found(target).map(|found| found.container.clone());
             let Some(container) = found.filter(|container| container.state.is_active()) else {
-                return Ok(());
+                return Ok(Step::Done);
             };
-            state.expect_stopped(&container.id);
-            container.compose_project
+            // From here on nobody takes it as running until it stopped.
+            let kept = state.kept_now(&task.environment, &task.key);
+            if let Some(detail) = kept {
+                return Ok(Step::Kept { detail });
+            }
+            state.begin_end(&container.id);
+            container
         };
         // The name of the project is enough, even if the files are gone.
-        let args = ["compose", "-p", &project, "stop", service];
+        let args = ["compose", "-p", &container.compose_project, "stop", service];
         let stopped = self.docker.act(&args).await;
-        stopped.map_err(|failure| failure.text())?;
-        self.look_at_containers(&stop).await
+        let looked = self.look_at_containers(&stop).await;
+        lock(&self.state).ended(&container.id);
+        stopped.map_err(|failure| (failure.text(), true))?;
+        looked.map_err(|detail| (detail, false))?;
+        Ok(Step::Done)
     }
 
     /// Finds out when the services of the environments are ready.
@@ -1502,6 +1650,7 @@ impl Registry {
 
         let mut state = lock(&self.state);
         // Nothing else changes them while `saving` is held.
+        state.forget_vetted(&new);
         state.change_environments(all, places);
         self.mind_environments(&mut state);
         state.refresh_containers();
@@ -1665,6 +1814,21 @@ impl Registry {
         }
         self.mind_environments(state);
         state.refresh_containers();
+        let ending = state.all_ending();
+        if !ending.is_empty() {
+            let registry = self.clone();
+            let process = self.processes.enter();
+            tokio::spawn(async move {
+                let _process = process;
+                registry.docker.settled().await;
+                let _ = registry.look_at_containers(&registry.docker.token()).await;
+                let mut state = lock(&registry.state);
+                for container in ending {
+                    state.ended(&container);
+                }
+                registry.mind_environments(&mut state);
+            });
+        }
     }
 }
 
@@ -1709,6 +1873,13 @@ impl State {
         let mut all = self.environments().into_iter();
         all.find(|environment| environment.id == id)
             .ok_or_else(no_environment)
+    }
+
+    fn kept_now(&self, environment: &str, key: &str) -> Option<Text> {
+        let environment = self.environment(environment).ok()?;
+        let run = self.environments.runs.get(&environment.id)?;
+        let item = environment.items.iter().find(|item| item.key == key)?;
+        self.kept(&environment, run, item)
     }
 
     pub(super) fn check_idle(&self, id: &str) -> Result<()> {

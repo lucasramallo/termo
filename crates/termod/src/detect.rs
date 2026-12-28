@@ -11,7 +11,7 @@ use std::path::Path;
 
 use rustix::process::Pid;
 
-use crate::agent::is_hidden;
+use crate::ask;
 use crate::members::{Member, Process, Table};
 use crate::monitor;
 
@@ -19,6 +19,8 @@ use crate::monitor;
 const MAX_COMMAND: usize = 1000;
 
 const MAX_NAME: usize = 40;
+
+const MAX_TITLE: usize = 80;
 
 /// Those that are not from a session are read again after this many looks, as
 /// another one could have the same pid by then.
@@ -43,7 +45,9 @@ pub struct Server {
     pub members: Vec<Member>,
     pub ports: BTreeSet<u16>,
     pub name: String,
-    pub command: String,
+    /// See [`crate::protocol::Detected`].
+    pub command: Option<String>,
+    pub title: String,
     pub folder: String,
 }
 
@@ -77,7 +81,7 @@ pub struct Scanner {
     others: HashSet<i32>,
     looks: u32,
     /// Neither the command nor the folder of one is looked at twice.
-    known: HashMap<Member, (String, String, String)>,
+    known: HashMap<Member, (Described, String)>,
 }
 
 impl Scanner {
@@ -115,11 +119,28 @@ impl Scanner {
         let mut ports = monitor::ports_of(&pids);
         ports.retain(|_, ports| !ports.is_empty());
         if !ports.is_empty() {
-            self.group(&outside, &ports, &mut found);
+            let programs = |pid: &i32| Some((*pid, program_name(*pid)?.to_lowercase()));
+            let programs: BTreeMap<_, _> = pids.iter().filter_map(programs).collect();
+            let agents = origins.iter().filter_map(|origin| origin.agent);
+            let limits: BTreeSet<i32> = programs
+                .iter()
+                .filter(|(pid, program)| has_others(program) || is_agent(&system::args(**pid)))
+                .map(|(pid, _)| *pid)
+                .chain(agents)
+                .collect();
+            ports.retain(|pid, _| is_left(*pid, &outside, &limits));
+            self.group(&outside, &ports, &limits, &mut found);
         }
         for origin in origins {
             if let Some(agent) = origin.agent {
-                let tasks = tasks_of(agent, &outside, &found.servers);
+                let tasks = tasks_of(agent, &outside, &ports, |pid, children| {
+                    let args = system::args(pid);
+                    let is_next_server =
+                        |pid: &i32| program_name(*pid).as_deref() == Some("next-server");
+                    let may = may_only_wait(&args)
+                        || is_next(&args) && children.iter().all(is_next_server);
+                    may && system::is_waiting(pid, children)
+                });
                 found.tasks.insert(origin.session, tasks);
             }
         }
@@ -163,11 +184,13 @@ impl Scanner {
         &mut self,
         outside: &BTreeMap<i32, (u32, Process)>,
         ports: &BTreeMap<i32, BTreeSet<u16>>,
+        limits: &BTreeSet<i32>,
         found: &mut Found,
     ) {
+        let above = above(limits, outside);
         let mut tops: BTreeMap<i32, BTreeSet<u16>> = BTreeMap::new();
         for (pid, ports) in ports {
-            let top = top_of(*pid, outside, |pid| is_wrapper(&system::args(pid)));
+            let top = top_of(*pid, outside, &above, runs_text);
             tops.entry(top).or_default().extend(ports);
         }
         let mut known = HashMap::new();
@@ -184,14 +207,20 @@ impl Scanner {
             let key = (pid, process.started);
             let told = self.known.remove(&key).or_else(|| {
                 let folder = system::folder(top)?;
-                let (name, command) = describe(&system::args(top), &folder)?;
-                Some((name, command, folder))
+                let args = system::args(top);
+                let is_real = args.first().is_some_and(|name| system::runs_as(top, name));
+                Some((describe(&args, is_real, &folder)?, folder))
             });
             // It ended since.
-            let Some((name, command, folder)) = told else {
+            let Some((described, folder)) = told else {
                 continue;
             };
-            known.insert(key, (name.clone(), command.clone(), folder.clone()));
+            known.insert(key, (described.clone(), folder.clone()));
+            let Described {
+                name,
+                command,
+                title,
+            } = described;
             found.servers.push(Server {
                 session,
                 top: key,
@@ -199,6 +228,7 @@ impl Scanner {
                 ports,
                 name,
                 command,
+                title,
                 folder,
             });
         }
@@ -225,49 +255,155 @@ fn descendants(top: i32, parents: impl Iterator<Item = (i32, i32)>) -> BTreeSet<
     }
 }
 
-/// The first of those above a process, or itself, that is not only the shell that
-/// the agent, or another program, ran a command with.
-fn top_of(
-    pid: i32,
-    outside: &BTreeMap<i32, (u32, Process)>,
-    is_wrapper: impl Fn(i32) -> bool,
-) -> i32 {
+type Outside = BTreeMap<i32, (u32, Process)>;
+
+/// A process and those above it in the same session of the system, from the closest.
+/// What an agent runs is in one of its own, and so is what another agent below it
+/// runs, or each window of a terminal multiplexer.
+fn path_of(pid: i32, outside: &Outside) -> Vec<i32> {
     let mut path = vec![pid];
     while let Some((session, process)) = outside.get(&path[path.len() - 1])
-        && let Some((above, _)) = outside.get(&process.parent)
+        && let Some((above, parent)) = outside.get(&process.parent)
         && above == session
+        && parent.session == process.session
         && !path.contains(&process.parent)
     {
         path.push(process.parent);
     }
+    path
+}
+
+/// These and all that is above them.
+fn above(pids: &BTreeSet<i32>, outside: &Outside) -> BTreeSet<i32> {
+    let mut found = BTreeSet::new();
+    for pid in pids {
+        let mut pid = *pid;
+        while found.insert(pid)
+            && let Some((_, process)) = outside.get(&pid)
+        {
+            pid = process.parent;
+        }
+    }
+    found
+}
+
+/// Whether a server is on its own, and not in a terminal nor a tool of an agent, or
+/// of something else that holds others.
+fn is_left(pid: i32, outside: &Outside, limits: &BTreeSet<i32>) -> bool {
+    let is_shown = outside
+        .get(&pid)
+        .is_none_or(|(_, process)| process.has_terminal);
+    !is_shown && !path_of(pid, outside).iter().any(|pid| limits.contains(pid))
+}
+
+/// The first of those above a process, or itself, that is not only the shell that
+/// the agent, or another program, ran a command with. Never one of `avoid`.
+fn top_of(
+    pid: i32,
+    outside: &Outside,
+    avoid: &BTreeSet<i32>,
+    is_wrapper: impl Fn(i32) -> bool,
+) -> i32 {
+    let mut path = path_of(pid, outside);
+    let end = path[1..].iter().position(|pid| avoid.contains(pid));
+    path.truncate(end.map_or(path.len(), |end| end + 1));
     while path.len() > 1 && is_wrapper(path[path.len() - 1]) {
         path.pop();
     }
     path[path.len() - 1]
 }
 
-fn tasks_of(agent: i32, outside: &BTreeMap<i32, (u32, Process)>, servers: &[Server]) -> Tasks {
-    let serving: BTreeSet<i32> = servers
-        .iter()
-        .flat_map(|server| &server.members)
-        .map(|(pid, _)| pid.as_raw_nonzero().get())
-        .collect();
-    let tasks = outside.iter().filter(|(_, (_, p))| p.parent == agent);
-    let tasks: Vec<i32> = tasks.map(|(pid, _)| *pid).collect();
-    let only_servers = tasks.iter().all(|task| {
-        let parents = || outside.iter().map(|(pid, (_, p))| (*pid, p.parent));
-        let all = descendants(*task, parents());
-        all.iter().any(|pid| serving.contains(pid))
-            && all.iter().all(|pid| {
-                // A shell is only waiting if all that it does is that.
-                let waits = || parents().any(|(_, parent)| parent == *pid);
-                serving.contains(pid) || (waits() && is_wrapper(&system::args(*pid)))
-            })
-    });
+/// Whether nothing goes on in a process but servers: it is one, whatever is below
+/// it, or it only waits for some.
+fn only_serves(
+    pid: i32,
+    children: &BTreeMap<i32, Vec<i32>>,
+    is_server: &impl Fn(i32) -> bool,
+    only_waits: &impl Fn(i32, &[i32]) -> bool,
+) -> bool {
+    is_server(pid)
+        || children.get(&pid).is_some_and(|below| {
+            let mut each = below.iter();
+            each.all(|pid| only_serves(*pid, children, is_server, only_waits))
+                && only_waits(pid, below)
+        })
+}
+
+fn tasks_of(
+    agent: i32,
+    outside: &Outside,
+    ports: &BTreeMap<i32, BTreeSet<u16>>,
+    only_waits: impl Fn(i32, &[i32]) -> bool,
+) -> Tasks {
+    let mut children: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+    for (pid, (_, process)) in outside {
+        children.entry(process.parent).or_default().push(*pid);
+    }
+    let tasks = children.get(&agent).map_or(&[][..], Vec::as_slice);
+    let is_server = |pid| ports.contains_key(&pid);
+    let mut each = tasks.iter();
+    let only_servers = each.all(|task| only_serves(*task, &children, &is_server, &only_waits));
     Tasks {
         count: tasks.len(),
         only_servers: only_servers && !tasks.is_empty(),
     }
+}
+
+/// Programs that hold what has nothing to do with each other.
+fn has_others(program: &str) -> bool {
+    matches!(
+        program,
+        "tmux" | "tmate" | "screen" | "zellij" | "dtach" | "abduco" | "termod"
+    )
+}
+
+fn is_agent(args: &[String]) -> bool {
+    let program = program_of(args);
+    let is_known = matches!(
+        program.as_deref(),
+        Some("claude" | "codex" | "gemini" | "opencode" | "aider" | "cursor-agent" | "copilot")
+    );
+    let mut paths = args.iter().take(2);
+    is_known
+        || paths.any(|path| {
+            let places = [
+                "/@anthropic-ai/claude-code/",
+                "/claude/versions/",
+                "/@openai/codex",
+            ];
+            places.iter().any(|place| path.contains(place))
+        })
+}
+
+/// Shells, and what runs a script of the project and has nothing else to do until it
+/// ends.
+fn may_only_wait(args: &[String]) -> bool {
+    let is_shell = args
+        .first()
+        .is_some_and(|shell| crate::process::is_shell(base(shell)));
+    is_shell
+        || words_of(args).is_some_and(|(words, _)| {
+            let runners = ["npm", "npx", "yarn", "pnpm", "make"];
+            words
+                .first()
+                .is_some_and(|word| runners.contains(&base(word)))
+        })
+}
+
+/// The program that runs the server of Next, which has a title of its own, and does
+/// nothing else. Other programs that start servers may be doing more.
+fn is_next(args: &[String]) -> bool {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match &args[..] {
+        [node, rest @ ..] if base(node) == "node" => rest,
+        all => all,
+    };
+    matches!(args, [next, "dev" | "start", ..] if base(next) == "next")
+}
+
+/// See [`is_wrapper`].
+pub fn runs_text(pid: i32) -> bool {
+    is_wrapper(&system::args(pid))
 }
 
 /// Whether it is a shell that was given a command as text.
@@ -317,7 +453,10 @@ fn words_of(args: &[String]) -> Option<(Vec<&str>, bool)> {
 }
 
 fn visible(text: &str, max: usize) -> String {
-    let shown = text.chars().map(|c| if is_hidden(c) { ' ' } else { c });
+    let shown = text.chars().map(|c| {
+        let shows = ask::shows_as_it_is(c.encode_utf8(&mut [0; 4]));
+        if shows { c } else { ' ' }
+    });
     let shown: String = shown.collect();
     let shown = shown.trim();
     if shown.chars().count() <= max {
@@ -326,25 +465,72 @@ fn visible(text: &str, max: usize) -> String {
     shown.chars().take(max - 1).chain(['…']).collect()
 }
 
-/// The name and the command that a person would give it. The command only has what
-/// can be seen, but may be cut: the person looks at it before it runs again.
-fn describe(args: &[String], folder: &str) -> Option<(String, String)> {
+/// How a server is told to the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Described {
+    name: String,
+    command: Option<String>,
+    title: String,
+}
+
+/// `is_real` tells that the first argument is the program that runs.
+fn describe(args: &[String], is_real: bool, folder: &str) -> Option<Described> {
     let (words, is_title) = words_of(args)?;
-    let command: Vec<String> = words
-        .iter()
-        .map(|word| {
-            if is_title {
-                (*word).into()
-            } else {
-                quote(word)
-            }
-        })
-        .collect();
+    let title = visible(&words.join(" "), MAX_TITLE);
     let name = name_of(&words).filter(|name| !name.is_empty());
     let name = name.unwrap_or(base(folder)).trim_end_matches(':');
-    let command = visible(&command.join(" "), MAX_COMMAND);
-    (!command.is_empty()).then(|| (visible(name, MAX_NAME), command))
+    (!title.is_empty()).then(|| Described {
+        name: visible(name, MAX_NAME),
+        command: command_of(args).filter(|_| is_real && !is_title),
+        title,
+    })
 }
+
+/// All of the arguments, for a shell to give the same ones to the same program.
+/// The person looks at it before it runs again, so it has to be whole and to show
+/// as it is.
+fn command_of(args: &[String]) -> Option<String> {
+    let words = args.iter().enumerate();
+    let words = words.map(|(at, word)| {
+        // It would set a variable, or be a word of the shell itself.
+        if at == 0 && (word.contains('=') || WORDS.contains(&&**word)) {
+            format!("'{}'", word.replace('\'', r"'\''"))
+        } else {
+            quote(word)
+        }
+    });
+    let command = words.collect::<Vec<_>>().join(" ");
+    let is_whole = command.chars().count() <= MAX_COMMAND && !command.contains('\u{fffd}');
+    (is_whole && !command.is_empty() && ask::shows_as_it_is(&command)).then_some(command)
+}
+
+/// Those that shells take in another way in front of a command.
+const WORDS: [&str; 24] = [
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "while",
+    "until",
+    "for",
+    "select",
+    "function",
+    "in",
+    "time",
+    "coproc",
+    "repeat",
+    "foreach",
+    "end",
+    "nocorrect",
+    "noglob",
+    "and",
+    "or",
+];
 
 /// Whether what it runs says more than its own name. `python3.13` is one.
 fn is_interpreter(program: &str) -> bool {
@@ -375,7 +561,7 @@ fn unwrap<'a>(args: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn quote(word: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "-_./:=@%+,".contains(c);
+    let plain = |c: char| c.is_alphanumeric() || "-_./:=@+,".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         word.into()
     } else {
@@ -433,7 +619,10 @@ pub fn family(known: &BTreeMap<i32, u64>) -> BTreeMap<i32, u64> {
 
 #[cfg(target_os = "linux")]
 mod system {
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
 
     use super::Origin;
     use crate::members::Table;
@@ -480,6 +669,48 @@ mod system {
         args.collect()
     }
 
+    /// Whether the first argument of a process names the program that it is. It can
+    /// be anything else: who starts one chooses it, and the program may write over
+    /// all of them.
+    pub fn runs_as(pid: i32, name: &str) -> bool {
+        let Ok(program) = fs::read_link(format!("/proc/{pid}/exe")) else {
+            return false;
+        };
+        // It was replaced since, as an update does.
+        let shown = program.to_str().unwrap_or_default();
+        if super::base(shown.trim_end_matches(" (deleted)")) == super::base(name) {
+            return true;
+        }
+        let is_it = |path: &Path| path.canonicalize().is_ok_and(|path| path == program);
+        if name.contains('/') {
+            return folder(pid).is_some_and(|folder| is_it(&Path::new(&folder).join(name)));
+        }
+        let environment = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let mut all = environment.split(|byte| *byte == 0);
+        let path = all.find_map(|entry| entry.strip_prefix(b"PATH="));
+        let path = path.map(OsStr::from_bytes).unwrap_or_default();
+        std::env::split_paths(path).any(|dir| is_it(&dir.join(name)))
+    }
+
+    /// For what it started, or, as a program of Node does, for anything at all. It
+    /// is busy if it has other children by now than those that were seen, or if the
+    /// system does not tell.
+    pub fn is_waiting(pid: i32, children: &[i32]) -> bool {
+        let has_only_these = || {
+            let now = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
+            now.is_ok_and(|now| {
+                let mut now = now.split_ascii_whitespace();
+                now.all(|child| child.parse().is_ok_and(|child| children.contains(&child)))
+            })
+        };
+        let waits = || {
+            let place = fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default();
+            let places = ["wait", "sigsuspend", "ep_poll"];
+            places.iter().any(|name| place.contains(name))
+        };
+        has_only_these() && waits() && has_only_these()
+    }
+
     pub fn folder(pid: i32) -> Option<String> {
         let folder = fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
         folder.to_str().map(str::to_owned)
@@ -522,7 +753,8 @@ mod system {
         let mut system = System::new().ok()?;
         let what = ProcessRefreshKind::nothing()
             .with_cmd(UpdateKind::Always)
-            .with_cwd(UpdateKind::Always);
+            .with_cwd(UpdateKind::Always)
+            .with_exe(UpdateKind::Always);
         system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
         system.process(pid).map(read)
     }
@@ -535,6 +767,19 @@ mod system {
         args.unwrap_or_default()
     }
 
+    pub fn runs_as(pid: i32, name: &str) -> bool {
+        let is_it = read(pid, |process| {
+            let program = process.exe()?.file_name()?.to_str()?;
+            Some(program == super::base(name))
+        });
+        is_it.flatten().unwrap_or(false)
+    }
+
+    /// Not known.
+    pub fn is_waiting(_: i32, _: &[i32]) -> bool {
+        false
+    }
+
     pub fn folder(pid: i32) -> Option<String> {
         read(pid, |process| Some(process.cwd()?.to_str()?.to_owned())).flatten()
     }
@@ -544,14 +789,14 @@ mod system {
 mod tests {
     use super::*;
 
-    fn told(args: &[&str]) -> (String, String) {
+    fn told(args: &[&str]) -> Described {
         let args: Vec<String> = args.iter().map(|arg| (*arg).into()).collect();
-        describe(&args, "/home/ana/shop").unwrap()
+        describe(&args, true, "/home/ana/shop").unwrap()
     }
 
     #[test]
-    fn commands_are_as_a_person_types_them() {
-        for (args, name, command) in [
+    fn servers_are_named_as_a_person_would() {
+        for (args, name, title) in [
             (&["npm run dev"][..], "dev", "npm run dev"),
             (
                 &["node", "/usr/bin/npm", "run", "dev"],
@@ -570,21 +815,52 @@ mod tests {
                 "python3 -m http.server 80",
             ),
             (&["make", "api"], "api", "make api"),
-            (
-                &["/opt/bin/api", "a b", "it's"],
-                "api",
-                r"/opt/bin/api 'a b' 'it'\''s'",
-            ),
             (&["uvicorn", "app:main"], "uvicorn", "uvicorn app:main"),
         ] {
-            assert_eq!(told(args), (name.into(), command.into()), "{args:?}");
+            let told = told(args);
+            assert_eq!((&*told.name, &*told.title), (name, title), "{args:?}");
         }
-        let (_, command) = told(&["x", "a\nb\u{202e}c"]);
-        assert_eq!(command, "x 'a b c'");
-        let (_, command) = told(&["x", &"a".repeat(5000)]);
-        assert_eq!(command.chars().count(), MAX_COMMAND);
-        assert!(command.ends_with('…'));
-        assert_eq!(describe(&[], "/"), None);
+        let title = told(&["x", &"a".repeat(5000)]).title;
+        assert_eq!(title.chars().count(), MAX_TITLE);
+        assert!(title.ends_with('…'));
+        assert_eq!(told(&["x", "a\nb\u{202e}c\u{5d0}d"]).title, "x a b c d");
+        assert_eq!(describe(&[], true, "/"), None);
+    }
+
+    #[test]
+    fn a_command_is_only_the_real_arguments_quoted() {
+        let long = "a".repeat(MAX_COMMAND);
+        for (args, command) in [
+            (&["sh", "web.sh"][..], Some("sh web.sh")),
+            (
+                &["node", "/usr/bin/npm", "run", "dev"],
+                Some("node /usr/bin/npm run dev"),
+            ),
+            (
+                &["/opt/bin/api", "a b", "it's", ""],
+                Some(r"/opt/bin/api 'a b' 'it'\''s' ''"),
+            ),
+            (
+                &["x", "$(touch a)", "`b`", ";", "&", ">c", "~", "*", "#d"],
+                Some("x '$(touch a)' '`b`' ';' '&' '>c' '~' '*' '#d'"),
+            ),
+            // Not a variable, nor a word of the shell.
+            (&["LD_PRELOAD=x", "a=b"], Some("'LD_PRELOAD=x' a=b")),
+            (&["then", "then"], Some("'then' then")),
+            // Titles.
+            (&["true server.js; touch pwned; #"], None),
+            (&["next-server (v15.1.0)"], None),
+            // Not whole, or not as it is.
+            (&["x", &long], None),
+            (&["x", "a\nb"], None),
+            (&["x", "a\u{202e}b"], None),
+            (&["x", "\u{5d0}"], None),
+            (&["x", "\u{fffd}"], None),
+        ] {
+            assert_eq!(told(args).command.as_deref(), command, "{args:?}");
+        }
+        let args = ["node".to_owned(), "x.js".to_owned()];
+        assert_eq!(describe(&args, false, "/").unwrap().command, None);
     }
 
     #[test]
@@ -604,6 +880,110 @@ mod tests {
         // As the threads of the kernel.
         assert_eq!(program_of(&[]), None);
         assert_eq!(program_of(&[String::new()]), None);
+    }
+
+    fn outside(all: &[(i32, i32, i32)]) -> Outside {
+        let process = |parent, session| Process {
+            parent,
+            session,
+            has_terminal: false,
+            started: 1,
+        };
+        let all = all.iter();
+        all.map(|(pid, parent, session)| (*pid, (1, process(*parent, *session))))
+            .collect()
+    }
+
+    #[test]
+    fn a_server_goes_up_to_what_started_only_it() {
+        // An agent (10) runs 20, a shell with `npm` (21), its shell (22), and the server
+        // (23), and also 30, a script with a server (31) and another agent (32), which
+        // has a tool (33) and runs a server (41) with a shell (40).
+        let outside = outside(&[
+            (20, 10, 20),
+            (21, 20, 20),
+            (22, 21, 20),
+            (23, 22, 20),
+            (30, 10, 30),
+            (31, 30, 30),
+            (32, 30, 30),
+            (33, 32, 30),
+            (40, 32, 40),
+            (41, 40, 40),
+        ]);
+        let limits = BTreeSet::from([10, 32]);
+        let avoid = above(&limits, &outside);
+        assert_eq!(avoid, BTreeSet::from([10, 30, 32]));
+        let top = |pid| top_of(pid, &outside, &avoid, |pid| [20, 22, 40].contains(&pid));
+        assert_eq!([23, 31, 41].map(top), [21, 31, 41]);
+        let left = |pid| is_left(pid, &outside, &limits);
+        assert_eq!(
+            [23, 31, 32, 33, 41].map(left),
+            [true, true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn a_task_only_serves_if_nothing_is_beside_the_server() {
+        let ports = BTreeMap::from([(23, BTreeSet::from([80]))]);
+        let only = |all: &[(i32, i32, i32)], waits: &[i32]| {
+            tasks_of(10, &outside(all), &ports, |pid, _| waits.contains(&pid)).only_servers
+        };
+        let alone = [(20, 10, 20), (21, 20, 20), (23, 21, 20), (24, 23, 20)];
+        assert!(only(&alone, &[20, 21]));
+        // One of them is doing something.
+        assert!(!only(&alone, &[20]));
+        let beside = [(20, 10, 20), (23, 20, 20), (25, 20, 20)];
+        assert!(!only(&beside, &[20, 25]));
+        assert!(!only(&[(20, 10, 20)], &[20]));
+        assert!(!only(&[], &[]));
+    }
+
+    #[test]
+    fn agents_and_what_may_only_wait_are_known() {
+        let is = |check: fn(&[String]) -> bool, line: &str| {
+            let args: Vec<String> = line.split(' ').map(Into::into).collect();
+            check(&args)
+        };
+        for line in [
+            "claude -p x",
+            "/home/ana/.local/share/claude/versions/2.1.0 -p x",
+            "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            "node /usr/bin/codex exec",
+        ] {
+            assert!(is(is_agent, line), "{line}");
+        }
+        for line in ["node server.js claude", "node /srv/claude-code/server.js"] {
+            assert!(!is(is_agent, line), "{line}");
+        }
+        for line in [
+            "bash -c x",
+            "sh run",
+            "node /usr/bin/npm run dev",
+            "make dev",
+        ] {
+            assert!(is(may_only_wait, line), "{line}");
+        }
+        for line in ["node e2e.js", "npx-like", "python3 run.py"] {
+            assert!(!is(may_only_wait, line), "{line}");
+        }
+        for line in [
+            "node /a/node_modules/.bin/next dev --turbo",
+            "node /a/node_modules/next/dist/bin/next start",
+            "next dev",
+        ] {
+            assert!(is(is_next, line), "{line}");
+        }
+        for line in [
+            "node next build",
+            "node turbo dev",
+            "node playwright test next dev",
+            "next",
+            "node",
+            "nodemon next dev",
+        ] {
+            assert!(!is(is_next, line), "{line}");
+        }
     }
 
     #[test]

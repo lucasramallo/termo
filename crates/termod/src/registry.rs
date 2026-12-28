@@ -73,7 +73,7 @@ use environments::{Environments, Look, Place, Run, find_places};
 #[cfg(unix)]
 pub use requests::wait_limit;
 #[cfg(unix)]
-use requests::{Applied, Requests, Ticket};
+use requests::{Applied, Requests, Ticket, Vetted};
 
 const PROTOCOL: u32 = 1;
 
@@ -361,6 +361,10 @@ struct State {
     shutting_down: bool,
 }
 
+/// What starts, the service as it was then, the real path that it is to have if that
+/// is known, and the number of the session.
+type Prepared = (SpawnSpec, Service, Option<String>, u32, CounterGuard);
+
 /// A service that somebody asked to start.
 struct Start {
     cols: u16,
@@ -371,6 +375,8 @@ struct Start {
     launched: bool,
     /// It was asked to stop since.
     cancelled: bool,
+    /// It was asked to start again since, as it may have changed.
+    again: bool,
 }
 
 impl Start {
@@ -441,6 +447,8 @@ pub struct Saved<P> {
     #[serde(default)]
     requests: Vec<Ticket>,
     #[serde(default)]
+    vetted: Vetted,
+    #[serde(default)]
     detection: SavedDetection,
     /// Older engines leave it out, and then the files are read.
     #[serde(default)]
@@ -489,6 +497,7 @@ impl<P> Default for Saved<P> {
             runs: BTreeMap::new(),
             one_shots: BTreeSet::new(),
             requests: Vec::new(),
+            vetted: Vetted::default(),
             detection: SavedDetection::default(),
             contents: Some(Contents::default()),
         }
@@ -520,6 +529,7 @@ impl<P> Saved<P> {
             runs: self.runs,
             one_shots: self.one_shots,
             requests: self.requests,
+            vetted: self.vetted,
             detection: self.detection,
             contents: self.contents,
             ..Saved::default()
@@ -1465,7 +1475,8 @@ impl Registry {
 
         let _saving = self.saving.lock().await;
         let (service, services) = {
-            let state = lock(&self.state);
+            #[cfg_attr(windows, allow(unused_mut))]
+            let mut state = lock(&self.state);
             let old = state.service(&id)?.clone();
             let service = Service {
                 name,
@@ -1475,6 +1486,9 @@ impl Registry {
                 ..old
             };
             if state.services.contains(&service) {
+                // The person saw where it is.
+                #[cfg(unix)]
+                state.requests.vetted.services.remove(&id);
                 reply.ok(service);
                 return Ok(());
             }
@@ -1489,6 +1503,8 @@ impl Registry {
         self.save_services(services.clone()).await?;
 
         let mut state = lock(&self.state);
+        #[cfg(unix)]
+        state.requests.vetted.services.remove(&id);
         state.services = services;
         state.broadcast_services();
         if let Some(entry) = state.session_of(&id)
@@ -1577,6 +1593,7 @@ impl Registry {
             // One start is enough for all that ask for it.
             (start.cols, start.rows) = (cols, rows);
             start.cancelled = false;
+            start.again |= restart;
             start.waiting.extend(waiting);
             return Ok(None);
         }
@@ -1595,6 +1612,7 @@ impl Registry {
             waiting: waiting.into_iter().collect(),
             launched: false,
             cancelled: false,
+            again: false,
         };
         state.starts.insert(id.into(), start);
         if runs {
@@ -1620,7 +1638,7 @@ impl Registry {
         // Until here another engine may still take the start over.
         let _spawning = self.spawning.read().await;
         let prepared = random_key().and_then(|key| Ok((key, self.prepare_service(&id)?)));
-        let (key, (mut spec, folder, session, process)) = match prepared {
+        let (key, (mut spec, used, vetted, session, process)) = match prepared {
             Ok((key, Some(prepared))) => (key, prepared),
             Ok((_, None)) => return,
             Err(failure) => {
@@ -1632,9 +1650,17 @@ impl Registry {
             }
         };
         let (cols, rows) = (spec.cols, spec.rows);
+        let folder = used.folder.clone();
         let spawned = blocking(move || {
             // Now, since a link in it may lead somewhere else by then.
             spec.cwd = find_folder(&spec.cwd, &folder)?;
+            if vetted.is_some_and(|seen| resolve_dir(&spec.cwd).as_ref() != Some(&seen)) {
+                return Err(error(
+                    "folder_moved",
+                    "A pasta do serviço agora leva a outro lugar. Confira e salve o serviço para \
+                     usar a nova.",
+                ));
+            }
             let cwd = spec.cwd.clone();
             let pty = PtySession::spawn_service(spec).map_err(|error| not_started(&error))?;
             Ok((pty, cwd))
@@ -1647,6 +1673,20 @@ impl Registry {
         };
         // It cannot be removed while it is about to start.
         let service = state.service(&id).cloned();
+        let is_old = start.again
+            && !start.cancelled
+            && service.as_ref().is_ok_and(|service| {
+                (&service.command, &service.folder) != (&used.command, &used.folder)
+            });
+        if is_old && spawned.is_err() {
+            let start = Start {
+                launched: false,
+                again: false,
+                ..start
+            };
+            state.starts.insert(id.clone(), start);
+            return self.launch_service(&mut state, &id);
+        }
         let started = spawned.and_then(|(pty, cwd)| Ok((pty, cwd, service?)));
         let (pty, cwd, service) = match started {
             Ok(started) => started,
@@ -1674,10 +1714,21 @@ impl Registry {
             stopped: false,
         };
         self.insert_session(&mut state, info.clone(), pty, key, process);
-        let cancelled = start.cancelled;
-        start.answer(&Ok(info));
-        if cancelled {
+        if is_old {
+            // Ends, and then the new one starts, which is what they wait for.
+            let start = Start {
+                launched: false,
+                again: false,
+                ..start
+            };
+            state.starts.insert(id.clone(), start);
             state.end_service(&id);
+        } else {
+            let cancelled = start.cancelled;
+            start.answer(&Ok(info));
+            if cancelled {
+                state.end_service(&id);
+            }
         }
         self.mind_environments(&mut state);
     }
@@ -1703,7 +1754,7 @@ impl Registry {
 
     /// Where it starts from is only the project, and the folder comes apart.
     /// `None` if it is not to start anymore.
-    fn prepare_service(&self, id: &str) -> Result<Option<(SpawnSpec, String, u32, CounterGuard)>> {
+    fn prepare_service(&self, id: &str) -> Result<Option<Prepared>> {
         let mut state = lock(&self.state);
         if state.shutting_down {
             return Err(ending());
@@ -1716,7 +1767,7 @@ impl Registry {
             return Ok(None);
         }
         let (cols, rows) = (start.cols, start.rows);
-        let service = state.service(id)?;
+        let service = state.service(id)?.clone();
         let mut projects = state.projects.iter();
         let project = projects.find(|project| project.id == service.project_id);
         let cwd = PathBuf::from(&project.ok_or_else(no_project)?.path);
@@ -1726,10 +1777,19 @@ impl Registry {
             cols,
             rows,
         };
-        let folder = service.folder.clone();
+        #[cfg(unix)]
+        let vetted = state.requests.vetted.services.get(id).cloned();
+        #[cfg(windows)]
+        let vetted = None;
         let session = state.next_session;
         state.next_session += 1;
-        Ok(Some((spec, folder, session, self.processes.enter())))
+        Ok(Some((
+            spec,
+            service,
+            vetted,
+            session,
+            self.processes.enter(),
+        )))
     }
 
     /// Answers at once: the end is told like any other.
@@ -2315,6 +2375,7 @@ impl Registry {
             runs: state.environments.runs.clone(),
             one_shots: state.environments.one_shots.clone(),
             requests: state.requests.tickets.clone(),
+            vetted: state.saved_vetted(),
             detection: state.save_detection(),
             contents: Some(Contents {
                 projects: state.projects.clone(),
@@ -2380,6 +2441,7 @@ impl Registry {
             tokio::spawn(self.clone().follow(terminal, self.processes.enter()));
         }
         self.resume_containers(&mut state, saved.containers);
+        state.requests.vetted = saved.vetted;
         for SavedStart {
             service,
             cols,
@@ -2392,6 +2454,7 @@ impl Registry {
                 waiting: Vec::new(),
                 launched: false,
                 cancelled: false,
+                again: false,
             };
             let current = state.session_of(&service);
             let runs = current.is_some_and(|entry| entry.info.status == SessionStatus::Running);

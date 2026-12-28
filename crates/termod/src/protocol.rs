@@ -234,7 +234,12 @@ pub struct Detected {
     pub agent: Option<AgentName>,
     pub project_id: String,
     pub name: String,
-    pub command: String,
+    /// What it was started with, each argument quoted if it needs that. `None` if
+    /// that is not known, or cannot be shown whole and as it is.
+    pub command: Option<String>,
+    /// What it says that it is, cut and only to be shown: it may be anything.
+    #[serde(default)]
+    pub title: String,
     /// An absolute path.
     pub folder: String,
     pub ports: BTreeSet<u16>,
@@ -253,8 +258,13 @@ pub struct ServiceRequest {
     pub environment: Option<String>,
     pub environment_change: Option<Change>,
     pub items: Vec<RequestedItem>,
+    /// What else the environment has already, which starts along.
+    pub others: Vec<RequestedItem>,
     /// Folders to add as projects.
     pub new_projects: Vec<String>,
+    /// Another one whenever any of the rest changes, and in another engine. Goes
+    /// back with the answer, to tell what the person was looking at.
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -278,7 +288,7 @@ pub struct RequestedItem {
     pub port: Option<u16>,
     /// Of Compose, as absolute paths. The default ones if there are none.
     pub files: Vec<String>,
-    /// Names of others.
+    /// Names of others, or their keys if two have the same name.
     pub needs: Vec<String>,
     pub change: Change,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,12 +304,15 @@ pub enum ItemKind {
     Container,
 }
 
-/// What a service is until somebody accepts the change.
+/// What an item is until somebody accepts the change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PreviousItem {
-    pub command: String,
+    /// `None` for a container.
+    pub command: Option<String>,
     pub folder: String,
     pub port: Option<u16>,
+    /// In the environment of the request. None if it was not there.
+    pub needs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

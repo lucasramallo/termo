@@ -592,6 +592,41 @@ fn a_command_that_starts_after_a_late_stop_ends_too() {
     stop_before_the_command(prepare);
 }
 
+/// Runs a script of bash that has nothing under it when it is asked to end.
+fn stop_a_script(on_end: &str) -> (Sandbox, Engine, Client, u32) {
+    let (sandbox, engine, mut client, project) = setup();
+    let script = format!(
+        "wait_a_bit() {{ sleep 0.6; }}\n\
+         trap '{on_end}; exit' TERM\nmkfifo never; exec 3<>never\necho $$ >leader\n\
+         while :; do read -t 0.5 <&3; done\n"
+    );
+    fs::write(sandbox.path("work/script"), script).unwrap();
+    let (service, id) = run(&mut client, &project, "exec bash script");
+    wait_pid(&sandbox, "leader");
+    client.ok("service.stop", json!({"id": service}));
+    (sandbox, engine, client, id)
+}
+
+#[test]
+fn what_a_program_starts_to_end_well_is_left_alone() {
+    let tidy = "sh -c \"trap \\\"echo x >hurt; exit\\\" TERM; \
+         sleep 1.5; echo x >tidied\"";
+    let (sandbox, _engine, mut client, id) = stop_a_script(tidy);
+    wait_end(&mut client, id);
+    assert!(!sandbox.path("work/hurt").exists());
+    assert!(sandbox.path("work/tidied").exists());
+}
+
+#[test]
+fn a_program_that_ignores_it_while_it_ends_is_not_asked_again() {
+    let on_end =
+        "trap \"\" TERM; wait_a_bit; trap \"echo x >again\" TERM; wait_a_bit; echo x >ended";
+    let (sandbox, _engine, mut client, id) = stop_a_script(on_end);
+    wait_end(&mut client, id);
+    assert!(!sandbox.path("work/again").exists());
+    assert!(sandbox.path("work/ended").exists());
+}
+
 #[test]
 fn a_stopped_job_ends_too() {
     let (sandbox, _engine, mut client, project) = setup();
