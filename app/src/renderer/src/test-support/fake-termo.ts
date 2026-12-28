@@ -17,11 +17,12 @@ import type {
   Result,
   Session,
   Settings,
-  TermoApi
+  TermoApi,
+  UpdateState
 } from '../../../shared/api'
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value })
-const failed = (message: string): Result<never> => ({ ok: false, code: 'test', message })
+const failed = (message: string, code = 'test'): Result<never> => ({ ok: false, code, message })
 
 /** Without an area, it is of an engine from before there were areas. */
 
@@ -74,10 +75,14 @@ export class FakeTermo implements TermoApi {
   clipboard = ''
   /** Message that the next requests answer with, by name. */
   readonly errors: Partial<Record<keyof TermoApi, string>> = {}
+  /** The code of those, if it matters. */
+  readonly codes: Partial<Record<keyof TermoApi, string>> = {}
   /** Every request made, by name and arguments. */
   readonly calls: [keyof TermoApi, ...unknown[]][] = []
   readonly saved: Layout[] = []
 
+  private updateState: UpdateState = { available: false, failure: null }
+  private readonly updateListeners = new Set<(state: UpdateState) => void>()
   private readonly eventListeners = new Set<(e: DaemonEvent) => void>()
   readonly outputListeners = new Set<(id: number, offset: number, data: Uint8Array) => void>()
   private readonly openListeners = new Set<(id: number) => void>()
@@ -107,7 +112,7 @@ export class FakeTermo implements TermoApi {
   private async answer<T>(name: keyof TermoApi, args: unknown[], run: () => T): Promise<Result<T>> {
     this.calls.push([name, ...args])
     const message = this.errors[name]
-    return message === undefined ? ok(run()) : failed(message)
+    return message === undefined ? ok(run()) : failed(message, this.codes[name])
   }
 
   state() {
@@ -245,6 +250,21 @@ export class FakeTermo implements TermoApi {
 
   restartDaemon() {
     return this.answer('restartDaemon', [], () => this.setStatus('connected'))
+  }
+
+  updateApp(endSessions: boolean) {
+    return this.answer('updateApp', [endSessions], () => undefined)
+  }
+
+  onUpdateState(callback: (state: UpdateState) => void) {
+    this.updateListeners.add(callback)
+    callback(this.updateState)
+    return () => void this.updateListeners.delete(callback)
+  }
+
+  setUpdate(available: boolean, failure: string | null = null): void {
+    this.updateState = { available, failure }
+    for (const listener of this.updateListeners) listener(this.updateState)
   }
 
   onEvent(callback: (e: DaemonEvent) => void) {

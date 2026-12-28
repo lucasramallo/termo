@@ -314,6 +314,44 @@ button.area-name:is(:hover, [aria-expanded='true']) {
   font-weight: 500;
   text-align: center;
 }
+.update-notice {
+  flex: none;
+  margin: auto 12px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--raised);
+}
+.update-notice p {
+  color: var(--ink-2);
+  line-height: 18px;
+}
+.update-notice .update-failure {
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.update-notice button {
+  width: 100%;
+  height: 32px;
+  margin-top: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  text-align: center;
+}
+.update-notice button:hover {
+  background: var(--hover);
+}
+.update-notice button:disabled {
+  background: none;
+  color: var(--ink-3);
+  cursor: default;
+}
+/* The notice already pushes both to the end. */
+.update-notice + .sidebar-end {
+  margin-top: 0;
+}
 .sidebar-end {
   flex-direction: row;
   margin-top: auto;

@@ -72,7 +72,23 @@ export interface Replay {
   prelude?: string
 }
 
-export type ConnectionStatus ='connecting' | 'connected' | 'lost'
+/**
+ * In `updating` another engine takes the place of this one. The sessions are
+ * still there, and what is asked or typed waits. If they end with the engine,
+ * `connecting` follows.
+ */
+export type ConnectionStatus = 'connecting' | 'connected' | 'updating' | 'lost'
+
+/** Of putting a version that is installed to use. */
+export interface UpdateState {
+  /** The window or the engine is still from another version. */
+  available: boolean
+  /** Why the last attempt did not work. */
+  failure: string | null
+}
+
+/** What `updateApp` answers with, having done nothing, if sessions would end that nobody agreed to end. */
+export const SESSIONS_RUNNING = 'sessions_running'
 
 /** The values of `NodeJS.Platform`, which the renderer cannot import. */
 export type Platform =
@@ -145,9 +161,16 @@ export interface TermoApi {
   paste(): Promise<string>
   openLink(url: string): void
   restartDaemon(): Promise<Result<void>>
+  /**
+   * Uses the version that is installed. The window is replaced too, if it has to
+   * be. `endSessions`: the person knows that the ones running will end.
+   */
+  updateApp(endSessions: boolean): Promise<Result<void>>
   onEvent(cb: (e: DaemonEvent) => void): () => void
   onOutput(cb: (id: number, offset: number, data: Uint8Array) => void): () => void
   onConnection(cb: (s: ConnectionStatus) => void): () => void
+  /** Now, if it is known, and after each change. */
+  onUpdateState(cb: (state: UpdateState) => void): () => void
   /** The first notice from the plugin of an agent, since its state was last asked for. */
   onPluginActive(cb: (agent: AgentName) => void): () => void
   /** After each time that Codex was asked. */
@@ -176,6 +199,8 @@ export const channels = {
   installPlugin: 'termo:install-plugin',
   removePlugin: 'termo:remove-plugin',
   codexLimits: 'termo:codex-limits',
+  update: 'termo:update',
+  updateState: 'termo:update-state',
   // Fire and forget.
   refreshCodexLimits: 'termo:refresh-codex-limits',
   openedSession: 'termo:opened-session',
@@ -191,6 +216,7 @@ export const channels = {
   event: 'termo:event',
   output: 'termo:output',
   connection: 'termo:connection',
+  updateChanged: 'termo:update-changed',
   pluginActive: 'termo:plugin-active',
   codexLimitsRead: 'termo:codex-limits-read',
   /** Without the id, which the page asks for: one that is loading would miss it. */

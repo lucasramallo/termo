@@ -180,6 +180,68 @@ describe('store', () => {
     })
   })
 
+  describe('updating', () => {
+    it('keeps everything on screen while another engine takes the place of this one', async () => {
+      await start()
+      actions.showSession(2)
+      const { layout } = getState()
+      termo.setStatus('updating')
+      expect(getState()).toMatchObject({ phase: 'ready', updating: true, layout, focusedId: 2 })
+      expect(getState().sessions).toHaveLength(4)
+      termo.update(1, { title: 'nova' })
+      termo.setStatus('connected')
+      await settle()
+      expect(getState()).toMatchObject({ phase: 'ready', updating: false, layout, focusedId: 2 })
+      expect(getState().sessions[0]!.title).toBe('nova')
+      expect(termo.called('state')).toHaveLength(1)
+    })
+
+    it('becomes a loss if the engine does not come back', async () => {
+      await start()
+      termo.setStatus('updating')
+      termo.crash()
+      expect(getState()).toMatchObject({ phase: 'lost', updating: false, sessions: [], layout: { panes: {} } })
+    })
+
+    it('loads the engine that came after the sessions ended', async () => {
+      await start()
+      termo.setStatus('updating')
+      termo.sessions = []
+      termo.setStatus('connecting')
+      expect(getState()).toMatchObject({ phase: 'connecting', sessions: [], layout: { panes: {} } })
+      termo.sessions = [session(1, 'b')]
+      termo.setStatus('connected')
+      await settle()
+      expect(getState()).toMatchObject({ phase: 'ready', updating: false, layout: { panes: {} } })
+      expect(getState().sessions).toHaveLength(1)
+    })
+
+    it('asks once, however many clicks, and says why it failed if the notice does not', async () => {
+      await start()
+      termo.errors.updateApp = 'Não deu.'
+      termo.setUpdate(true, 'Não deu.')
+      await Promise.all([actions.update(), actions.update()])
+      expect(termo.called('updateApp')).toEqual([[false]])
+      expect(getState()).toMatchObject({ updating: false, toast: null })
+      termo.setUpdate(false)
+      await actions.update()
+      expect(getState().toast?.text).toBe('Não deu.')
+    })
+
+    it('does not take the place of a dialog opened meanwhile', async () => {
+      await start()
+      termo.errors.updateApp = 'x'
+      termo.codes.updateApp = 'sessions_running'
+      const asked = actions.update()
+      actions.openSearch()
+      await asked
+      expect(getState().dialog).toEqual({ type: 'search' })
+      actions.dismissDialog()
+      await actions.update()
+      expect(getState().dialog).toEqual({ type: 'update' })
+    })
+  })
+
   describe('layout', () => {
     it('saves changes together, and nothing before loading', async () => {
       store.start()

@@ -6,6 +6,7 @@ import type {
   AgentName,
   AgentStatus,
   AreaChange,
+  ConnectionStatus,
   DaemonEvent,
   EngineSnapshot,
   Layout,
@@ -15,8 +16,10 @@ import type {
   Session,
   SessionKind,
   Settings,
-  TermoApi
+  TermoApi,
+  UpdateState
 } from '../../../shared/api'
+import { SESSIONS_RUNNING } from '../../../shared/api'
 import { areaExists, areaProblem, followRename, inArea, knowsAreas, lastProject, newNameOf } from './areas'
 import { nextWaiting } from './attention'
 import {
@@ -46,6 +49,8 @@ export type DialogState =
   | { type: 'settings' }
   | { type: 'search' }
   | { type: 'shortcuts' }
+  /** The update ends the sessions that are running. */
+  | { type: 'update' }
 
 /** Something that an agent did in a session that is not in front of the person. */
 export interface Alert {
@@ -80,6 +85,9 @@ export interface State extends EngineState {
   /** Why, in `failed`. */
   failure: string
   restarting: boolean
+  update: UpdateState
+  /** Since the click until there is an answer, or while another engine takes the place of this one. */
+  updating: boolean
   /** `now` is the screen with the agents of every project. */
   view: 'project' | 'now'
   nowGroup: 'status' | 'project'
@@ -116,6 +124,8 @@ const initial: State = {
   phase: 'connecting',
   failure: '',
   restarting: false,
+  update: { available: false, failure: null },
+  updating: false,
   view: 'project',
   nowGroup: 'status',
   canSaveSettings: false,
@@ -189,6 +199,7 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
 
 function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
   if (dialog.type === 'settings' || dialog.type === 'search' || dialog.type === 'shortcuts') return true
+  if (dialog.type === 'update') return true
   if (dialog.type === 'area') return dialog.area === null ? knowsAreas(projects) : areaExists(projects, dialog.area)
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
@@ -214,6 +225,10 @@ export function createStore(api: TermoApi) {
 
   /** Those told to the engine as seen that are still unread here. */
   const reported = new Set<number>()
+  /** The click on the update has no answer yet. */
+  let askedToUpdate = false
+  /** Another engine is taking the place of this one. */
+  let replacing = false
   /** To be opened once there is a state. */
   let requested: number | undefined
 
@@ -339,7 +354,8 @@ export function createStore(api: TermoApi) {
     if (requested !== undefined) openRequested(requested)
   }
 
-  function lose(): void {
+  /** Without the engine, or with one that has no sessions yet. */
+  function lose(phase: 'lost' | 'connecting' = 'lost'): void {
     loading = undefined
     panesAreStale = true
     // The next engine uses the same ids.
@@ -347,13 +363,24 @@ export function createStore(api: TermoApi) {
     used = []
     requested = undefined
     set({
-      phase: 'lost',
+      phase,
       sessions: [],
       layout: { ...state.layout, panes: {} },
       focusedId: null,
       maximized: false,
       dialog: null
     })
+  }
+
+  function follow(status: ConnectionStatus): void {
+    const wasReplacing = replacing
+    replacing = status === 'updating'
+    if (status === 'lost') lose()
+    // The sessions ended with the engine from before the update.
+    else if (status === 'connecting' && wasReplacing) lose('connecting')
+    set({ updating: replacing || askedToUpdate })
+    // Nothing to load after an update that kept the sessions: what changed came as events.
+    if (status === 'connected') void ensureLoaded()
   }
 
   /** From a notification. The session may be gone by now. */
@@ -501,6 +528,24 @@ export function createStore(api: TermoApi) {
       if (result.ok) await ensureLoaded()
       else fail(result.message)
       set({ restarting: false })
+    },
+
+    /** Asks first if sessions would end, unless the person has already agreed. */
+    async update(endSessions = false): Promise<void> {
+      if (state.updating) return
+      askedToUpdate = true
+      // What is typed from here on is kept for the terminal.
+      set({ dialog: null, updating: true, ...requestFocus() })
+      const result = await api.updateApp(endSessions)
+      askedToUpdate = false
+      set({ updating: replacing })
+      if (result.ok) return
+      if (result.code === SESSIONS_RUNNING) {
+        if (state.phase === 'ready' && !state.dialog) set({ dialog: { type: 'update' } })
+      } else if (state.phase !== 'ready' || !state.update.available) {
+        // Otherwise the notice says it.
+        say(result.message)
+      }
     },
 
     async addProject(): Promise<void> {
@@ -842,10 +887,8 @@ export function createStore(api: TermoApi) {
         api.onEvent(receive),
         api.onOpenSession(openRequested),
         api.onPluginActive(markActive),
-        api.onConnection((status) => {
-          if (status === 'lost') lose()
-          else if (status === 'connected') void ensureLoaded()
-        })
+        api.onUpdateState((update) => set({ update })),
+        api.onConnection(follow)
       ]
       void ensureLoaded()
     },

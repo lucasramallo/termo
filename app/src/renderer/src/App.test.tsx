@@ -548,6 +548,63 @@ describe('App', () => {
     })
   })
 
+  describe('update', () => {
+    const notice = () => screen.queryByRole('group', { name: 'Atualização' })
+
+    it('shows the notice only while there is something to do', async () => {
+      await openWithSessions()
+      expect(notice()).toBeNull()
+      act(() => termo.setUpdate(true))
+      expect(notice()!.textContent).toBe('Nova versão instaladaReiniciar para atualizar')
+      act(() => termo.setUpdate(true, 'A versão nova não funcionou.'))
+      expect(within(notice()!).getByRole('alert').textContent).toBe('A versão nova não funcionou.')
+      act(() => termo.setUpdate(false))
+      expect(notice()).toBeNull()
+    })
+
+    it('updates with one click, and gives the focus to the terminal', async () => {
+      await openWithSessions()
+      act(() => termo.setUpdate(true))
+      await user.click(button('Reiniciar para atualizar'))
+      expect(termo.called('updateApp')).toEqual([[false]])
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(document.activeElement).toBeInstanceOf(HTMLTextAreaElement)
+    })
+
+    it('says that it is under way, with the panes still there', async () => {
+      await openWithSessions()
+      const shown = panes()
+      act(() => termo.setStatus('updating'))
+      expect((within(notice()!).getByRole('button', { name: 'Atualizando…' }) as HTMLButtonElement).disabled).toBe(true)
+      expect(panes()).toEqual(shown)
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => termo.setStatus('connected'))
+      expect(notice()).toBeNull()
+      expect(panes()).toEqual(shown)
+    })
+
+    it('asks before it ends sessions, with the focus on giving up', async () => {
+      await openWithSessions()
+      termo.errors.updateApp = 'x'
+      termo.codes.updateApp = 'sessions_running'
+      act(() => termo.setUpdate(true))
+      await user.click(button('Reiniciar para atualizar'))
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog.textContent).toContain('Atualizar encerra 2 sessões em andamento. Elas não podem ser recuperadas.')
+      expect(document.activeElement?.textContent).toBe('Cancelar')
+      await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+      expect(termo.called('updateApp')).toEqual([[false]])
+
+      act(() => void termo.update(1, { status: 'exited', exitCode: 0 }))
+      await user.click(button('Reiniciar para atualizar'))
+      expect((await screen.findByRole('dialog')).textContent).toContain('encerra 1 sessão em andamento. Ela não')
+      delete termo.errors.updateApp
+      await user.click(button('Encerrar e atualizar'))
+      expect(termo.called('updateApp')).toEqual([[false], [false], [true]])
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+  })
+
   describe('connection', () => {
     it('says that the engine stopped, and restarts it', async () => {
       await openWithSessions()

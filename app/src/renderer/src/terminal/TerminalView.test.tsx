@@ -266,6 +266,19 @@ describe('terminals', () => {
     })
   })
 
+  it('goes on after an update without attaching again, and tells the program about the focus', async () => {
+    await open()
+    termo.output(1, 0, '\x1b[?1004h')
+    terminal().process()
+    termo.calls.length = 0
+    act(() => termo.setStatus('updating'))
+    termo.output(1, 8, 'abc')
+    act(() => termo.setStatus('connected'))
+    expect(termo.called('attach')).toEqual([])
+    expect(termo.called('input')).toEqual([[1, terminalHasFocus() ? '\x1b[I' : '\x1b[O']])
+    expect(terminal().written).toBe('\x1b[?1004habc')
+  })
+
   describe('input', () => {
     it('is what is typed, but not what answers the history', async () => {
       termo.replay = { replayStart: 0, replayEnd: 3 }

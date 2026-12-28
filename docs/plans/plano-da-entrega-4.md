@@ -131,10 +131,10 @@ Horários em milissegundos desde 1970.
 
 ## Tarefa 4: atualização na janela
 
-- [ ] Perceber a versão instalada com o Termo aberto e o motor anterior.
-- [ ] Aviso, confirmação quando sessões serão encerradas, reabertura da janela e troca do motor.
-- [ ] Estado "atualizando", que mantém os painéis e guarda o que for digitado.
-- [ ] Motor anterior a esta entrega: encerrar pelo pid que ele informou e iniciar o novo.
+- [x] Perceber a versão instalada com o Termo aberto e o motor anterior.
+- [x] Aviso, confirmação quando sessões serão encerradas, reabertura da janela e troca do motor.
+- [x] Estado "atualizando", que mantém os painéis e guarda o que for digitado.
+- [x] Motor anterior a esta entrega: encerrar pelo pid que ele informou e iniciar o novo.
 
 ## Tarefa 5: Painel e serviços na janela
 

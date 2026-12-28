@@ -10,6 +10,7 @@ import { Icon } from './Icon'
 import { Menu, type MenuAnchor, type MenuItem } from './Menu'
 import { RenameField, useRename } from './SessionTitle'
 import { StatusGlyph } from './StatusGlyph'
+import { UpdateNotice } from './UpdateNotice'
 
 export function Sidebar() {
   const { state, actions } = useStore()
@@ -50,6 +51,7 @@ export function Sidebar() {
           </ul>
         </>
       )}
+      {phase === 'ready' && <UpdateNotice />}
       {phase === 'ready' && (
         <div className="sidebar-actions sidebar-end">
           <button

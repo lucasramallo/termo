@@ -2,13 +2,30 @@
 // operation: there is no way to send an arbitrary channel.
 
 import { contextBridge, ipcRenderer } from 'electron'
-import { channels, type ConnectionStatus, type TermoApi } from '../shared/api'
+import { channels, type ConnectionStatus, type TermoApi, type UpdateState } from '../shared/api'
 
 /** Returns the function that stops listening. */
 function listen<Args extends unknown[]>(channel: string, callback: (...args: Args) => void): () => void {
   const listener = (_: unknown, ...args: unknown[]) => callback(...(args as Args))
   ipcRenderer.on(channel, listener)
   return () => void ipcRenderer.removeListener(channel, listener)
+}
+
+/** Also tells the current value, unless a newer one arrives meanwhile. */
+function follow<T>(changes: string, current: string, callback: (value: T) => void): () => void {
+  let listening = true
+  let changed = false
+  const stop = listen(changes, (value: T) => {
+    changed = true
+    callback(value)
+  })
+  void ipcRenderer.invoke(current).then((value: T) => {
+    if (listening && !changed) callback(value)
+  })
+  return () => {
+    listening = false
+    stop()
+  }
 }
 
 const api: TermoApi = {
@@ -38,24 +55,11 @@ const api: TermoApi = {
   paste: () => ipcRenderer.invoke(channels.paste),
   openLink: (url) => ipcRenderer.send(channels.openLink, url),
   restartDaemon: () => ipcRenderer.invoke(channels.restartDaemon),
+  updateApp: (endSessions) => ipcRenderer.invoke(channels.update, endSessions),
   onEvent: (callback) => listen(channels.event, callback),
   onOutput: (callback) => listen(channels.output, callback),
-  onConnection(callback) {
-    let listening = true
-    let changed = false
-    const stop = listen(channels.connection, (status: ConnectionStatus) => {
-      changed = true
-      callback(status)
-    })
-    // The current status, unless a newer one has arrived meanwhile.
-    void ipcRenderer.invoke(channels.connectionStatus).then((status: ConnectionStatus) => {
-      if (listening && !changed) callback(status)
-    })
-    return () => {
-      listening = false
-      stop()
-    }
-  },
+  onConnection: (callback) => follow<ConnectionStatus>(channels.connection, channels.connectionStatus, callback),
+  onUpdateState: (callback) => follow<UpdateState>(channels.updateChanged, channels.updateState, callback),
   onPluginActive: (callback) => listen(channels.pluginActive, callback),
   onCodexLimits: (callback) => listen(channels.codexLimitsRead, callback),
   onOpenSession(callback) {

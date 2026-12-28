@@ -2,14 +2,18 @@
 // whoever runs them.
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 /** For the tests that need Unix signals or shell scripts. */
 export const unix = process.platform !== 'win32'
 
-export const binary = join(import.meta.dirname, '../../../../target/debug', unix ? 'termod' : 'termod.exe')
+/** The variable is for a build that nobody is changing meanwhile. */
+export const binary =
+  process.env['TERMO_DAEMON_BIN'] ||
+  join(import.meta.dirname, '../../../../target/debug', unix ? 'termod' : 'termod.exe')
 
 /** A program that fails when started as the engine, on every system. */
 export const failingBinary = process.execPath
@@ -82,6 +86,36 @@ export async function startEngine(box: Sandbox): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     child.once('error', reject)
     child.once('exit', (code) => reject(new Error(`the engine exited with ${code}`)))
+    child.stdout.once('data', () => resolve())
+  })
+  return child.pid!
+}
+
+/** Another build of the engine, that works. */
+export function otherBuild(path: string): string {
+  copyFileSync(binary, path)
+  // Programs ignore what comes after their end.
+  appendFileSync(path, 'another build')
+  chmodSync(path, 0o755)
+  return path
+}
+
+/** A program that tells a build, like an engine, and does `body` when asked to try a state. */
+export function brokenBuild(path: string, body = 'exit 1'): string {
+  writeFileSync(path, `#!/bin/sh\nif [ "$1" = build ]; then echo abad1dea; exit; fi\n${body}\n`)
+  chmodSync(path, 0o755)
+  return path
+}
+
+const support = (file: string) => join(import.meta.dirname, file)
+
+/** An engine from before it could be replaced, as `old-engine.ts` says. */
+export async function startOldEngine(env: Record<string, string>): Promise<number> {
+  const args = ['--import', pathToFileURL(support('ts-resolve.mjs')).href, support('old-engine.ts')]
+  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('exit', (code) => reject(new Error(`the old engine exited with ${code}`)))
     child.stdout.once('data', () => resolve())
   })
   return child.pid!

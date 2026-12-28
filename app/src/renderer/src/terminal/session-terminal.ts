@@ -152,6 +152,12 @@ export class SessionTerminal {
     this.terminal.options.theme = themeFor(state)
   }
 
+  /** Another engine goes on with the session. The one before told the program that nobody was looking. */
+  resume(): void {
+    // Otherwise it is still to be told.
+    if (this.stream.isCaughtUp) this.reportFocus()
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true

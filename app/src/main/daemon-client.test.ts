@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DaemonEvent, Project, Session } from '../shared/protocol'
 import { DaemonClient, type DaemonHandlers } from './daemon-client'
-import { endpointPath } from './daemon-process'
+import { buildOf, endpointPath } from './daemon-process'
 import { encodeFrame, FrameDecoder } from './frames'
-import { type Sandbox, sandbox, startEngine, stop, unix, until }from './test-support/engine'
+import { binary, type Sandbox, sandbox, startEngine, stop, unix, until } from './test-support/engine'
 
 let box: Sandbox
 let endpoint: string
@@ -55,6 +55,15 @@ describe('DaemonClient against the engine', () => {
   it('says hello and keeps the pid of the engine', async () => {
     const pid = await startEngine(box)
     expect((await connect()).pid).toBe(pid)
+  })
+
+  it('learns which program the engine runs', async () => {
+    await startEngine(box)
+    const client = await connect()
+    expect(client.build).toBe(await buildOf(binary))
+    expect(client.build).toMatch(/^[0-9a-f]+$/)
+    expect(client.canReplace).toBe(process.platform === 'linux')
+    expect(client.alive).toBe(true)
   })
 
   it('sends requests and receives replies, events and output', async () => {
@@ -119,6 +128,12 @@ describe('DaemonClient against the engine', () => {
 })
 
 describe('DaemonClient ordering and errors', () => {
+  it('takes nothing for granted from an engine that does not tell its build', async () => {
+    await fakeEngine(({ id }, socket) => socket.write(helloReply(id)))
+    const client = await connect()
+    expect([client.build, client.canReplace]).toEqual([undefined, false])
+  })
+
   it('rejects a pending request when the connection ends', async () => {
     await fakeEngine(({ id, method }, socket) => {
       if (method === 'hello') socket.write(helloReply(id))

@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest'
+import type { AgentStatus, EngineSnapshot, Session } from '../shared/protocol'
+import { EngineMirror } from './engine-mirror'
+
+const project = (id: string) => ({ id, name: id, path: `/${id}`, color: '#fff' })
+const session = (id: number, more: Partial<Session> = {}): Session => ({
+  id,
+  projectId: 'p',
+  kind: 'shell',
+  title: `sessão ${id}`,
+  cwd: '/p',
+  status: 'running',
+  exitCode: null,
+  cols: 80,
+  rows: 24,
+  createdAt: 1,
+  agent: null,
+  unread: false,
+  ...more
+})
+const calling = (status: AgentStatus, since = 1): Partial<Session> => ({
+  agent: { name: 'claude', status, since, detail: null },
+  unread: true
+})
+const snapshot = (sessions: Session[], more: Partial<EngineSnapshot> = {}): EngineSnapshot => ({
+  projects: [project('p')],
+  sessions,
+  ...more
+})
+
+describe('EngineMirror', () => {
+  it('has nothing to tell before a first state, nor without a change', () => {
+    const mirror = new EngineMirror()
+    const waiting = snapshot([session(1, calling('needs'))])
+    expect(mirror.catchUp(waiting)).toEqual([])
+    expect(mirror.catchUp(structuredClone(waiting))).toEqual([])
+    mirror.forget()
+    expect(mirror.catchUp(snapshot([]))).toEqual([])
+  })
+
+  it('tells what changed, after the events that had already come', () => {
+    const mirror = new EngineMirror()
+    mirror.learn(snapshot([session(1), session(2)], { settings: { codexOwnProcess: true } }))
+    mirror.receive({ event: 'session.updated', data: session(1, { title: 'nova' }) })
+    mirror.receive({ event: 'session.created', data: session(3) })
+    const exited = session(3, { status: 'exited', exitCode: 0 })
+    const now = {
+      projects: [project('p'), project('q')],
+      sessions: [session(1, { title: 'nova' }), exited, session(4)],
+      settings: { codexOwnProcess: false },
+      limits: []
+    }
+    expect(mirror.catchUp(now)).toEqual([
+      { event: 'session.closed', data: { id: 2 } },
+      { event: 'projects.updated', data: { projects: now.projects } },
+      { event: 'session.updated', data: exited },
+      { event: 'session.created', data: session(4) },
+      { event: 'settings.updated', data: now.settings },
+      { event: 'limits.updated', data: { limits: [] } }
+    ])
+  })
+
+  it('calls the person again only for what happened meanwhile', () => {
+    const mirror = new EngineMirror()
+    mirror.learn(snapshot([session(1, calling('needs')), session(2, calling('needs')), session(3)]))
+    const events = mirror.catchUp(
+      snapshot([session(1, calling('needs')), session(2, calling('needs', 2)), session(3, calling('done'))])
+    )
+    expect(events.filter(({ event }) => event === 'session.attention').map(({ data }) => data)).toEqual([
+      { id: 2, status: 'needs' },
+      { id: 3, status: 'done' }
+    ])
+  })
+})

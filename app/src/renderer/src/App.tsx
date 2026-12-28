@@ -15,6 +15,7 @@ import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
 import { type Store, StoreContext, useStore } from './state/store'
+import { updateQuestion } from './labels'
 import { type Action, keymap } from './terminal/keymap'
 import { TerminalView } from './terminal/TerminalView'
 
@@ -204,6 +205,17 @@ function Dialogs() {
           message={`Encerrar ${title}? O processo será finalizado.`}
           confirm="Encerrar"
           onConfirm={() => void actions.closeSession(dialog.id)}
+          onCancel={actions.dismissDialog}
+        />
+      )
+    }
+    case 'update': {
+      const running = state.sessions.filter(({ status }) => status === 'running').length
+      return (
+        <ConfirmDialog
+          message={updateQuestion(running)}
+          confirm="Encerrar e atualizar"
+          onConfirm={() => void actions.update(true)}
           onCancel={actions.dismissDialog}
         />
       )

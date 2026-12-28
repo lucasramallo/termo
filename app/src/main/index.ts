@@ -1,16 +1,31 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { channels } from '../shared/api'
 import { AgentActivation } from './agent-activation'
 import { createAgentPlugins } from './agent-plugins'
 import { CodexLimitsReader } from './codex-limits'
 import { DaemonLink } from './daemon-link'
-import { daemonPath, ensureDaemon } from './daemon-process'
+import { buildOf, daemonPath, endDaemon, ensureDaemon, findDaemon } from './daemon-process'
+import { Installation } from './installation'
 import { registerIpc } from './ipc'
 import { macMenu } from './menu'
 import { Notifications } from './notifications'
+import { argumentsWith, intentionOf, Updater } from './updater'
 import { isAllowedNavigation, windowOptions } from './window'
+
+/** Between two looks for a newer installation with the window in sight. */
+const INSTALLATION_CHECK_MS = 60_000
+
+/** By its path, which an installation gives to the new version. */
+const program = process.execPath
+const engineProgram = daemonPath(process.env, {
+  packaged: app.isPackaged,
+  devBinary: join(import.meta.dirname, '../../../target/debug/termod'),
+  resourcesPath: process.resourcesPath
+})
+/** With an engine that was chosen by hand, the app is not a whole installation. */
+const choseEngine = !!process.env['TERMO_DAEMON_BIN']
 
 let mainWindow: BrowserWindow | undefined
 let activation: AgentActivation | undefined
@@ -43,21 +58,21 @@ const notifications = new Notifications({
 const link = new DaemonLink({
   connect: (handlers) =>
     ensureDaemon({
-      binary: daemonPath(process.env, {
-        packaged: app.isPackaged,
-        devBinary: join(import.meta.dirname, '../../../target/debug/termod'),
-        resourcesPath: process.resourcesPath
-      }),
+      binary: engineProgram,
       env: process.env,
       handlers
     }),
+  reconnect: (handlers, timeoutMs) => findDaemon(process.env, handlers, timeoutMs),
+  end: (client) => endDaemon(client, process.env),
   onStatus: (status) => {
-    if (status === 'lost') {
+    // The second one also follows an engine that was ended for an update.
+    if (status === 'lost' || status === 'connecting') {
       notifications.forget()
       activation?.forget()
       codexLimits?.forget()
     }
     send(channels.connection, status)
+    updater.refresh()
   },
   onEvent: (event) => {
     send(channels.event, event)
@@ -73,6 +88,26 @@ const link = new DaemonLink({
   onOutput: (id, offset, data) => send(channels.output, id, offset, new Uint8Array(data))
 })
 
+const updater = new Updater({
+  link,
+  // Only a path with a directory: `resolve` would make another program of a bare name.
+  binary: isAbsolute(engineProgram) || !/[\\/]/.test(engineProgram) ? engineProgram : resolve(engineProgram),
+  buildOf,
+  // The one of the repository changes with every build, and the sessions of
+  // whoever develops can go on with the engine that they have.
+  followsEngine: app.isPackaged || choseEngine,
+  installation:
+    app.isPackaged && !choseEngine
+      ? new Installation([program, join(process.resourcesPath, 'app.asar'), engineProgram])
+      : undefined,
+  relaunch: (intention) => {
+    // It starts once this one is gone, with the lock of the data free.
+    app.relaunch({ execPath: program, args: argumentsWith(process.argv.slice(1), intention) })
+    app.quit()
+  },
+  onChange: (state) => send(channels.updateChanged, state)
+})
+
 function createWindow(): void {
   const window = new BrowserWindow(windowOptions(app.commandLine.getSwitchValue('ozone-platform') !== 'headless'))
   mainWindow = window
@@ -84,6 +119,7 @@ function createWindow(): void {
   // A page that was reloaded or is gone will never acknowledge its output.
   window.webContents.on('did-navigate', () => link.detachAll())
   window.webContents.on('render-process-gone', () => link.detachAll())
+  window.on('focus', () => void updater.check())
   window.on('closed', () => {
     mainWindow = undefined
     // Without a window there are none, and a click would find nothing to bring.
@@ -121,6 +157,7 @@ function start(): void {
       window: () => mainWindow,
       link,
       notifications,
+      updater,
       plugins: activation,
       codexLimits,
       dataDir: app.getPath('userData'),
@@ -128,7 +165,10 @@ function start(): void {
       shell,
       clipboard
     })
-    void link.connect()
+    void updater.start(link.connect(), intentionOf(process.argv))
+    setInterval(() => {
+      if (mainWindow?.isVisible() && !mainWindow.isMinimized()) void updater.check()
+    }, INSTALLATION_CHECK_MS).unref()
     codexLimits.refresh()
     createWindow()
 

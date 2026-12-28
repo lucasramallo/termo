@@ -10,12 +10,14 @@ import { connectionLost } from './daemon-client'
 import type { DaemonLink } from './daemon-link'
 import { isLayout, loadLayout, saveLayout } from './layout-store'
 import type { Notifications } from './notifications'
+import type { Updater } from './updater'
 
 export interface IpcDependencies {
   ipcMain: Pick<IpcMain, 'handle' | 'on'>
   window(): BrowserWindow | undefined
   link: DaemonLink
   notifications: Pick<Notifications, 'requestedSession' | 'opened'>
+  updater: Pick<Updater, 'state' | 'update'>
   plugins: Pick<AgentActivation, 'states' | 'install' | 'remove'>
   codexLimits: Pick<CodexLimitsReader, 'current' | 'refresh'>
   /** Where the layout is kept. */
@@ -59,6 +61,11 @@ export function registerIpc(deps: IpcDependencies): void {
   handle(channels.connectionStatus, null, () => link.status)
   handle(channels.requestedSession, undefined, () => deps.notifications.requestedSession())
   handle(channels.restartDaemon, invalid, () => link.connect())
+
+  handle(channels.updateState, null, () => deps.updater.state)
+  handle(channels.update, invalid, (endSessions) =>
+    typeof endSessions === 'boolean' ? deps.updater.update(endSessions) : invalid
+  )
 
   handle(channels.addProject, invalid, async (area): Promise<Result<Project | null>> => {
     if (area !== undefined && !isString(area)) return invalid

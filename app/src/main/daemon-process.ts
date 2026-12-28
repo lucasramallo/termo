@@ -1,9 +1,9 @@
 // Finds the engine, and starts it if nobody is listening.
 
-import { type ChildProcess, spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { DaemonClient, type DaemonHandlers, DaemonError } from './daemon-client'
 
 const RETRY_MS = 50
@@ -57,12 +57,7 @@ export interface EnsureOptions {
 /** Connects to the engine, starting one that outlives this process if needed. */
 export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient> {
   const { handlers, timeoutMs = 5000, lockedTimeoutMs = 8000, scopeTimeoutMs = 1000 } = options
-  const env = { ...options.env }
-  delete env['ELECTRON_RUN_AS_NODE']
-  // The engine runs in another directory: relative paths must mean the same there.
-  for (const name of ['TERMO_RUNTIME_DIR', 'TERMO_DATA_DIR', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
-    if (env[name]) env[name] = resolve(env[name])
-  }
+  const env = engineEnv(options.env)
   // A bare name is looked up in PATH.
   const binary = basename(options.binary) === options.binary ? options.binary : resolve(options.binary)
   const endpoint = endpointPath(env)
@@ -92,6 +87,108 @@ export async function ensureDaemon(options: EnsureOptions): Promise<DaemonClient
     if (!engine || engine.outcome === 'locked') engine = startEngine(binary, env, inScope)
     else if (inScope && Date.now() - engine.startedAt > scopeTimeoutMs) endIfWaiting(engine)
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+  }
+}
+
+/** What the engine is started with, and where it is looked for. */
+function engineEnv(from: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...from }
+  delete env['ELECTRON_RUN_AS_NODE']
+  // The engine runs in another directory: relative paths must mean the same there.
+  for (const name of ['TERMO_RUNTIME_DIR', 'TERMO_DATA_DIR', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
+    if (env[name]) env[name] = resolve(env[name])
+  }
+  return env
+}
+
+/** Connects to an engine that is there or about to be, and never starts one. */
+export async function findDaemon(
+  env: NodeJS.ProcessEnv,
+  handlers: DaemonHandlers,
+  timeoutMs: number
+): Promise<DaemonClient> {
+  const endpoint = endpointPath(engineEnv(env))
+  const end = Date.now() + timeoutMs
+  for (;;) {
+    try {
+      return await DaemonClient.connect(endpoint, handlers, Math.max(end - Date.now(), RETRY_MS))
+    } catch (error) {
+      if (Date.now() >= end || !(error instanceof DaemonError) || error.code !== 'connection_failed') throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+  }
+}
+
+/** The build of the engine in a file, or undefined if it does not run or is from before there were builds. */
+export function buildOf(binary: string, timeoutMs = 10_000): Promise<string | undefined> {
+  // A bare name could be another program for the engine, which does not look it up.
+  if (!isAbsolute(binary)) return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    execFile(binary, ['build'], { timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
+      const build = stdout.trim()
+      resolve(!error && /^[0-9a-f]{1,64}$/.test(build) ? build : undefined)
+    })
+  })
+}
+
+const notEnded = () => new DaemonError('update_failed', 'Não foi possível encerrar o motor anterior. Nada mudou.')
+
+/**
+ * Ends the engine of a connection, and its sessions with it. Fails if it goes on
+ * running, or without touching anything if its process is not known for certain.
+ */
+export async function endDaemon(client: DaemonClient, env: NodeJS.ProcessEnv, timeoutMs = 10_000): Promise<void> {
+  const { pid } = client
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) throw notEnded()
+  // It answers now, so the process that has this number is still the one that gave it.
+  await client.request('state')
+  if (!client.alive || (process.platform === 'linux' && !holdsEndpoint(pid, endpointPath(engineEnv(env))))) {
+    throw notEnded()
+  }
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch {
+    throw notEnded()
+  }
+  const end = Date.now() + timeoutMs
+  while (client.alive || isRunning(pid)) {
+    if (Date.now() >= end) {
+      // Without the connection it is already leaving, and the next one waits for the lock.
+      if (client.alive) throw notEnded()
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_MS))
+  }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Whether a process has the socket of the engine open. The number could be of another PID namespace. */
+function holdsEndpoint(pid: number, endpoint: string): boolean {
+  try {
+    const sockets = new Set<string>()
+    for (const line of readFileSync('/proc/net/unix', 'utf8').split('\n').slice(1)) {
+      // Num RefCount Protocol Flags Type St Inode Path
+      const [, inode, path] = /^\S+ \S+ \S+ \S+ \S+ \S+ +(\d+) (.*)$/.exec(line) ?? []
+      if (path === endpoint) sockets.add(`socket:[${inode}]`)
+    }
+    return readdirSync(`/proc/${pid}/fd`).some((name) => {
+      try {
+        return sockets.has(readlinkSync(`/proc/${pid}/fd/${name}`))
+      } catch {
+        // Closed since it was listed.
+        return false
+      }
+    })
+  } catch {
+    return false
   }
 }
 

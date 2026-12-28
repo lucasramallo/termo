@@ -16,6 +16,7 @@ describe('ipc', () => {
   let clipboard: { readText(): Promise<string>; writeText(text: string): Promise<void> }
   let currentLink: { pid: number | undefined }
 
+  const update = { available: true, failure: null }
   const limits = { status: 'failed', limits: null }
   const states = { claude: 'active', codex: 'absent' }
   const mainFrame = {}
@@ -57,6 +58,7 @@ describe('ipc', () => {
       window: () => window,
       link: currentLink as DaemonLink,
       notifications: { requestedSession: record('requestedSession', 7), opened: record('opened') },
+      updater: { state: update, update: record('update', ok) },
       plugins: { states: record('states', states), install: record('install', ok), remove: record('remove', ok) },
       codexLimits: { current: limits, refresh: record('refreshLimits') },
       dataDir: dir,
@@ -88,7 +90,7 @@ describe('ipc', () => {
     async (event) => {
       for (const [channel, handler] of handlers) {
         const answer = await handler(event, 1, 'https://example.com', 1)
-        if (channel === channels.loadLayout) expect(answer).toBeNull()
+        if (channel === channels.loadLayout || channel === channels.updateState) expect(answer).toBeNull()
         else if (channel === channels.paste) expect(answer).toBe('')
         else if (answer !== undefined && channel !== channels.connectionStatus) {
           expect(answer).toMatchObject({ ok: false, code: 'invalid_params' })
@@ -99,6 +101,8 @@ describe('ipc', () => {
   )
 
   it.each([
+    [channels.update, []],
+    [channels.update, ['true']],
     [channels.removeProject, [1]],
     [channels.addProject, [1]],
     [channels.addProject, [null]],

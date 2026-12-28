@@ -89,3 +89,9 @@ export function elapsed(since: number, now: number): string {
   const hours = Math.floor(minutes / 60)
   return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} d`
 }
+
+/** Before an update that ends the sessions that are running. */
+export function updateQuestion(running: number): string {
+  if (running === 1) return 'Atualizar encerra 1 sessão em andamento. Ela não pode ser recuperada.'
+  return `Atualizar encerra ${running} sessões em andamento. Elas não podem ser recuperadas.`
+}

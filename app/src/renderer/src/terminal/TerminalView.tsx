@@ -15,6 +15,8 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
   const exited = session.status === 'exited'
   const { api, actions, getState, claimUnseen } = useStoreContext()
   const focusRequest = useSelector((state) => state.focusRequest)
+  const updating = useSelector((state) => state.updating)
+  const wasUpdating = useRef(updating)
   const container = useRef<HTMLDivElement>(null)
   const terminal = useRef<SessionTerminal>(null)
   const seenRequest = useRef(focusRequest)
@@ -52,6 +54,11 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
     takeFocus(focusRequest !== seenRequest.current)
     seenRequest.current = focusRequest
   }, [focused, focusRequest])
+
+  useEffect(() => {
+    if (wasUpdating.current && !updating) terminal.current?.resume()
+    wasUpdating.current = updating
+  }, [updating])
 
   return <div className="terminal-view" ref={container} />
 })

@@ -87,11 +87,11 @@ done <<<"$(generated_dirs old)"
 
 if [ "$updated" = yes ]; then
   echo "Termo atualizado em $app_dir"
-  echo "Se o Termo estiver aberto, feche a janela e abra de novo para usar a versão nova."
+  echo "Se o Termo estiver aberto, clique em Reiniciar para atualizar, no rodapé da lateral. Se o botão não aparecer, feche a janela e abra de novo."
 else
   echo "Termo instalado em $app_dir"
   echo "Abra pelo menu de aplicativos ou com: $launcher"
 fi
 if [ "$old_in_use" = yes ]; then
-  echo "A versão anterior ainda está em execução. As sessões abertas continuam no motor antigo até ele encerrar (veja o README)."
+  echo "A versão anterior ainda está em execução. As sessões abertas continuam nela até a atualização."
 fi

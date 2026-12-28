@@ -1,6 +1,7 @@
 // A built app with a real engine in temporary directories. Nothing of whoever
 // runs the tests is seen: not their home, shell, programs, display or clipboard.
 
+import type { ChildProcess } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -30,6 +31,8 @@ type Modifier = 'control' | 'shift'
 export interface Options {
   /** The packaged executable. Without it, the build in `out`. */
   executablePath?: string
+  /** The engine to start. The one of the repository, or that of the variable of whoever runs the tests. */
+  engine?: string
 }
 
 export class Termo {
@@ -39,11 +42,15 @@ export class Termo {
   readonly project = join(this.root, 'projeto')
   readonly env: Record<string, string>
   private running: ElectronApplication | undefined
+  /** Its process, which Playwright does not tell once it is gone. */
+  private child: ChildProcess | undefined
   page!: Page
   private readonly options: Options
 
   constructor(options: Options = {}) {
     this.options = options
+    // A package has its own.
+    const engine = options.engine ?? (options.executablePath ? undefined : process.env['TERMO_DAEMON_BIN'])
     const bin = join(this.home, 'bin')
     mkdirSync(bin, { recursive: true })
     mkdirSync(this.project)
@@ -86,7 +93,8 @@ export class Termo {
       TERMO_DATA_DIR: join(this.root, 'data'),
       // An engine without sessions ends by itself. One with a session running
       // does not, even without a window: only `stopEngine` ends it.
-      TERMO_IDLE_MS: '10000'
+      TERMO_IDLE_MS: '10000',
+      ...(engine && { TERMO_DAEMON_BIN: engine })
     }
   }
 
@@ -115,6 +123,7 @@ export class Termo {
       // Playwright turns the sandbox off unless asked not to.
       chromiumSandbox: true
     })
+    this.child = this.running.process()
     // The clipboard of the headless instance is already its own; this also keeps
     // every read and write of the app in a variable of the test.
     await this.app.evaluate(({ clipboard, shell, dialog, Notification }, folder) => {
@@ -148,7 +157,7 @@ export class Termo {
     const app = this.running
     if (!app) return
     this.running = undefined
-    const child = app.process()
+    const child = this.child!
     const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
     await app.close().catch(() => {})
     clearTimeout(timer)
@@ -162,10 +171,19 @@ export class Termo {
 
   /** The process id of the engine listening, if one is. */
   async enginePid(timeoutMs = 1000): Promise<number | undefined> {
+    return (await this.askEngine(timeoutMs))?.pid
+  }
+
+  /** Which program it runs. */
+  async engineBuild(): Promise<string | undefined> {
+    return (await this.askEngine(1000))?.build
+  }
+
+  private async askEngine(timeoutMs: number): Promise<DaemonClient | undefined> {
     try {
       const client = await DaemonClient.connect(endpointPath(this.env), {}, timeoutMs)
       client.close()
-      return client.pid
+      return client
     } catch {
       return undefined
     }

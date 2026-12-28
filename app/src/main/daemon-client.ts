@@ -26,6 +26,12 @@ const MISMATCH = 'O motor em execução é de outra versão. Encerre as sessões
 /** Input is split so that no paste can exceed the frame limit. */
 const INPUT_CHUNK = 1024 * 1024
 
+interface Hello {
+  pid: number
+  build?: string
+  canReplace?: boolean
+}
+
 interface Pending {
   resolve(value: unknown): void
   reject(error: DaemonError): void
@@ -42,6 +48,14 @@ type Message = {
 export class DaemonClient {
   /** Process id of the engine. Session ids are only meaningful within it. */
   pid = 0
+  /**
+   * Which program the engine runs: the same as another only if both have the same
+   * content. Empty if it could not tell, and undefined for an engine from before
+   * it could be replaced.
+   */
+  build: string | undefined
+  /** Whether another program can take its place without ending the sessions. */
+  canReplace = false
   /** Resolves when the connection ends, for any reason. */
   readonly closed: Promise<void>
 
@@ -79,8 +93,10 @@ export class DaemonClient {
     const client = new DaemonClient(createConnection(endpoint), handlers)
     const timer = setTimeout(() => client.close(), timeoutMs)
     try {
-      const hello = await client.request<{ pid: number }>('hello', { protocol: PROTOCOL_VERSION })
+      const hello = await client.request<Hello>('hello', { protocol: PROTOCOL_VERSION })
       client.pid = hello.pid
+      client.build = typeof hello.build === 'string' ? hello.build : undefined
+      client.canReplace = hello.canReplace === true
       return client
     } catch (error) {
       client.close()
@@ -91,6 +107,11 @@ export class DaemonClient {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /** False once the connection has ended, a little before `closed` tells it. */
+  get alive(): boolean {
+    return !this.socket.destroyed
   }
 
   request<T>(method: string, params: object = {}): Promise<T> {

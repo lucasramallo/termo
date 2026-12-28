@@ -5,8 +5,8 @@ import { join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { DaemonClient } from './daemon-client'
-import { daemonPath, endpointPath, ensureDaemon } from './daemon-process'
-import { binary, failingBinary, isAlive,type Sandbox, sandbox, startEngine, unix, until } from './test-support/engine'
+import { buildOf, daemonPath, endDaemon, endpointPath, ensureDaemon, findDaemon } from './daemon-process'
+import { binary, failingBinary, isAlive, type Sandbox, sandbox, startEngine, unix, until } from './test-support/engine'
 
 describe('endpointPath', () => {
   const unix = (env: NodeJS.ProcessEnv) => endpointPath(env, 'linux', 1000)
@@ -256,5 +256,51 @@ describe('ensureDaemon', () => {
     } finally {
       starter.kill('SIGKILL')
     }
+  })
+})
+
+describe('an engine that is running', () => {
+  let box: Sandbox
+
+  beforeEach(() => (box = sandbox()))
+  afterEach(() => box.dispose())
+
+  it('is found, and never started', async () => {
+    await expect(findDaemon(box.env, {}, 200)).rejects.toMatchObject({ code: 'connection_failed' })
+    const finding = findDaemon(box.env, {}, 5000)
+    const pid = await startEngine(box)
+    const client = await finding
+    expect(client.pid).toBe(pid)
+    client.close()
+  })
+
+  it.runIf(unix)('is ended, with its process', async () => {
+    const pid = await startEngine(box)
+    const client = await findDaemon(box.env, {}, 1000)
+    await endDaemon(client, box.env)
+    expect([client.alive, isAlive(pid)]).toEqual([false, false])
+  })
+
+  it.runIf(process.platform === 'linux')('is not ended by the number of another process', async () => {
+    const pid = await startEngine(box)
+    const client = await findDaemon(box.env, {}, 1000)
+    const other = spawn('sleep', ['60'])
+    try {
+      for (const wrong of [other.pid!, 0, 1, -1, process.pid, NaN]) {
+        client.pid = wrong
+        await expect(endDaemon(client, box.env)).rejects.toMatchObject({ code: 'update_failed' })
+      }
+      expect([isAlive(other.pid!), isAlive(pid), client.alive]).toEqual([true, true, true])
+    } finally {
+      other.kill('SIGKILL')
+      client.close()
+    }
+  })
+
+  it('has a build that only a program that works tells', async () => {
+    await expect(buildOf(binary)).resolves.toMatch(/^[0-9a-f]+$/)
+    await expect(buildOf(failingBinary)).resolves.toBeUndefined()
+    await expect(buildOf(join(box.root, 'missing'))).resolves.toBeUndefined()
+    await expect(buildOf('termod')).resolves.toBeUndefined()
   })
 })
