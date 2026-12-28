@@ -19,8 +19,8 @@ Ordem de construção:
 ## Fora do escopo
 
 - Procurar e baixar versões novas. Depende de onde elas serão publicadas.
-- Worktrees, revisão e tarefas (entrega 5). SSH e outras máquinas (entrega 6).
-- Iniciar serviços sozinho, reiniciar os que falham e definir ordem entre eles.
+- Worktrees, revisão e tarefas (entrega 6). SSH e outras máquinas (entrega 7).
+- Iniciar serviços sozinho e reiniciar os que falham. A ordem entre eles fica para a entrega 5.
 - Notificação do sistema para serviço que falhou ou limite alto.
 - Contexto usado por agent e filtro "Só problemas" dos logs, que estão no protótipo.
 - CPU, memória e porta no Windows. Iniciar, parar e ver os logs funciona.
