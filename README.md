@@ -95,7 +95,8 @@ Uma área separa projetos, como os do trabalho e os pessoais. Com pelo menos um 
 Um serviço é um comando que fica rodando no projeto, como `npm run dev`. Crie um em **Nova sessão**, no tipo Serviço, ou na aba **Painel** do projeto, que mostra porta, CPU, memória e logs.
 
 - O serviço continua cadastrado quando está parado. O Termo não inicia nem reinicia serviços sozinho.
-- **Parar** pede que ele termine e força depois de 10 segundos, com tudo que o comando iniciou naquele terminal. O mesmo vale para o que sobrar quando ele termina sozinho. Por isso, não use `&` no fim do comando.
+- **Parar** pede que ele termine e força depois de 10 segundos, com tudo que o comando iniciou, até um navegador aberto por ele. O mesmo vale para o que sobrar quando ele termina sozinho. Por isso, não use `&` no fim do comando.
+- Escapa só um programa que se desliga do terminal e do comando logo ao iniciar, como um daemon ou `setsid programa &`. Esse precisa ser encerrado à mão.
 - A porta é descoberta pelo que o serviço abriu. Clique nela para abrir `localhost` no navegador.
 - Em CPU, 100% é um núcleo inteiro. A memória é aproximada.
 - Para um contêiner do Docker, os logs aparecem, mas porta, CPU e memória dele não.
@@ -196,3 +197,4 @@ TERMO_PACKAGED="$PWD/dist/linux-unpacked/termo" npx playwright test packaged
 - Leitores de tela não leem a saída dos terminais.
 - Em distribuições que restringem namespaces de usuário (Ubuntu 23.10 ou mais novo, por exemplo), o Electron pode não abrir a partir desta instalação.
 - O instalador recusa uma pasta pessoal com `%` no caminho.
+- Ao atualizar no Linux, resta um risco pequeno: se o motor novo passar no teste e quebrar logo depois de assumir, as sessões se perdem.

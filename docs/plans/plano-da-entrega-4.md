@@ -156,19 +156,6 @@ Horários em milissegundos desde 1970.
 ## Tarefa 7: ponta a ponta, revisão e documentação
 
 - [x] Cenários: atualizar com um shell vivo; criar, falhar, parar e reiniciar um serviço; ver porta e limites com agents falsos.
-- [ ] Revisão independente do diff inteiro (feita) e correção do que ela encontrar.
-- [ ] README, situação da entrega e `lokke check`.
-- [ ] Gerar o pacote e instalar. Avisar a pessoa de que esta primeira atualização ainda encerra as sessões. Não reiniciar por ela.
-
-## Onde parou, em 28/12/2026
-
-Pausado a pedido da pessoa. As tarefas 1 a 6 estão em commits. A revisão independente foi feita, e as correções da janela também estão em commit.
-
-**Falta corrigir no motor**, com um teste para cada item. Há trabalho parcial, ainda não revisado nem testado, sem commit em `crates/termod`:
-
-- [ ] **Troca que perde as sessões.** Depois do `execve`, a retomada abre o log, relê os arquivos de dados e duplica os terminais. Se isso falha, a volta ao motor antigo falha igual. Levar projetos, serviços e configurações no estado, tornar o log opcional, conferir os descritores livres antes da troca e seguir com as outras sessões se um terminal não puder ser retomado. Foi reproduzido com `services.json`, `projects.json` ou `termod.log` sem permissão, e com 31 sessões e `ulimit -n 256`.
-- [ ] **Projetos que somem** após a troca, se `projects.json` estiver corrompido no disco. Mesma correção.
-- [ ] **Serviço com filho em outra sessão de terminal** (`setsid`, `detached: true`), que sobrevive ao parar e não é medido. Incluir os descendentes, sem risco de reuso de pid.
-- [ ] **Limites:** um tipo repetido ou uma renovação a mais de 400 dias descarta o aviso inteiro. Descartar só esse item.
-
-Depois: todos os testes com motor e janela juntos, README e situação da entrega, pacote, `packaged.spec.ts` e instalação.
+- [x] Revisão independente do diff inteiro e correção do que ela encontrar.
+- [x] README, situação da entrega e `lokke check`.
+- [x] Gerar o pacote e instalar. Avisar a pessoa de que esta primeira atualização ainda encerra as sessões. Não reiniciar por ela.

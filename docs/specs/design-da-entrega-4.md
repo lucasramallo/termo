@@ -65,7 +65,7 @@ Um serviço é um nome e um comando salvos em um projeto, como "api" e `npm run 
 - **Criar:** em Nova sessão, tipo Serviço, ou na aba Painel. O serviço inicia ao ser criado.
 - **Iniciar, parar e reiniciar:** no Painel e no Monitor.
 - **Editar e excluir:** no Painel. Excluir um que está rodando pergunta antes.
-- **Parar** pede ao serviço que termine e espera até 10 segundos antes de forçar. Vale para o comando e tudo que ele iniciou.
+- **Parar** pede ao serviço que termine e espera até 10 segundos antes de forçar. Vale para o comando e tudo que ele iniciou, menos um programa que se desliga do terminal e do comando logo ao iniciar, como um daemon.
 - **Estados:** rodando, parando, parado e falhou. Falhou é quando ele termina sozinho com erro.
 
 O comando roda na pasta do projeto, pelo shell da pessoa, como as sessões. Os logs são a saída do terminal do serviço, que também aparece na lateral e pode ir para um painel. Depois de parar, os últimos logs ficam disponíveis até ele iniciar de novo.
