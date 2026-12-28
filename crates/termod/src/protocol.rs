@@ -152,6 +152,9 @@ pub struct Project {
     pub name: String,
     pub path: String,
     pub color: String,
+    /// `None` without one, as in the files saved before there were areas.
+    #[serde(default)]
+    pub area: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

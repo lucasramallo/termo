@@ -577,6 +577,277 @@ fn a_change_that_cannot_be_saved_is_refused() {
     assert_eq!(client.ok("state", json!({})), before);
 }
 
+/// A running engine with a greeted client and the projects `a`, `b` and `c`.
+fn setup_areas() -> (Sandbox, Engine, Client, [String; 3]) {
+    let sandbox = Sandbox::new();
+    let engine = sandbox.start();
+    let mut client = sandbox.client();
+    let projects = ["a", "b", "c"].map(|name| {
+        let dir = sandbox.path(&format!("work/{name}"));
+        fs::create_dir(&dir).unwrap();
+        client.add_project(&dir)
+    });
+    (sandbox, engine, client, projects)
+}
+
+/// The area of each project, in order.
+fn areas(projects: &Value) -> Value {
+    let projects = projects.as_array().unwrap();
+    projects
+        .iter()
+        .map(|project| project.get("area").expect("no area field").clone())
+        .collect()
+}
+
+impl Client {
+    /// Sets an area and checks that the reply, the only event and the state agree.
+    /// Returns the area of each project.
+    fn set_area(&mut self, params: Value) -> Value {
+        let result = self.ok("area.set", params);
+        assert_eq!(self.event("projects.updated"), result);
+        self.assert_no_area_event();
+        assert_eq!(
+            self.ok("state", json!({}))["projects"],
+            result["projects"],
+            "the state differs from the reply"
+        );
+        areas(&result["projects"])
+    }
+
+    /// An event is always queued before the reply to a later request.
+    fn assert_no_area_event(&mut self) {
+        self.ok("state", json!({}));
+        let updated = |(name, _): &(String, Value)| name == "projects.updated";
+        assert!(!self.events.iter().any(updated), "{:?}", self.events);
+    }
+}
+
+#[test]
+fn areas_are_created_edited_renamed_and_deleted() {
+    let (sandbox, _engine, mut client, [a, b, c]) = setup_areas();
+    let mut other = sandbox.client();
+    let before = client.ok("state", json!({}))["projects"].take();
+    assert_eq!(areas(&before), json!([null, null, null]));
+
+    // The name is trimmed, and a repeated project counts once.
+    assert_eq!(
+        client.set_area(json!({"name": " Work\n", "projects": [a, b, a]})),
+        json!(["Work", "Work", null])
+    );
+    let event = other.event("projects.updated");
+    let mut expected = before.clone();
+    expected[0]["area"] = json!("Work");
+    expected[1]["area"] = json!("Work");
+    assert_eq!(event, json!({"projects": expected}));
+
+    // Other projects, under the same name.
+    assert_eq!(
+        client.set_area(json!({"name": "Work", "projects": [b, c]})),
+        json!([null, "Work", "Work"])
+    );
+    // Another name and other projects at once.
+    assert_eq!(
+        client.set_area(json!({"name": "Clients", "previous": "Work", "projects": [a, c]})),
+        json!(["Clients", null, "Clients"])
+    );
+    // From one area to another. The old one stays while it has a project.
+    assert_eq!(
+        client.set_area(json!({"name": "Home", "previous": null, "projects": [b, c]})),
+        json!(["Clients", "Home", "Home"])
+    );
+    // Only the area named is deleted, and its projects stay.
+    assert_eq!(
+        client.set_area(json!({"name": "Home", "projects": []})),
+        json!(["Clients", null, null])
+    );
+    assert_eq!(
+        client.set_area(json!({"name": "Any", "previous": "Clients", "projects": []})),
+        json!([null, null, null])
+    );
+    assert_eq!(client.ok("state", json!({}))["projects"], before);
+}
+
+#[test]
+fn area_names_are_unique_whatever_their_case() {
+    let (_sandbox, _engine, mut client, [a, b, c]) = setup_areas();
+    client.set_area(json!({"name": "Ação", "projects": [a]}));
+    client.set_area(json!({"name": "Home", "projects": [b]}));
+    let before = client.ok("state", json!({}));
+    for params in [
+        json!({"name": "AÇÃO", "projects": [c]}),
+        json!({"name": "ação", "projects": []}),
+        json!({"name": "home", "previous": "Ação", "projects": [a]}),
+        // No merging, not even with all the projects of the other.
+        json!({"name": "Home", "previous": "Ação", "projects": [a, b]}),
+        json!({"name": "Home", "previous": "Ação", "projects": []}),
+    ] {
+        let id = client.send_request("area.set", params);
+        assert_eq!(
+            client.response(id)["error"],
+            json!({"code": "area_exists", "message": "Já existe uma área com esse nome."})
+        );
+    }
+    client.assert_no_area_event();
+    assert_eq!(client.ok("state", json!({})), before);
+
+    // Its own name in another case is no other area.
+    assert_eq!(
+        client.set_area(json!({"name": "AÇÃO", "previous": "Ação", "projects": [a]})),
+        json!(["AÇÃO", "Home", null])
+    );
+}
+
+#[test]
+fn area_requests_that_are_not_valid_change_nothing() {
+    let (_sandbox, _engine, mut client, [a, b, _]) = setup_areas();
+    client.set_area(json!({"name": "Work", "projects": [a]}));
+    let before = client.ok("state", json!({}));
+    for name in ["", " \t\n", "a\nb", "a\rb", "a\u{2028}b", &"é".repeat(41)] {
+        for params in [
+            json!({"name": name, "projects": [b]}),
+            json!({"name": name, "previous": "Work", "projects": []}),
+        ] {
+            assert_eq!(
+                client.err("area.set", params),
+                "invalid_params",
+                "{name:?} was accepted"
+            );
+        }
+    }
+    for params in [
+        json!({}),
+        json!({"projects": [a]}),
+        // Not the same as an empty list, which deletes.
+        json!({"name": "Work"}),
+        json!({"name": "Work", "projects": null}),
+        json!({"name": "Work", "projects": [1]}),
+        json!({"name": 1, "projects": [a]}),
+        json!({"name": "Work", "previous": 1, "projects": [a]}),
+    ] {
+        assert_eq!(client.err("area.set", params), "invalid_params");
+    }
+    for params in [
+        json!({"name": "Work", "projects": [b, "missing"]}),
+        json!({"name": "New", "previous": "Gone", "projects": [b]}),
+        json!({"name": "New", "previous": "work", "projects": [b]}),
+    ] {
+        assert_eq!(client.err("area.set", params), "not_found");
+    }
+    client.assert_no_area_event();
+    assert_eq!(client.ok("state", json!({})), before);
+
+    // The limit is in characters, after trimming. Unknown fields are ignored.
+    let longest = "é".repeat(40);
+    assert_eq!(
+        client.set_area(json!({"name": format!(" {longest} "), "projects": [b], "color": "red"})),
+        json!(["Work", longest, null])
+    );
+}
+
+#[test]
+fn an_area_request_that_changes_nothing_is_not_saved_nor_told() {
+    let (sandbox, _engine, mut client, [a, b, _]) = setup_areas();
+    client.set_area(json!({"name": "Work", "projects": [a, b]}));
+    let state = client.ok("state", json!({}));
+    let file = sandbox.path("data/projects.json");
+    fs::remove_file(&file).unwrap();
+    for params in [
+        json!({"name": "Work", "projects": [b, a]}),
+        json!({"name": "Work", "previous": "Work", "projects": [a, b]}),
+        json!({"name": "Missing", "projects": []}),
+    ] {
+        let result = client.ok("area.set", params);
+        assert_eq!(result, json!({"projects": state["projects"]}));
+    }
+    client.assert_no_area_event();
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_new_project_can_have_an_area() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let home = sandbox.path("home");
+    for area in [json!(""), json!("a\nb"), json!("x".repeat(41)), json!(1)] {
+        assert_eq!(
+            client.err("project.add", json!({"path": home, "area": area})),
+            "invalid_params"
+        );
+    }
+    client.event("project.added");
+    let added = client.ok("project.add", json!({"path": home, "area": " Work "}));
+    assert_eq!(added["area"], "Work");
+    assert_eq!(client.event("project.added"), added);
+
+    // One that is already there keeps its own, or none.
+    let again = client.ok("project.add", json!({"path": home, "area": "Other"}));
+    assert_eq!(again, added);
+    let work = sandbox.path("work");
+    let again = client.ok("project.add", json!({"path": work, "area": "Work"}));
+    assert_eq!(
+        (&again["id"], &again["area"]),
+        (&json!(project), &json!(null))
+    );
+
+    // No second area that differs only in case.
+    let data = sandbox.path("data");
+    let added = client.ok("project.add", json!({"path": data, "area": "WORK"}));
+    assert_eq!(added["area"], "Work");
+    let run = sandbox.path("run");
+    let added = client.ok("project.add", json!({"path": run, "area": null}));
+    assert_eq!(added["area"], json!(null));
+}
+
+#[test]
+fn an_area_that_cannot_be_saved_is_refused() {
+    let (sandbox, _engine, mut client, [a, b, _]) = setup_areas();
+    client.set_area(json!({"name": "Work", "projects": [a]}));
+    let before = client.ok("state", json!({}));
+    let file = sandbox.path("data/projects.json");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("x")).unwrap();
+    let params = json!({"name": "Clients", "previous": "Work", "projects": [b]});
+    assert_eq!(client.err("area.set", params.clone()), "internal");
+    client.assert_no_area_event();
+    assert_eq!(client.ok("state", json!({})), before);
+
+    // Nothing is left behind that stops the next try.
+    fs::remove_dir_all(&file).unwrap();
+    assert_eq!(client.set_area(params), json!([null, "Clients", null]));
+}
+
+#[test]
+fn areas_survive_a_restart() {
+    let (sandbox, mut engine, mut client, [a, _, c]) = setup_areas();
+    client.set_area(json!({"name": "Ação", "projects": [a, c]}));
+    let before = client.ok("state", json!({}));
+    engine.signal("-TERM");
+    assert!(engine.wait().success());
+    let _engine = sandbox.start();
+    assert_eq!(sandbox.client().ok("state", json!({})), before);
+}
+
+#[test]
+fn projects_saved_before_areas_are_kept() {
+    let sandbox = Sandbox::new();
+    let mut projects = json!([
+        {"id": "1", "name": "a", "path": sandbox.path("work"), "color": "#4f9dff"},
+        {"id": "2", "name": "b", "path": sandbox.path("home"), "color": "#9a78ff"},
+    ]);
+    let file = sandbox.path("data/projects.json");
+    let contents = json!({"version": 1, "projects": projects});
+    fs::write(&file, contents.to_string()).unwrap();
+    let _engine = sandbox.start();
+    let mut client = sandbox.client();
+    projects[0]["area"] = json!(null);
+    projects[1]["area"] = json!(null);
+    assert_eq!(client.ok("state", json!({}))["projects"], projects);
+
+    client.set_area(json!({"name": "Work", "projects": ["2"]}));
+    projects[1]["area"] = json!("Work");
+    let stored: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(stored, json!({"version": 1, "projects": projects}));
+}
+
 #[test]
 fn sessions_are_created_with_the_documented_fields() {
     let (sandbox, _engine, mut client, project) = setup();

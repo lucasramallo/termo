@@ -33,6 +33,8 @@ const PROTOCOL: u32 = 1;
 
 const MAX_TITLE: usize = 80;
 
+const MAX_AREA: usize = 40;
+
 /// The Windows console measures its size in signed 16-bit numbers.
 const MAX_SIDE: u16 = i16::MAX as u16;
 
@@ -262,6 +264,17 @@ struct Hello {
 #[derive(Deserialize)]
 struct AddProject {
     path: PathBuf,
+    /// Only for a project that is not there yet.
+    area: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SetArea {
+    name: String,
+    /// The name it had, to rename it.
+    previous: Option<String>,
+    /// All the projects of the area. Without any, there is no area.
+    projects: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -385,6 +398,7 @@ impl Registry {
                 Ok(())
             }
             "project.add" => self.add_project(&reply, params).await,
+            "area.set" => self.set_area(&reply, params).await,
             "project.remove" => self.remove_project(&reply, params).await,
             "session.create" => self.create_session(&reply, params).await,
             "session.rename" => self.rename_session(&reply, params),
@@ -477,7 +491,8 @@ impl Registry {
     }
 
     async fn add_project(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
-        let AddProject { path } = parse(params)?;
+        let AddProject { path, area } = parse(params)?;
+        let area = area.as_deref().map(area_name).transpose()?;
         if !path.is_absolute() {
             return Err(invalid("O caminho da pasta precisa ser absoluto."));
         }
@@ -492,7 +507,7 @@ impl Registry {
                 reply.ok(existing);
                 return Ok(());
             }
-            let project = new_project(&state.projects, path);
+            let project = new_project(&state.projects, path, area);
             let mut projects = state.projects.clone();
             projects.push(project.clone());
             (project, projects)
@@ -503,6 +518,35 @@ impl Registry {
         state.broadcast("project.added", &project);
         reply.ok(&project);
         state.projects.push(project);
+        Ok(())
+    }
+
+    async fn set_area(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let SetArea {
+            name,
+            previous,
+            projects: members,
+        } = parse(params)?;
+        let name = area_name(&name)?;
+
+        let _saving = self.saving.lock().await;
+        let projects = {
+            let state = lock(&self.state);
+            let projects = with_area(&state.projects, &name, previous.as_deref(), &members)?;
+            if projects == state.projects {
+                reply.ok(json!({"projects": projects}));
+                return Ok(());
+            }
+            projects
+        };
+        self.save(projects.clone()).await?;
+
+        let mut state = lock(&self.state);
+        // Nothing else changes them while `saving` is held.
+        state.projects = projects;
+        let result = json!({"projects": state.projects});
+        state.broadcast("projects.updated", &result);
+        reply.ok(result);
         Ok(())
     }
 
@@ -952,7 +996,64 @@ fn resolve_dir(path: &Path) -> Option<String> {
     Some(text.into())
 }
 
-fn new_project(existing: &[Project], path: String) -> Project {
+/// The name of an area as it is kept.
+fn area_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if !(1..=MAX_AREA).contains(&name.chars().count()) {
+        return Err(invalid(format!(
+            "O nome da área precisa ter de 1 a {MAX_AREA} caracteres."
+        )));
+    }
+    let breaks_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if name.contains(breaks_line) {
+        return Err(invalid("O nome da área precisa ficar em uma só linha."));
+    }
+    Ok(name.into())
+}
+
+/// An existing area with this name, whatever the case.
+fn find_area<'a>(projects: &'a [Project], name: &str) -> Option<&'a str> {
+    let name = name.to_lowercase();
+    projects
+        .iter()
+        .filter_map(|project| project.area.as_deref())
+        .find(|area| area.to_lowercase() == name)
+}
+
+/// The projects after the area `previous`, or else `name`, is called `name` and
+/// has exactly these members.
+fn with_area(
+    projects: &[Project],
+    name: &str,
+    previous: Option<&str>,
+    members: &[String],
+) -> Result<Vec<Project>> {
+    let exists = |area: &str| projects.iter().any(|p| p.area.as_deref() == Some(area));
+    if previous.is_some_and(|previous| !exists(previous)) {
+        return Err(error("not_found", "A área não existe mais."));
+    }
+    let own = previous.unwrap_or(name);
+    if find_area(projects, name).is_some_and(|area| area != own) {
+        return Err(error("area_exists", "Já existe uma área com esse nome."));
+    }
+    if !members
+        .iter()
+        .all(|id| projects.iter().any(|project| project.id == *id))
+    {
+        return Err(no_project());
+    }
+    let mut projects = projects.to_vec();
+    for project in &mut projects {
+        if members.contains(&project.id) {
+            project.area = Some(name.into());
+        } else if project.area.as_deref() == Some(own) {
+            project.area = None;
+        }
+    }
+    Ok(projects)
+}
+
+fn new_project(existing: &[Project], path: String, area: Option<String>) -> Project {
     let mut id = now_ms();
     while existing
         .iter()
@@ -970,6 +1071,8 @@ fn new_project(existing: &[Project], path: String) -> Project {
         name: name.unwrap_or(&path).into(),
         color: COLORS[color].into(),
         path,
+        // Not a second area that differs only in case.
+        area: area.map(|area| find_area(existing, &area).map_or(area.clone(), Into::into)),
     }
 }
 
