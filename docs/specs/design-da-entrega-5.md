@@ -28,9 +28,24 @@ Ordem de construção:
 
 ## Como funciona
 
+### Configuração
+
+Em Configurações, a opção **Serviços automáticos** vem desativada. Só quem quiser ativa:
+
+| | Desativada | Ativada |
+|---|---|---|
+| Serviços e ambientes criados pela pessoa | Funcionam | Funcionam |
+| Contêineres do Docker | Só os que a pessoa colocar em um ambiente | Aparecem sozinhos no projeto |
+| Agent cria e controla serviços | Não. O agent trabalha como hoje | Sim, com autorização |
+| Detecção de servidores do agent | Não | Sim |
+
+- Ativar não dispensa a autorização dos comandos.
+- Desativar não para nada: o que já foi criado continua cadastrado e rodando. Só deixa de aparecer o que era detectado.
+- A mudança vale na hora, inclusive nas sessões abertas que já têm o plugin atualizado.
+
 ### Contêineres do Docker
 
-O Compose marca em cada contêiner a pasta de onde ele subiu. Com isso, o Termo mostra cada um no projeto certo, não importa quem o iniciou: o agent, a pessoa ou um `make up`.
+O Compose marca em cada contêiner a pasta de onde ele subiu. Com isso, e com os serviços automáticos ativados, o Termo mostra cada um no projeto certo, não importa quem o iniciou: o agent, a pessoa ou um `make up`.
 
 - **O que aparece:** nome do serviço no Compose, estado, saúde, portas publicadas, CPU, memória e logs.
 - **Onde:** no Painel do projeto cuja pasta contém a do Compose, e no Monitor. Contêineres de pastas fora do Termo não aparecem.
@@ -62,7 +77,7 @@ O ambiente aparece no Monitor e no Painel de cada projeto que participa. A pesso
 
 ### Serviços criados pelo agent
 
-O plugin do Termo ganha uma skill que ensina o agent a usar o Termo para o que precisa ficar rodando, em vez de deixar em segundo plano. Ela usa um comando do próprio Termo, que só funciona dentro de uma sessão dele:
+Só com os serviços automáticos ativados. O plugin do Termo ganha uma skill que ensina o agent a usar o Termo para o que precisa ficar rodando, em vez de deixar em segundo plano. Ela usa um comando do próprio Termo, que só funciona dentro de uma sessão dele:
 
 | O agent pode | Precisa de autorização |
 |---|---|
@@ -97,7 +112,7 @@ Exige atualizar o plugin e abrir uma sessão nova. No Codex, pode ser preciso ap
 
 ### Detecção do que o agent deixou rodando
 
-O agent pode esquecer de usar o Termo. Quando um programa iniciado em uma sessão abre uma porta, ele aparece no Painel e no Monitor, marcado como "iniciado pelo Claude Code", com porta, CPU, memória e parar.
+Só com os serviços automáticos ativados. O agent pode esquecer de usar o Termo. Quando um programa iniciado em uma sessão abre uma porta, ele aparece no Painel e no Monitor, marcado como "iniciado pelo Claude Code", com porta, CPU, memória e parar.
 
 - **Sem logs:** a saída vai para o agent, e a tela diz isso.
 - **Transformar em serviço:** abre o cadastro com o comando preenchido. Ao confirmar, o Termo para o original e inicia o serviço, com logs e reinício.
@@ -124,6 +139,7 @@ O agent pode esquecer de usar o Termo. Quando um programa iniciado em uma sessã
 
 ## Pronto quando
 
+- Com os serviços automáticos desativados, que é o padrão, nada aparece sozinho e nenhum agent cria serviços.
 - Um pedido a um agent, com uma autorização, sobe um sistema com banco, API e worker na ordem certa.
 - Cada parte mostra estado, logs, CPU e memória, e porta quando tiver.
 - Fechar a sessão do agent e a janela não para nada.

@@ -63,6 +63,7 @@ Levar o Termo do protótipo ao uso diário em 7 entregas. Cada uma terá design 
 - Contêineres do Docker no Painel e no Monitor, com porta, uso e logs.
 - Ambientes: serviços de um ou mais projetos que sobem juntos, na ordem certa.
 - Detecção dos servidores que um agent deixou rodando, que podem virar serviços.
+- Uma configuração, desativada por padrão, para o que é automático.
 
 ### Entrega 6: trabalho em paralelo
 
