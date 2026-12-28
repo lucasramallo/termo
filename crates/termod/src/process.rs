@@ -75,7 +75,7 @@ pub fn agent_above() -> Option<u32> {
     None
 }
 
-fn is_shell(name: &str) -> bool {
+pub fn is_shell(name: &str) -> bool {
     // A login shell may have a dash before its name.
     matches!(
         name.trim_start_matches('-'),

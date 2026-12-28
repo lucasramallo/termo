@@ -17,11 +17,11 @@ pub type Member = (Pid, u64);
 
 /// What the system tells about a process that is running.
 #[derive(Debug, Clone, Copy)]
-struct Process {
-    parent: i32,
-    session: i32,
+pub struct Process {
+    pub parent: i32,
+    pub session: i32,
     /// In the unit of the system.
-    started: u64,
+    pub started: u64,
 }
 
 /// The system did not tell, which says nothing about the process.
@@ -43,6 +43,15 @@ impl Table {
             listed: system::all(),
             read: HashMap::new(),
         }
+    }
+
+    pub fn pids(&self) -> BTreeSet<i32> {
+        self.listed.clone()
+    }
+
+    /// `None` also if the system does not tell.
+    pub fn look(&mut self, pid: i32) -> Option<Process> {
+        self.get(pid).ok().flatten()
     }
 
     fn get(&mut self, pid: i32) -> Look {
@@ -78,6 +87,12 @@ impl Family {
     pub fn members(&self) -> impl Iterator<Item = Member> {
         let known = self.known.iter();
         known.filter_map(|(pid, started)| Some((Pid::from_raw(*pid)?, *started)))
+    }
+
+    /// Those that have any of the others under them now.
+    pub fn parents(&self) -> BTreeSet<i32> {
+        let looks = self.known.keys().filter_map(|pid| system::look(*pid).ok()?);
+        looks.map(|process| process.parent).collect()
     }
 
     /// Finds who is new, and costs little if nobody started in the computer. Only
@@ -175,9 +190,26 @@ pub fn is_in_session(pid: Pid, leader: Pid) -> bool {
     unsafe { libc::getsid(pid.as_raw_nonzero().get()) == leader.as_raw_nonzero().get() }
 }
 
-/// Whether it ignores SIGTERM, as interactive shells do. `false` if unknown.
-pub fn ignores_term(pid: Pid) -> bool {
-    system::ignores_term(pid)
+/// What a process does with SIGTERM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Term {
+    /// Or it is not known.
+    Takes,
+    /// It waits. An interactive shell does that while it starts another process,
+    /// and may ignore it, along with what waited, right after.
+    Blocks,
+    /// As interactive shells do.
+    Ignores,
+}
+
+pub fn term(pid: Pid) -> Term {
+    system::term(pid)
+}
+
+/// Whether it still runs the same command line as the one that made it, as before
+/// it becomes another program. `false` if unknown.
+pub fn is_copy(pid: Pid, of: Pid) -> bool {
+    system::is_copy(pid, of)
 }
 
 #[cfg(target_os = "linux")]
@@ -187,7 +219,7 @@ mod system {
 
     use rustix::process::Pid;
 
-    use super::{Look, Process, Unknown};
+    use super::{Look, Process, Term, Unknown};
 
     pub fn all() -> BTreeSet<i32> {
         let entries = fs::read_dir("/proc").into_iter().flatten();
@@ -223,13 +255,26 @@ mod system {
         }))
     }
 
-    pub fn ignores_term(pid: Pid) -> bool {
+    pub fn term(pid: Pid) -> Term {
         let status = fs::read_to_string(format!("/proc/{}/status", pid.as_raw_nonzero()));
-        status.is_ok_and(|status| {
-            let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
-            let ignored = ignored.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
-            ignored.is_some_and(|mask| mask & (1 << (libc::SIGTERM - 1)) != 0)
-        })
+        let status = status.unwrap_or_default();
+        let has = |name: &str| {
+            let mask = status.lines().find_map(|line| line.strip_prefix(name));
+            let mask = mask.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
+            mask.is_some_and(|mask| mask & (1 << (libc::SIGTERM - 1)) != 0)
+        };
+        if has("SigIgn:") {
+            Term::Ignores
+        } else if has("SigBlk:") {
+            Term::Blocks
+        } else {
+            Term::Takes
+        }
+    }
+
+    pub fn is_copy(pid: Pid, of: Pid) -> bool {
+        let line = |pid: Pid| fs::read(format!("/proc/{}/cmdline", pid.as_raw_nonzero())).ok();
+        line(pid).is_some_and(|own| !own.is_empty() && Some(own) == line(of))
     }
 }
 
@@ -240,7 +285,7 @@ mod system {
 
     use rustix::process::Pid;
 
-    use super::{Look, Process, Unknown};
+    use super::{Look, Process, Term, Unknown};
 
     pub fn all() -> BTreeSet<i32> {
         // SAFETY: without a buffer it only tells how many there are.
@@ -274,7 +319,11 @@ mod system {
         }))
     }
 
-    pub fn ignores_term(_: Pid) -> bool {
+    pub fn term(_: Pid) -> Term {
+        Term::Takes
+    }
+
+    pub fn is_copy(_: Pid, _: Pid) -> bool {
         false
     }
 }

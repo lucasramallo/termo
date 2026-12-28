@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -25,7 +26,7 @@ use rustix::io::{FdFlags, fcntl_setfd};
 use serde::{Deserialize, Serialize};
 
 use crate::registry::Contents;
-use crate::{descriptors, paths, registry, session, store};
+use crate::{descriptors, paths, registry, session, signals, store};
 
 /// Changes when an older engine writes something that this one cannot read. What
 /// is only added needs a default instead.
@@ -188,13 +189,19 @@ pub fn check() -> anyhow::Result<()> {
 
 /// Whether `binary` runs here and understands this state.
 pub fn try_program(binary: &Path, state: &File) -> anyhow::Result<()> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("handoff-check")
         .stdin(state.try_clone()?)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("cannot run")?;
+        .stderr(Stdio::null());
+    let prepare = || {
+        signals::restore();
+        Ok(())
+    };
+    // SAFETY: it only makes system calls.
+    unsafe { command.pre_exec(prepare) };
+    let mut child = command.spawn().context("cannot run")?;
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {

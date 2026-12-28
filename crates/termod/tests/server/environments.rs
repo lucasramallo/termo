@@ -23,7 +23,7 @@ fn serve() {
     }
 }
 
-fn serve_command(port: u16, waits: bool) -> String {
+pub fn serve_command(port: u16, waits: bool) -> String {
     format!(
         "{}{SERVE_PORT}={port} '{}' --exact environments::serve --ignored",
         if waits { "TEST_WAITS=1 " } else { "" },
@@ -31,7 +31,7 @@ fn serve_command(port: u16, waits: bool) -> String {
     )
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.local_addr().unwrap().port()
 }
@@ -133,7 +133,7 @@ fn running(sandbox: &Sandbox, name: &str, digit: char) -> Value {
 /// The calls to Compose, without where its files are.
 fn compose_calls(docker: &FakeDocker) -> Vec<String> {
     let calls = docker.calls().into_iter();
-    let calls = calls.filter(|call| call.starts_with("<compose>"));
+    let calls = calls.filter(|call| call.starts_with("<compose>") && !call.contains("<config>"));
     let short = calls.map(|call| {
         let verb = if call.contains("<stop>") {
             "stop"
@@ -578,6 +578,91 @@ fn a_failure_blocks_what_needs_it_and_only_that() {
     wait_for(&mut client, &id, end);
 }
 
+/// An item is also starting before its container runs.
+fn wait_running(client: &mut Client, service: &str) {
+    eventually("the container to run", || {
+        let state = client.ok("state", json!({}));
+        let mut all = state["containers"].as_array().unwrap().iter();
+        all.any(|each| each["service"] == service && each["state"] == "running")
+    });
+}
+
+/// Of a container that ends by itself.
+fn ended(sandbox: &Sandbox, name: &str, digit: char, code: i32) -> Value {
+    let mut container = container(name, digit, &sandbox.path("work"), "exited");
+    container["state"]["ExitCode"] = json!(code);
+    container
+}
+
+#[test]
+fn what_needs_one_that_ends_waits_for_that() {
+    let (sandbox, docker, _engine, mut client, project) = setup_with(&[]);
+    docker.define("init", &running(&sandbox, "init", 'a'));
+    docker.define("db", &running(&sandbox, "db", 'b'));
+    let api = add(&mut client, &project, "api", "sleep 1000");
+    // Somebody else waits for its end, so it is not ready when it runs.
+    let config = json!({"services": {"iam": {"depends_on": {
+        "init": {"condition": "service_completed_successfully"},
+        "db": {"condition": "service_healthy"},
+    }}}});
+    docker.write("config", &config.to_string());
+    let items = [
+        compose(&sandbox, "db", &[]),
+        compose(&sandbox, "init", &["db"]),
+        service("api", &api, &["init"]),
+    ];
+    let id = set(&mut client, "a", &items);
+    call(&mut client, "start", &id);
+    wait_for(
+        &mut client,
+        &id,
+        "starting: db ready, init starting, api waiting",
+    );
+    wait_running(&mut client, "init");
+    let db = running(&sandbox, "db", 'b');
+    docker.set(&[db.clone(), ended(&sandbox, "init", 'a', 0)]);
+    let end = wait_for(&mut client, &id, "idle: db ready, init stopped, api ready");
+    assert_eq!(detail(&end, "init"), "Terminou.");
+    assert_eq!(docker.count(&format!("<start><{}>", "a".repeat(64))), 0);
+
+    // Another start runs it again, and this time it fails.
+    client.ok("service.stop", json!({"id": api}));
+    wait_for(
+        &mut client,
+        &id,
+        "idle: db ready, init stopped, api stopped",
+    );
+    call(&mut client, "start", &id);
+    wait_for(
+        &mut client,
+        &id,
+        "starting: db ready, init starting, api waiting",
+    );
+    wait_running(&mut client, "init");
+    assert_eq!(docker.count(&format!("<start><{}>", "a".repeat(64))), 1);
+    docker.set(&[db.clone(), ended(&sandbox, "init", 'a', 1)]);
+    wait_for(&mut client, &id, "idle: db ready, init failed, api blocked");
+}
+
+#[test]
+fn one_that_somebody_stopped_did_not_finish() {
+    let (sandbox, docker, _engine, mut client, project) = setup_with(&[]);
+    let db = with_health(running(&sandbox, "db", 'a'), "starting");
+    docker.define("db", &db);
+    let api = add(&mut client, &project, "api", "sleep 1000");
+    let items = [compose(&sandbox, "db", &[]), service("api", &api, &["db"])];
+    let id = set(&mut client, "a", &items);
+    call(&mut client, "start", &id);
+    wait_for(&mut client, &id, "starting: db starting, api waiting");
+    wait_running(&mut client, "db");
+    docker.pid("listening");
+    // As `docker stop` does.
+    docker.kill('a');
+    docker.set(&[ended(&sandbox, "db", 'a', 0)]);
+    let end = wait_for(&mut client, &id, "idle: db stopped, api blocked");
+    assert_eq!(detail(&end, "api"), "Precisa de db, que parou.");
+}
+
 #[test]
 fn what_never_gets_ready_fails_and_goes_on_running() {
     let (sandbox, docker, _engine, mut client, project) =
@@ -645,6 +730,11 @@ fn a_port_that_somebody_has_is_told_and_left_alone() {
     let expected = format!("A porta {port} já está em uso por ");
     assert!(told.starts_with(&expected), "{told}");
     assert!(told.contains(&std::process::id().to_string()), "{told}");
+    // By its program, and not by the thread that the system names it after.
+    let program = std::env::current_exe().unwrap();
+    let program = program.file_name().unwrap().to_str().unwrap();
+    let shown: String = program.chars().take(20).collect();
+    assert!(told.contains(&shown), "{told}");
     assert_eq!(client.ok("state", json!({}))["sessions"], json!([]));
 
     // Another service.
@@ -799,6 +889,27 @@ fn two_environments_start_the_same_container_once() {
     assert_eq!(compose_calls(&docker), ["up db", "up db"]);
 }
 
+#[test]
+fn an_item_says_which_container_it_is() {
+    let (sandbox, docker, _engine, mut client, project) = setup_with(&[]);
+    std::os::unix::fs::symlink(sandbox.path("work"), sandbox.path("link")).unwrap();
+    // Docker tells the folder as it was typed when it was made.
+    let mut db = container("db", 'a', &sandbox.path("link"), "running");
+    db["ports"] = json!({});
+    docker.define("db", &db);
+    let api = add(&mut client, &project, "api", "sleep 1000");
+    let items = [compose(&sandbox, "db", &[]), service("api", &api, &["db"])];
+    let id = set(&mut client, "a", &items);
+    let before = progress(&mut client, &id);
+    assert_eq!(before["items"][0].get("container"), Some(&Value::Null));
+    assert_eq!(before["items"][1].get("container"), None);
+    call(&mut client, "start", &id);
+    let end = wait_for(&mut client, &id, "idle: db ready, api ready");
+    let state = client.ok("state", json!({}));
+    assert!(state["containers"][0]["id"].is_string());
+    assert_eq!(end["items"][0]["container"], state["containers"][0]["id"]);
+}
+
 // Docker
 
 #[test]
@@ -944,24 +1055,31 @@ fn an_older_engine_is_replaced() {
     turn(&mut client, true);
     let api = add(&mut client, &project, "api", "sleep 1000");
     let session = start(&mut client, &api);
-    assert!(client.ok("state", json!({})).get("environments").is_none());
-    // As one that was newer left it.
+    let state = client.ok("state", json!({}));
+    assert!(state.get("requests").is_none());
     let items = [compose(&sandbox, "db", &[]), service("api", &api, &["db"])];
-    let kept = json!({"id": "e", "name": "a", "items": items});
-    let file = json!({"version": 1, "environments": [kept]});
-    fs::write(
-        sandbox.path("data/environments.json"),
-        serde_json::to_vec(&file).unwrap(),
-    )
-    .unwrap();
+    let kept = if state.get("environments").is_some() {
+        client.ok("environment.set", json!({"name": "a", "items": items}))
+    } else {
+        // As one that was newer left it.
+        let kept = json!({"id": "e", "name": "a", "items": items});
+        let file = json!({"version": 1, "environments": [kept]});
+        fs::write(
+            sandbox.path("data/environments.json"),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+        kept
+    };
+    let id = kept["id"].as_str().unwrap().to_owned();
     let mut client = handoff::replace(&sandbox, client, Path::new(TERMOD));
     let state = client.ok("state", json!({}));
     assert_eq!(state["environments"], json!([kept]));
     assert_eq!(state["sessions"][0]["id"], session);
     assert_eq!(state["services"][0]["folder"], "");
-    wait_for(&mut client, "e", "idle: db ready, api ready");
-    call(&mut client, "stop", "e");
-    wait_for(&mut client, "e", "idle: db stopped, api stopped");
+    wait_for(&mut client, &id, "idle: db ready, api ready");
+    call(&mut client, "stop", &id);
+    wait_for(&mut client, &id, "idle: db stopped, api stopped");
 }
 
 #[test]

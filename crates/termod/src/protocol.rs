@@ -2,6 +2,7 @@
 //!
 //! Every frame is `[u32 BE length of the rest][u8 type][payload]`.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
@@ -222,6 +223,85 @@ pub enum ItemTarget {
     },
 }
 
+/// Something that takes connections, and that an agent left running outside of its
+/// terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detected {
+    pub id: String,
+    /// `None` once that is closed.
+    pub session_id: Option<u32>,
+    pub agent: Option<AgentName>,
+    pub project_id: String,
+    pub name: String,
+    pub command: String,
+    /// An absolute path.
+    pub folder: String,
+    pub ports: BTreeSet<u16>,
+    /// Somebody asked for its end.
+    pub stopping: bool,
+}
+
+/// Services and containers that an agent wants to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceRequest {
+    pub id: String,
+    pub session_id: u32,
+    pub agent: Option<AgentName>,
+    /// The name of what they are to be in, if anything.
+    pub environment: Option<String>,
+    pub environment_change: Option<Change>,
+    pub items: Vec<RequestedItem>,
+    /// Folders to add as projects.
+    pub new_projects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Change {
+    New,
+    Changed,
+    Same,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedItem {
+    #[serde(rename = "type")]
+    pub kind: ItemKind,
+    pub name: String,
+    /// An absolute path, without links.
+    pub folder: String,
+    /// `None` for a container.
+    pub command: Option<String>,
+    pub port: Option<u16>,
+    /// Of Compose, as absolute paths. The default ones if there are none.
+    pub files: Vec<String>,
+    /// Names of others.
+    pub needs: Vec<String>,
+    pub change: Change,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousItem>,
+    /// Accepting ends the one that is running, and starts it again.
+    pub restarts: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Service,
+    Container,
+}
+
+/// What a service is until somebody accepts the change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PreviousItem {
+    pub command: String,
+    pub folder: String,
+    pub port: Option<u16>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemState {
@@ -254,6 +334,10 @@ pub struct ItemProgress {
     /// Of a failure that a program may want to tell apart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Only for containers: the id of the one that it is, or `null` while it does
+    /// not exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

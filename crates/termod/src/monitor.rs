@@ -1,7 +1,7 @@
 //! How much the computer and the services use. Every number about a CPU needs two
 //! readings, so the first one only prepares the next.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Instant;
 
@@ -15,6 +15,7 @@ pub struct Sample {
     pub machine: Machine,
     pub sessions: Vec<Usage>,
     pub containers: Vec<ContainerUsage>,
+    pub detected: Vec<DetectedUsage>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +38,15 @@ pub struct Usage {
     pub memory: u64,
     /// TCP ports where it takes connections.
     pub ports: BTreeSet<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DetectedUsage {
+    pub id: String,
+    /// 100 is one core.
+    pub cpu: f64,
+    /// In bytes. What processes share counts once for each.
+    pub memory: u64,
 }
 
 /// A container to measure.
@@ -119,22 +129,29 @@ impl Meter {
         (usage, unknown)
     }
 
-    /// `sessions` are the id of each one and its processes. Takes a while, and
+    /// `sessions` are the id of each one and its processes, and `detected` the
+    /// same of what runs outside of them. Takes a while, and
     /// must not run twice at a time. `None` if there is nothing to compare with,
     /// or if the system does not tell.
-    pub fn read(&mut self, sessions: &[(u32, Vec<Member>)]) -> Option<Sample> {
+    pub fn read(
+        &mut self,
+        sessions: &[(u32, Vec<Member>)],
+        detected: &[(String, Vec<Member>)],
+    ) -> Option<Sample> {
         let machine = self.system.machine();
         let at = Instant::now();
-        let read = sessions.iter().map(|(id, members)| {
+        let groups = sessions.iter().map(|(_, members)| members);
+        let groups = groups.chain(detected.iter().map(|(_, members)| members));
+        let read = groups.map(|members| {
             let processes = members.iter().filter_map(|(pid, started)| {
                 let process = self.system.process(*pid)?;
                 (process.key.1 == *started).then_some(process)
             });
             let pids: Vec<Pid> = members.iter().map(|(pid, _)| *pid).collect();
-            (*id, processes.collect::<Vec<_>>(), pids)
+            (processes.collect::<Vec<_>>(), pids)
         });
         let read: Vec<_> = read.collect();
-        let processes = read.iter().flat_map(|(_, processes, _)| processes);
+        let processes = read.iter().flat_map(|(processes, _)| processes);
         let cpu = processes
             .map(|process| (process.key, process.cpu))
             .collect();
@@ -145,19 +162,35 @@ impl Meter {
             return None;
         }
 
-        let members: Vec<_> = read.iter().map(|(_, _, members)| &members[..]).collect();
+        let (of_sessions, of_detected) = read.split_at(sessions.len());
+        let members: Vec<_> = of_sessions.iter().map(|(_, pids)| &pids[..]).collect();
         let ports = system::ports(&members);
-        let sessions = read.iter().zip(ports).map(|((id, processes, _), ports)| {
+        let measure = |processes: &[Process]| {
             let used = processes.iter().map(|process| {
                 // One that was not there started since, and all of it counts.
                 let before = last.cpu.get(&process.key).copied().unwrap_or(0.0);
                 (process.cpu - before).max(0.0)
             });
+            let cpu = round(used.sum::<f64>() / elapsed * 100.0);
+            (cpu, processes.iter().map(|process| process.memory).sum())
+        };
+        let usage = sessions.iter().zip(of_sessions).zip(ports);
+        let usage = usage.map(|(((id, _), (processes, _)), ports)| {
+            let (cpu, memory) = measure(processes);
             Usage {
                 id: *id,
-                cpu: round(used.sum::<f64>() / elapsed * 100.0),
-                memory: processes.iter().map(|process| process.memory).sum(),
+                cpu,
+                memory,
                 ports,
+            }
+        });
+        let detected = detected.iter().zip(of_detected);
+        let detected = detected.map(|((id, _), (processes, _))| {
+            let (cpu, memory) = measure(processes);
+            DetectedUsage {
+                id: id.clone(),
+                cpu,
+                memory,
             }
         });
         Some(Sample {
@@ -165,8 +198,9 @@ impl Meter {
                 cpu: round(machine.cpu),
                 ..machine
             },
-            sessions: sessions.collect(),
+            sessions: usage.collect(),
             containers: Vec::new(),
+            detected: detected.collect(),
         })
     }
 }
@@ -184,6 +218,15 @@ pub fn opens(port: u16, members: impl FnOnce() -> Option<Vec<Member>>) -> bool {
         .collect();
     let ports = system::ports(&[&pids]);
     ports.iter().any(|ports| ports.contains(&port))
+}
+
+/// The ports of each of these processes.
+pub fn ports_of(pids: &[i32]) -> BTreeMap<i32, BTreeSet<u16>> {
+    let pids: Vec<Pid> = pids.iter().filter_map(|pid| Pid::from_raw(*pid)).collect();
+    let groups: Vec<&[Pid]> = pids.iter().map(std::slice::from_ref).collect();
+    let ports = system::ports(&groups).into_iter();
+    let pids = pids.iter().map(|pid| pid.as_raw_nonzero().get());
+    pids.zip(ports).collect()
 }
 
 /// Who takes the connections of a port of this computer.
@@ -334,8 +377,13 @@ mod system {
             let dir = entry.path();
             if open_sockets(&dir).any(|socket| sockets.contains(&socket)) {
                 holder.pids.push(pid);
-                let name = || fs::read_to_string(dir.join("comm")).ok();
-                holder.name = holder.name.or_else(|| Some(name()?.trim().to_owned()));
+                // The system only knows the name of a thread, which may be any.
+                let thread = || {
+                    let name = fs::read_to_string(dir.join("comm")).ok()?;
+                    Some(name.trim().to_owned())
+                };
+                let name = || crate::detect::program_name(pid).or_else(thread);
+                holder.name = holder.name.or_else(name);
             }
             // It belongs to the system, which tells only this about it.
             let args = fs::read(dir.join("cmdline")).unwrap_or_default();

@@ -118,7 +118,20 @@ pub fn one_line(text: &str) -> Option<String> {
     (len > 0).then_some(line)
 }
 
-fn is_invisible(c: char) -> bool {
+/// Whether a person who reads a text may miss the character, or take it for
+/// another one. Stricter than what is only shown: an emoji may have some of these.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || is_invisible(c)
+        || matches!(c, '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Also those that change the order of the others.
+pub fn is_invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
         | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
         | '\u{e0000}'..='\u{e007f}')
@@ -205,6 +218,13 @@ pub struct Activity {
     detail_of: Option<String>,
     /// From the oldest to the newest.
     requests: Vec<Request>,
+    /// Tasks that it left running when its answer ended, and `status` is only
+    /// about them.
+    #[serde(default)]
+    left: u32,
+    /// All of those are servers, which are not to be waited for.
+    #[serde(default)]
+    only_servers: bool,
 }
 
 impl Activity {
@@ -220,6 +240,8 @@ impl Activity {
             detail: None,
             detail_of: None,
             requests: Vec::new(),
+            left: 0,
+            only_servers: false,
         })
     }
 
@@ -231,8 +253,23 @@ impl Activity {
         // The oldest one is what the agent has on screen.
         Some(match self.open_requests().next() {
             Some(request) => (self.name, AgentStatus::Needs, request.detail.clone()),
+            None if self.left > 0 && self.only_servers => (self.name, AgentStatus::Done, None),
             None => (self.name, self.status, self.detail.clone()),
         })
+    }
+
+    pub fn name(&self) -> AgentName {
+        self.name
+    }
+
+    /// Tasks that keep it from being done.
+    pub fn left(&self) -> u32 {
+        self.left
+    }
+
+    /// Tells whether all that it left running are servers.
+    pub fn set_only_servers(&mut self, only: bool) {
+        self.only_servers = only && self.left > 0;
     }
 
     /// Returns whether the agent asked for something new.
@@ -346,6 +383,7 @@ impl Activity {
         self.status = status;
         self.detail = detail.and_then(one_line);
         self.detail_of = None;
+        (self.left, self.only_servers) = (0, false);
     }
 
     fn open_requests(&self) -> impl Iterator<Item = &Request> {
@@ -425,12 +463,14 @@ impl Activity {
         }
         self.requests.clear();
         // The agent goes on by itself when they end, and stops again.
-        let detail: String = match event.background.unwrap_or(0) {
+        let left = event.background.unwrap_or(0);
+        let detail: String = match left {
             0 => return self.set(AgentStatus::Done, None),
             1 => "1 tarefa em segundo plano".into(),
             count => format!("{count} tarefas em segundo plano"),
         };
         self.set(AgentStatus::Working, Some(&detail));
+        self.left = left;
     }
 
     /// Those of everybody, unless the event is about a subagent.
@@ -534,6 +574,29 @@ mod tests {
                 assert_eq!(activity.current().unwrap().1, status, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn servers_left_behind_are_not_waited_for() {
+        let mut activity = working();
+        activity.set_only_servers(true);
+        shows(&activity, Working, None);
+        activity.apply(&event("Stop", &["background=2"]));
+        shows(&activity, Working, "2 tarefas em segundo plano");
+        activity.set_only_servers(true);
+        shows(&activity, Done, None);
+        activity.set_only_servers(false);
+        shows(&activity, Working, "2 tarefas em segundo plano");
+        activity.set_only_servers(true);
+        activity.apply(&event("PreToolUse", &["tool=Bash", "detail=ls"]));
+        shows(&activity, Working, "ls");
+        // Each answer is looked at again.
+        activity.apply(&event("Stop", &["background=1"]));
+        shows(&activity, Working, "1 tarefa em segundo plano");
+        // Its subagents are something else.
+        activity.apply(&event("Stop", &["background=1", "subagents=1"]));
+        activity.set_only_servers(true);
+        shows(&activity, Working, "1 subagent em andamento");
     }
 
     #[test]

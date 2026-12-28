@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::agent::is_invisible;
 use crate::protocol::{EnvironmentItem, ItemTarget};
+use crate::text::{Text, say};
 
 const MAX_ITEMS: usize = 50;
 
@@ -15,21 +17,33 @@ const MAX_KEY: usize = 64;
 /// Characters of a path, or of the name of a service of Compose.
 const MAX_TEXT: usize = 4096;
 
-/// Checks all that depends on nothing else. The error is for the person.
-pub fn check(items: &[EnvironmentItem]) -> Result<(), String> {
+/// Checks all that depends on nothing else.
+pub fn check(items: &[EnvironmentItem]) -> Result<(), Text> {
     if items.len() > MAX_ITEMS {
-        return Err(format!("Um ambiente pode ter até {MAX_ITEMS} itens."));
+        return Err(say(
+            format!("Um ambiente pode ter até {MAX_ITEMS} itens."),
+            format!("An environment may have up to {MAX_ITEMS} items."),
+        ));
     }
     let mut keys = BTreeSet::new();
     for (at, item) in items.iter().enumerate() {
         if !(1..=MAX_KEY).contains(&item.key.chars().count()) || !is_line(&item.key) {
-            return Err("A chave de um item é inválida.".into());
+            return Err(say(
+                "A chave de um item é inválida.",
+                "The key of an item is not valid.",
+            ));
         }
         if !keys.insert(&*item.key) {
-            return Err(format!("A chave {} se repete.", item.key));
+            return Err(say(
+                format!("A chave {} se repete.", item.key),
+                format!("The key {} is used twice.", item.key),
+            ));
         }
         if items[..at].iter().any(|other| other.target == item.target) {
-            return Err(format!("O item {} se repete.", item.key));
+            return Err(say(
+                format!("O item {} se repete.", item.key),
+                format!("{} is there twice.", item.key),
+            ));
         }
         if let ItemTarget::Container {
             folder,
@@ -43,40 +57,53 @@ pub fn check(items: &[EnvironmentItem]) -> Result<(), String> {
     for item in items {
         if let Some(need) = item.needs.iter().find(|need| !keys.contains(&***need)) {
             let key = &item.key;
-            return Err(format!(
-                "{key} depende de {need}, que não está no ambiente."
+            return Err(say(
+                format!("{key} depende de {need}, que não está no ambiente."),
+                format!("{key} needs {need}, which is not in the environment."),
             ));
         }
     }
     match find_cycle(items) {
-        Some(key) => Err(format!(
-            "{key} depende de si mesmo, direta ou indiretamente."
+        Some(key) => Err(say(
+            format!("{key} depende de si mesmo, direta ou indiretamente."),
+            format!("{key} needs itself, directly or not."),
         )),
         None => Ok(()),
     }
 }
 
-fn check_container(folder: &str, files: &[String], service: &str) -> Result<(), String> {
+fn check_container(folder: &str, files: &[String], service: &str) -> Result<(), Text> {
     let is_text = |text: &str| is_line(text) && text.chars().count() <= MAX_TEXT;
     if !Path::new(folder).is_absolute() || !is_text(folder) {
-        return Err("A pasta de um contêiner precisa ser um caminho absoluto.".into());
+        return Err(say(
+            "A pasta de um contêiner precisa ser um caminho absoluto.",
+            "The folder of a container must be an absolute path.",
+        ));
     }
     let valid = |file: &String| !file.is_empty() && is_text(file);
     if files.len() > MAX_FILES || !files.iter().all(valid) {
-        return Err("Os arquivos do Compose são inválidos.".into());
+        return Err(say(
+            "Os arquivos do Compose são inválidos.",
+            "The compose files are not valid.",
+        ));
     }
     // As Compose wants it. It is about to be an argument.
     let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
     let starts = service.starts_with(|c: char| c.is_ascii_alphanumeric());
     if !starts || !service.chars().all(known) || !is_text(service) {
-        return Err("O nome do serviço do Compose é inválido.".into());
+        return Err(say(
+            "O nome do serviço do Compose é inválido.",
+            "The name of the Compose service is not valid.",
+        ));
     }
     Ok(())
 }
 
 /// Whether it can be shown in one line, as it is.
 fn is_line(text: &str) -> bool {
-    !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    !text.contains(|c: char| {
+        c.is_control() || is_invisible(c) || matches!(c, '\u{2028}' | '\u{2029}')
+    })
 }
 
 /// One of those that wait for themselves. All the needs have to exist.
@@ -156,10 +183,12 @@ mod tests {
             vec![same("a"), same("b")],
             vec![item("", &[])],
             vec![item("a\nb", &[])],
+            vec![item("a\u{202e}b", &[])],
             vec![item("a", &["b"])],
             vec![item("a", &["a"])],
             vec![container("a", &[], "db")],
             vec![container("/a\n", &[], "db")],
+            vec![container("/a\u{200b}", &[], "db")],
             vec![container("/a", &[""], "db")],
             vec![container("/a", &[], "")],
             vec![container("/a", &[], "--all")],
@@ -175,7 +204,7 @@ mod tests {
             item("c", &["d"]),
             item("d", &["c"]),
         ];
-        let message = check(&items).unwrap_err();
+        let message = check(&items).unwrap_err().pt;
         assert!(
             message.starts_with("c ") || message.starts_with("d "),
             "{message}"

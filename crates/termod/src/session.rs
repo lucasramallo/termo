@@ -519,6 +519,20 @@ impl PtySession {
         self.pty.is_prepared()
     }
 
+    /// The process that leads the terminal, which may have ended.
+    #[cfg(unix)]
+    pub fn leader(&self) -> rustix::process::Pid {
+        self.pty.leader()
+    }
+
+    /// The last bytes that were printed.
+    #[cfg(unix)]
+    pub fn recent(&self, max: usize) -> Bytes {
+        let history = lock(&self.output.history);
+        let from = history.end().saturating_sub(max as u64);
+        history.read_from(from.max(history.start()), max).1
+    }
+
     /// Whether the process `pid` runs in this terminal.
     #[cfg(unix)]
     pub fn has_process(&self, pid: u32) -> bool {

@@ -24,6 +24,11 @@ fn main() -> ExitCode {
         termod::hook::ended(text(1), text(2).and_then(|code| code.parse().ok()));
         return ExitCode::SUCCESS;
     }
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == "service") {
+        let args: Vec<_> = args[1..].iter().map(|arg| arg.to_str()).collect();
+        return termod::service::run(&args);
+    }
     if args.first().is_some_and(|arg| arg == "build") && args.len() == 1 {
         let build = termod::program::Program::open().map(|program| program.build().to_owned());
         return match build {
@@ -50,7 +55,7 @@ fn main() -> ExitCode {
     }
     if args.len() != 1 || args[0] != "serve" {
         eprintln!(
-            "usage: termod serve\n       termod hook <claude|codex>\n       termod limits claude\n       termod build\n       termod --version"
+            "usage: termod serve\n       termod hook <claude|codex>\n       termod limits claude\n       termod service <list|logs|apply|wait|start|stop|restart>\n       termod build\n       termod --version"
         );
         return ExitCode::from(2);
     }

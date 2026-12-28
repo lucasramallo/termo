@@ -21,13 +21,22 @@ become() {
 case "$1" in
   ps | inspect | events | stats)
     if [ -e hang ]; then echo $$ >>hung; exec sleep 1000; fi
-    [ ! -e down ] || fail down ;;
+    # The answer of this one takes longer than the others to come.
+    [ "$1" = ps ] && [ -e late ] || [ ! -e down ] || fail down ;;
 esac
 case "$1" in
-  ps) if [ -e garbage ]; then cat garbage
+  ps) if [ -e late ]; then sleep 0.3; [ ! -e down ] || fail down; fi
+      if [ -e garbage ]; then cat garbage
       else grep -o '"id":"[0-9a-f]*"' containers | cut -d'"' -f4; fi ;;
   inspect) cat containers ;;
   events)
+    # Without another program: the shell blocks some while it starts one.
+    # The file may change while it is read, and miss a line.
+    while [ -e /proc/$$/status ] && [ ! -s mask ]; do
+      while read -r name value; do
+        [ "$name" != SigBlk: ] || echo "$value" >mask
+      done </proc/$$/status
+    done
     echo $$ >listening
     tail -n +1 -f events &
     while [ ! -e down ]; do sleep 0.05; done
@@ -44,6 +53,10 @@ case "$1" in
     if [ -e "$1-$2" ]; then become "$(cat "of-$2")" "$1-$2"; fi
     echo "$2" ;;
   compose)
+    case "$line" in *"<config>"*)
+      if [ -e config ]; then cat config; else echo '{}'; fi
+      exit ;;
+    esac
     for service in "$@"; do :; done
     case "$line" in *"<stop>"*) verb=stop ;; *) verb=up ;; esac
     if [ -e "wait-$verb-$service" ]; then
@@ -56,6 +69,12 @@ case "$1" in
     [ -e "$verb-$service" ] || { echo "no such service: $service" >&2; exit 1; }
     become "$service" "$verb-$service" ;;
   logs)
+    case "$line" in *"<--timestamps>"*)
+      echo '2026-12-28T10:00:03Z third'
+      echo '2026-12-28T10:00:01Z first'
+      echo '2026-12-28T10:00:02Z second' >&2
+      exit ;;
+    esac
     echo $$ >logging
     printf 'one\ntwo %s\n' "$DOCKER_CONTEXT"
     while [ ! -e ended ]; do sleep 0.02; done
@@ -127,6 +146,15 @@ impl FakeDocker {
         events
             .write_all(format!("{action:?}\n").as_bytes())
             .unwrap();
+    }
+
+    /// Somebody else sent a signal to a container.
+    pub fn kill(&self, docker: char) {
+        let events = fs::File::options()
+            .append(true)
+            .open(self.dir.join("events"));
+        let id = docker.to_string().repeat(64);
+        writeln!(events.unwrap(), "\"kill\" \"{id}\"").unwrap();
     }
 
     /// At once.
@@ -310,6 +338,34 @@ fn nothing_runs_until_it_is_turned_on() {
         assert_eq!(sample(&mut client), json!([]));
     }
     assert_eq!(docker.calls(), before);
+}
+
+#[test]
+fn containers_are_gone_along_with_docker() {
+    let (sandbox, docker, _engine, mut client, _) = setup_on(postgres);
+    wait_shown(&mut client, "postgres running");
+    // The events fail while it is still looking.
+    docker.write("late", "");
+    docker.tell("start");
+    docker.write("down", "Cannot connect to the Docker daemon.\n");
+    wait_shown(&mut client, "-");
+    docker.remove("down");
+    docker.set(&postgres(&sandbox));
+    wait_shown(&mut client, "postgres running");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_docker_runs_blocks_no_signal() {
+    let (_sandbox, docker, _engine, mut client, _) = setup_on(postgres);
+    wait_shown(&mut client, "postgres running");
+    docker.pid("listening");
+    let mut mask = String::new();
+    eventually("the mask", || {
+        mask = fs::read_to_string(docker.dir.join("mask")).unwrap_or_default();
+        mask.ends_with('\n')
+    });
+    assert_eq!(mask.trim(), "0000000000000000");
 }
 
 #[test]

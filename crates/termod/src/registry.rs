@@ -25,6 +25,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::agent::is_invisible;
 #[cfg(unix)]
 use crate::agent::{Activity, AgentEvent};
 use crate::client::{Client, ClientId, Terminal, encode};
@@ -60,9 +61,19 @@ mod containers;
 #[cfg(unix)]
 use containers::{Containers, SavedContainers, Stats, Verb};
 #[cfg(unix)]
+mod detected;
+#[cfg(unix)]
 mod environments;
 #[cfg(unix)]
+use detected::{Detection, SavedDetection};
+#[cfg(unix)]
+mod requests;
+#[cfg(unix)]
 use environments::{Environments, Look, Place, Run, find_places};
+#[cfg(unix)]
+pub use requests::wait_limit;
+#[cfg(unix)]
+use requests::{Applied, Requests, Ticket};
 
 const PROTOCOL: u32 = 1;
 
@@ -236,6 +247,9 @@ pub struct Registry {
     /// There is somebody new to send samples to.
     #[cfg(unix)]
     sample_asked: tokio::sync::Notify,
+    /// What the agents left running may not be as it was.
+    #[cfg(unix)]
+    look_asked: tokio::sync::Notify,
     /// Held while the projects, the services, the environments or the settings are
     /// being saved and replaced.
     saving: tokio::sync::Mutex<()>,
@@ -340,6 +354,10 @@ struct State {
     containers: Containers,
     #[cfg(unix)]
     environments: Environments,
+    #[cfg(unix)]
+    requests: Requests,
+    #[cfg(unix)]
+    detection: Detection,
     shutting_down: bool,
 }
 
@@ -386,6 +404,8 @@ struct Entry {
     closes: bool,
     #[cfg(unix)]
     look: Look,
+    #[cfg(unix)]
+    applied: Applied,
     /// Of logs, the clients that asked for them or saw them. Nobody else hears
     /// about them.
     viewers: BTreeSet<ClientId>,
@@ -416,6 +436,12 @@ pub struct Saved<P> {
     /// The environments that somebody started or stopped.
     #[serde(default)]
     runs: BTreeMap<String, Run>,
+    #[serde(default)]
+    one_shots: BTreeSet<(String, String)>,
+    #[serde(default)]
+    requests: Vec<Ticket>,
+    #[serde(default)]
+    detection: SavedDetection,
     /// Older engines leave it out, and then the files are read.
     #[serde(default)]
     pub contents: Option<Contents>,
@@ -445,6 +471,8 @@ struct SavedSession<P> {
     closes: bool,
     #[serde(default)]
     ready: bool,
+    #[serde(default)]
+    applied: Applied,
     pty: P,
 }
 
@@ -459,6 +487,9 @@ impl<P> Default for Saved<P> {
             limits: Vec::new(),
             containers: SavedContainers::default(),
             runs: BTreeMap::new(),
+            one_shots: BTreeSet::new(),
+            requests: Vec::new(),
+            detection: SavedDetection::default(),
             contents: Some(Contents::default()),
         }
     }
@@ -487,6 +518,9 @@ impl<P> Saved<P> {
             limits: self.limits,
             containers: self.containers,
             runs: self.runs,
+            one_shots: self.one_shots,
+            requests: self.requests,
+            detection: self.detection,
             contents: self.contents,
             ..Saved::default()
         };
@@ -502,6 +536,7 @@ impl<P> Saved<P> {
                 asked_to_stop: saved.asked_to_stop,
                 closes: saved.closes,
                 ready: saved.ready,
+                applied: saved.applied,
                 pty,
             });
         }
@@ -672,11 +707,19 @@ impl State {
     /// Works out what the agent of a session shows and announces any change.
     #[cfg(unix)]
     fn refresh_agent(&mut self, id: u32, asked: bool) {
+        let asking = self.asking_detail(id);
         let Some(entry) = self.sessions.get_mut(&id) else {
             return;
         };
         let shown = entry.owner.as_ref();
-        let shown = shown.and_then(|owner| owner.activity.current());
+        let mut shown = shown.and_then(|owner| owner.activity.current());
+        // What the agent asks in its own terminal comes first.
+        if let Some((_, status, detail)) = &mut shown
+            && *status != AgentStatus::Needs
+            && let Some(asking) = asking
+        {
+            (*status, *detail) = (AgentStatus::Needs, Some(asking));
+        }
         let (changed, attention) = entry.show_agent(shown, asked);
         if changed {
             let info = entry.info.clone();
@@ -721,6 +764,8 @@ impl State {
     /// Removes the session and ends its process.
     fn close_session(&mut self, id: u32) -> Result<()> {
         let entry = self.sessions.remove(&id).ok_or_else(no_session)?;
+        #[cfg(unix)]
+        self.leave_session(&entry);
         for client in self.clients.values() {
             client.detach(id);
         }
@@ -735,6 +780,8 @@ impl State {
             "session.closed",
             json!({"id": id}),
         );
+        #[cfg(unix)]
+        self.show_detected();
         Ok(())
     }
 }
@@ -952,6 +999,10 @@ impl Registry {
                     contents.environments.unwrap_or_default(),
                     contents.places,
                 ),
+                #[cfg(unix)]
+                requests: Requests::default(),
+                #[cfg(unix)]
+                detection: Detection::default(),
                 shutting_down: false,
             }),
             store: stores.projects,
@@ -968,6 +1019,8 @@ impl Registry {
             docker: Arc::new(Docker::new(processes.clone())),
             #[cfg(unix)]
             sample_asked: tokio::sync::Notify::new(),
+            #[cfg(unix)]
+            look_asked: tokio::sync::Notify::new(),
             saving: tokio::sync::Mutex::default(),
             spawning: tokio::sync::RwLock::default(),
             processes,
@@ -993,6 +1046,9 @@ impl Registry {
             // From `termod limits`, likewise.
             #[cfg(unix)]
             "limits.report" => self.report_limits(&reply, params),
+            // From `termod service`, likewise.
+            #[cfg(unix)]
+            "agent.service" => self.serve_agent(&reply, params).await,
             _ if !lock(&self.state).clients.contains_key(&client.id) => {
                 Err(error("hello_required", "Envie hello antes."))
             }
@@ -1051,6 +1107,17 @@ impl Registry {
                     "Os ambientes ainda não funcionam no Windows.",
                 ))
             }
+            #[cfg(unix)]
+            "request.answer" => self.answer_request(&reply, params).await,
+            #[cfg(unix)]
+            "detected.stop" => self.stop_detected(&reply, params),
+            #[cfg(unix)]
+            "detected.adopt" => self.adopt_detected(&reply, params),
+            #[cfg(windows)]
+            "request.answer" | "detected.stop" | "detected.adopt" => Err(error(
+                "unsupported",
+                "Os serviços automáticos ainda não funcionam no Windows.",
+            )),
             "monitor.watch" => self.watch_monitor(&reply, params),
             "session.ack" => self.ack_session(&reply, params),
             "engine.replace" => self.replace_engine(params).await,
@@ -1138,7 +1205,10 @@ impl Registry {
         }));
         state.clients.insert(reply.client.id, reply.client.clone());
         #[cfg(unix)]
-        self.follow_containers(&mut state);
+        {
+            self.follow_containers(&mut state);
+            self.follow_detected(&mut state);
+        }
         Ok(())
     }
 
@@ -1156,6 +1226,10 @@ impl Registry {
         let (environments, progress) = (state.environments(), state.progress());
         #[cfg(windows)]
         let (environments, progress) = (json!([]), json!([]));
+        #[cfg(unix)]
+        let (requests, detected) = (&state.requests.listed, &state.detection.listed);
+        #[cfg(windows)]
+        let (requests, detected) = (json!([]), json!([]));
         reply.ok(json!({
             "projects": state.projects,
             "services": state.services(),
@@ -1165,6 +1239,8 @@ impl Registry {
             "containers": containers,
             "environments": environments,
             "environmentProgress": progress,
+            "requests": requests,
+            "detected": detected,
         }));
     }
 
@@ -1368,6 +1444,8 @@ impl Registry {
         // Nothing else changes them while `saving` is held.
         state.services = services;
         state.broadcast_services();
+        #[cfg(unix)]
+        state.mind_requests();
         reply.ok(service);
         Ok(())
     }
@@ -1612,7 +1690,10 @@ impl Registry {
         failure: RpcError,
     ) {
         #[cfg(unix)]
-        state.service_failed(service, &failure);
+        {
+            state.service_failed(service, &failure);
+            state.request_failed(service, &failure);
+        }
         start.answer(&Err(failure));
         self.mind_environments(state);
     }
@@ -1695,7 +1776,7 @@ impl Registry {
         let mut wait = SHORTEST_READING;
         let stats = Arc::new(Mutex::new(Stats::default()));
         loop {
-            let (services, containers): (Vec<_>, _) = {
+            let (services, containers, detected): (Vec<_>, _, _) = {
                 let mut state = lock(&self.state);
                 if state.watching.is_empty() {
                     state.sampling = false;
@@ -1706,7 +1787,11 @@ impl Registry {
                     .values()
                     .filter(|entry| entry.is_live_service());
                 let services = entries.map(|entry| entry.terminal.clone()).collect();
-                (services, state.running_containers())
+                (
+                    services,
+                    state.running_containers(),
+                    state.detected_members(),
+                )
             };
             let read = blocking(move || {
                 let mut table = Table::read();
@@ -1714,7 +1799,7 @@ impl Registry {
                     Some((terminal.id, terminal.pty.members(&mut table)?))
                 });
                 let services: Vec<_> = services.collect();
-                let sample = meter.read(&services);
+                let sample = meter.read(&services, &detected);
                 let containers = meter.read_containers(containers);
                 (meter, sample, containers)
             });
@@ -1740,6 +1825,9 @@ impl Registry {
                     entry.is_some_and(Entry::is_live_service)
                 };
                 sample.sessions.retain(|usage| live(usage.id));
+                let known = &state.detection.all;
+                let runs = |id: &str| known.iter().any(|known| known.id() == id);
+                sample.detected.retain(|usage| runs(&usage.id));
                 let running = state.running_containers();
                 let runs = |id: &str| running.iter().any(|container| container.id == id);
                 sample.containers.retain(|usage| runs(&usage.id));
@@ -1904,6 +1992,8 @@ impl Registry {
                 closes: false,
                 #[cfg(unix)]
                 look: Look::Unknown,
+                #[cfg(unix)]
+                applied: Applied::default(),
                 viewers: BTreeSet::new(),
             },
         );
@@ -1961,8 +2051,8 @@ impl Registry {
                 }
                 if let Some(service) = service {
                     self.launch_service(&mut state, &service);
-                    self.mind_environments(&mut state);
                 }
+                self.mind_environments(&mut state);
             }
         }
         terminal.pty.gone().await;
@@ -1985,6 +2075,7 @@ impl Registry {
             return Err(invalid("O aviso do agent é inválido."));
         }
         let process = self.running.identify(pid);
+        let stopped = event.name == "Stop";
 
         let mut state = lock(&self.state);
         let entry = state.entry(session)?;
@@ -2016,6 +2107,10 @@ impl Registry {
             }
         };
         state.refresh_agent(session, asked);
+        state.mind_requests();
+        if stopped {
+            self.look_asked.notify_one();
+        }
         Ok(())
     }
 
@@ -2050,6 +2145,7 @@ impl Registry {
         let info = entry.info.clone();
         state.update_session(&info);
         state.call_attention(session, attention);
+        state.mind_requests();
         Ok(())
     }
 
@@ -2078,6 +2174,7 @@ impl Registry {
             if !running {
                 entry.owner = None;
                 state.refresh_agent(session, false);
+                state.mind_requests();
                 return;
             }
         }
@@ -2194,6 +2291,7 @@ impl Registry {
                 asked_to_stop: entry.asked_to_stop,
                 closes: entry.closes,
                 ready: entry.look == Look::Ready,
+                applied: entry.applied.clone(),
                 pty: entry.terminal.pty.save(writer)?,
             })
         });
@@ -2215,6 +2313,9 @@ impl Registry {
             limits: state.limits.clone(),
             containers: state.save_containers(self.docker.acting()),
             runs: state.environments.runs.clone(),
+            one_shots: state.environments.one_shots.clone(),
+            requests: state.requests.tickets.clone(),
+            detection: state.save_detection(),
             contents: Some(Contents {
                 projects: state.projects.clone(),
                 services: state.services.clone(),
@@ -2268,6 +2369,7 @@ impl Registry {
                 } else {
                     Look::Unknown
                 },
+                applied: saved.applied,
                 viewers: BTreeSet::new(),
             };
             state.sessions.insert(id, entry);
@@ -2298,7 +2400,9 @@ impl Registry {
                 self.launch_service(&mut state, &service);
             }
         }
-        self.resume_environments(&mut state, saved.runs);
+        self.resume_environments(&mut state, saved.runs, saved.one_shots);
+        self.resume_detection(&mut state, saved.detection);
+        self.resume_requests(&mut state, saved.requests);
     }
 
     fn see_session(&self, reply: &Reply, params: Value) -> Result<()> {
@@ -2341,6 +2445,8 @@ impl Registry {
             {
                 self.follow_containers(&mut state);
                 state.refresh_containers();
+                self.follow_detected(&mut state);
+                state.mind_requests();
             }
         }
         reply.ok(settings);
@@ -2529,6 +2635,9 @@ fn label(name: &str, what: &str, max: usize) -> Result<String> {
     }
     if name.contains(breaks_line) {
         return Err(invalid(format!("{what} precisa ficar em uma só linha.")));
+    }
+    if name.contains(is_invisible) {
+        return Err(invalid(format!("{what} tem caracteres invisíveis.")));
     }
     Ok(name.into())
 }

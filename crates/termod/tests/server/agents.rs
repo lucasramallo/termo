@@ -48,6 +48,11 @@ impl FakeAgent {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn of(session: u32, key: String, pid: u32) -> Self {
+        Self { session, key, pid }
+    }
+
     fn params(&self, name: &str, fields: Value) -> Value {
         let mut event = json!({"name": name, "conversation": "c"});
         for (name, value) in fields.as_object().unwrap() {

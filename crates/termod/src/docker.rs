@@ -31,7 +31,8 @@ use tokio_util::sync::CancellationToken;
 use crate::protocol::{Container, ContainerState, Health};
 use crate::registry::Counter;
 use crate::session::{CommandSpec, Env, service_shell, session_env};
-use crate::{descriptors, lock, now_ms};
+use crate::text::{Text, say};
+use crate::{descriptors, lock, now_ms, signals};
 
 /// For what only reads.
 const READ_LIMIT: Duration = Duration::from_secs(10);
@@ -87,6 +88,20 @@ pub struct Source<'a> {
     pub files: &'a [String],
 }
 
+impl Source<'_> {
+    fn args(&self) -> Vec<&str> {
+        let mut args = vec!["compose"];
+        if let Some(project) = self.project {
+            args.extend(["-p", project]);
+        }
+        for file in self.files {
+            args.extend(["-f", file]);
+        }
+        args.extend(["--project-directory", self.folder]);
+        args
+    }
+}
+
 #[derive(Debug)]
 pub enum Failure {
     /// There is no such program.
@@ -104,19 +119,42 @@ pub enum Failure {
 }
 
 impl Failure {
+    pub fn text(&self) -> Text {
+        match self {
+            Self::Missing => say(
+                "O Docker não foi encontrado neste computador.",
+                "Docker was not found in this computer.",
+            ),
+            Self::TimedOut => say(
+                "O Docker não respondeu a tempo.",
+                "Docker did not answer in time.",
+            ),
+            Self::Garbage => say(
+                "O Docker deu uma resposta inesperada.",
+                "Docker gave an unexpected answer.",
+            ),
+            Self::Failed(message) if message.is_empty() => say(
+                "O Docker falhou sem dizer o motivo.",
+                "Docker failed without a reason.",
+            ),
+            Self::Failed(message) => message.clone().into(),
+            Self::Io(error) => say(
+                format!("Não foi possível executar o Docker: {error}"),
+                format!("Docker could not run: {error}"),
+            ),
+            Self::Cancelled | Self::Held => say("O motor está encerrando.", "Termo is ending."),
+        }
+    }
+
     /// For the person.
     pub fn message(&self) -> String {
-        match self {
-            Self::Missing => "O Docker não foi encontrado neste computador.".into(),
-            Self::TimedOut => "O Docker não respondeu a tempo.".into(),
-            Self::Garbage => "O Docker deu uma resposta inesperada.".into(),
-            Self::Failed(message) if message.is_empty() => {
-                "O Docker falhou sem dizer o motivo.".into()
-            }
-            Self::Failed(message) => message.clone(),
-            Self::Io(error) => format!("Não foi possível executar o Docker: {error}"),
-            Self::Cancelled | Self::Held => "O motor está encerrando.".into(),
-        }
+        self.text().pt
+    }
+
+    /// Whether it says that nothing can be known about the containers. One that
+    /// is only slow may still have them.
+    pub fn is_loss(&self) -> bool {
+        !matches!(self, Self::Cancelled | Self::Held | Self::TimedOut)
     }
 }
 
@@ -248,9 +286,15 @@ impl Docker {
     }
 
     /// Tells `changed` when a container may not be as it was. Only returns if
-    /// that is over. Begins with what happened just before.
-    pub async fn listen(&self, changed: &Notify, stop: &CancellationToken) -> Failure {
-        match self.try_listen(changed, stop).await {
+    /// that is over. Begins with what happened just before. `seen` gets each
+    /// action and the id that Docker gave the container.
+    pub async fn listen(
+        &self,
+        changed: &Notify,
+        seen: &(dyn Fn(&str, &str) + Sync),
+        stop: &CancellationToken,
+    ) -> Failure {
+        match self.try_listen(changed, seen, stop).await {
             Ok(never) => match never {},
             Err(failure) => failure,
         }
@@ -259,6 +303,7 @@ impl Docker {
     async fn try_listen(
         &self,
         changed: &Notify,
+        seen: &(dyn Fn(&str, &str) + Sync),
         stop: &CancellationToken,
     ) -> Result<std::convert::Infallible> {
         let program = self.program(stop).await?;
@@ -267,7 +312,8 @@ impl Docker {
         let args = ["events", "--since", &since, "--filter", "type=container"];
         let args = args.into_iter().chain(["--filter", &filter]);
         // As JSON, since the command of a health check may have many lines.
-        let args: Vec<&str> = args.chain(["--format", "{{json .Action}}"]).collect();
+        let format = "{{json .Action}} {{json .Actor.ID}}";
+        let args: Vec<&str> = args.chain(["--format", format]).collect();
         let _process = self.processes.enter();
         let _busy = self.enter(stop).await?;
         let mut running = Running::start(&program.path, &args, &program.env, true)?;
@@ -275,7 +321,7 @@ impl Docker {
             biased;
             () = stop.cancelled() => Failure::Cancelled,
             () = self.until_held() => Failure::Held,
-            failure = running.tell_changes(changed) => failure,
+            failure = running.tell_changes(changed, seen) => failure,
         };
         running.end().await;
         Err(failure)
@@ -326,14 +372,8 @@ impl Docker {
         stop: &CancellationToken,
         said: &(dyn Fn(&str) + Sync),
     ) -> Result<()> {
-        let mut args = vec!["compose"];
-        if let Some(project) = source.project {
-            args.extend(["-p", project]);
-        }
-        for file in source.files {
-            args.extend(["-f", file]);
-        }
-        args.extend(["--project-directory", source.folder, "up", "-d"]);
+        let mut args = source.args();
+        args.extend(["up", "-d"]);
         args.extend(["--no-deps", "--no-recreate", service]);
         let program = self.program(stop).await?;
         let told = self
@@ -341,6 +381,39 @@ impl Docker {
             .await?;
         told.success()?;
         Ok(())
+    }
+
+    /// The services of a Compose file that others wait to be over, and not only
+    /// to run.
+    pub async fn one_shots(
+        &self,
+        source: &Source<'_>,
+        stop: &CancellationToken,
+    ) -> Result<BTreeSet<String>> {
+        let mut args = source.args();
+        args.extend(["config", "--format", "json"]);
+        let told = self.read(&args, stop).await?.success()?;
+        let config: Value = serde_json::from_slice(&told).map_err(|_| Failure::Garbage)?;
+        let services = config["services"].as_object().into_iter().flatten();
+        let needs = services.filter_map(|(_, service)| service["depends_on"].as_object());
+        let awaited = needs
+            .flatten()
+            .filter(|(_, need)| need["condition"] == "service_completed_successfully");
+        Ok(awaited.map(|(name, _)| name.clone()).collect())
+    }
+
+    /// The last that a container printed, each line with its time.
+    pub async fn recent_logs(
+        &self,
+        docker: &str,
+        lines: &str,
+        stop: &CancellationToken,
+    ) -> Result<String> {
+        let args = ["logs", "--timestamps", "--tail", lines, docker];
+        let told = self.read(&args, stop).await?;
+        let errors = told.stderr.clone();
+        let printed = told.success()?;
+        Ok(format!("{}\n{errors}", String::from_utf8_lossy(&printed)))
     }
 
     /// Shows what a container printed, and what it prints.
@@ -627,6 +700,7 @@ impl Running {
             ..getrlimit(Resource::Nofile)
         });
         let prepare = move || {
+            signals::restore();
             // A shell must not find the terminal that the engine came from.
             rustix::process::setsid()?;
             if let Some(limit) = &limit {
@@ -690,7 +764,11 @@ impl Running {
     }
 
     /// Reads one event per line until there are no more.
-    async fn tell_changes(&mut self, changed: &Notify) -> Failure {
+    async fn tell_changes(
+        &mut self,
+        changed: &Notify,
+        seen: &(dyn Fn(&str, &str) + Sync),
+    ) -> Failure {
         let mut errors = Vec::new();
         let events = async {
             let mut line = Vec::new();
@@ -698,8 +776,11 @@ impl Running {
             while let Ok(len @ 1..) = self.stdout.read(&mut chunk).await {
                 for byte in &chunk[..len] {
                     if *byte == b'\n' {
-                        if matters(&line) {
-                            changed.notify_one();
+                        if let Some((action, id)) = parse_event(&line) {
+                            seen(&action, &id);
+                            if matters(&action) {
+                                changed.notify_one();
+                            }
                         }
                         line.clear();
                     } else if line.len() < ERROR_CAP {
@@ -757,12 +838,19 @@ async fn read_end(
     }
 }
 
+/// The action, and the container if it was told.
+fn parse_event(event: &[u8]) -> Option<(String, String)> {
+    let mut parts = serde_json::Deserializer::from_slice(event).into_iter::<String>();
+    let action = parts.next()?.ok()?;
+    Some((
+        action,
+        parts.next().and_then(Result::ok).unwrap_or_default(),
+    ))
+}
+
 /// Whether an event may change what is known of a container. The checks of its
 /// health run commands in it all the time.
-fn matters(event: &[u8]) -> bool {
-    let Ok(action) = serde_json::from_slice::<String>(event) else {
-        return false;
-    };
+fn matters(action: &str) -> bool {
     let action = action.split(':').next().unwrap_or_default();
     [
         "create",
@@ -1030,7 +1118,8 @@ mod tests {
     #[test]
     fn events_that_only_look_are_ignored() {
         for event in [r#""start""#, r#""health_status: healthy""#, r#""die""#] {
-            assert!(matters(event.as_bytes()), "{event}");
+            let (action, _) = parse_event(event.as_bytes()).unwrap();
+            assert!(matters(&action), "{event}");
         }
         for event in [
             r#""exec_start: sh -c 'start'""#,
@@ -1039,8 +1128,11 @@ mod tests {
             "start",
             "",
         ] {
-            assert!(!matters(event.as_bytes()), "{event}");
+            let event = parse_event(event.as_bytes());
+            assert!(!event.is_some_and(|(action, _)| matters(&action)));
         }
+        let event = parse_event(br#""kill" "abc""#).unwrap();
+        assert_eq!(event, ("kill".into(), "abc".into()));
     }
 
     #[test]

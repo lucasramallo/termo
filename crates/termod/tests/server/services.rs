@@ -564,6 +564,34 @@ fn a_service_can_be_stopped_while_its_shell_starts() {
     assert_eq!(ended["stopped"], true);
 }
 
+/// The shell gets the signal just before it starts the command, and only notices
+/// once that ends.
+fn stop_before_the_command(prepare: &str) {
+    let (sandbox, _engine, mut client, project) = setup();
+    let command = format!("{prepare}; while [ -z \"$got\" ]; do :; done; sleep 1000");
+    let (service, id) = run(&mut client, &project, &command);
+    wait_line(&sandbox, "starting");
+    client.ok("service.stop", json!({"id": service}));
+    let asked = Instant::now();
+    fs::write(sandbox.path("work/go"), "").unwrap();
+    wait_end(&mut client, id);
+    if cfg!(target_os = "linux") {
+        assert!(asked.elapsed() < PROMPT, "{:?}", asked.elapsed());
+    }
+}
+
+#[test]
+fn a_command_that_starts_right_after_the_stop_ends_too() {
+    stop_before_the_command("trap 'got=1' TERM; echo x >starting");
+}
+
+#[test]
+fn a_command_that_starts_after_a_late_stop_ends_too() {
+    let prepare = "trap '' TERM; echo x >starting; while [ ! -e go ]; do sleep 0.05; done; \
+         trap 'got=1' TERM";
+    stop_before_the_command(prepare);
+}
+
 #[test]
 fn a_stopped_job_ends_too() {
     let (sandbox, _engine, mut client, project) = setup();

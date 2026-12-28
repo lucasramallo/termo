@@ -29,6 +29,7 @@ use crate::protocol::{
     ContainerState, Environment, EnvironmentItem, Health, ItemProgress, ItemState, ItemTarget,
     Phase, Progress, SessionStatus,
 };
+use crate::text::{Text, say};
 use crate::{environment, lock, log, monitor};
 
 use super::{
@@ -58,7 +59,7 @@ const SOON: Duration = Duration::from_secs(10);
 const MAX_NAME: usize = 40;
 
 /// Of a service that nobody has seen yet.
-const SIZE: (u16, u16) = (120, 30);
+pub(super) const SIZE: (u16, u16) = (120, 30);
 
 /// What Compose reads by itself.
 const DEFAULT_FILES: [&str; 8] = [
@@ -136,6 +137,8 @@ pub(super) struct Environments {
     /// What the clients were told.
     pub listed: Vec<Environment>,
     pub progress: Vec<Progress>,
+    /// Containers that end by themselves, and others wait for that.
+    pub one_shots: BTreeSet<(String, String)>,
     /// The last [`Run::turn`].
     turn: u64,
     /// One for each container and each folder, so that Compose never makes the
@@ -150,6 +153,9 @@ pub(super) struct Run {
     on: bool,
     /// Those that are not here are [`Step::Done`].
     steps: BTreeMap<String, Step>,
+    /// Items that this start launched, and did not find running.
+    #[serde(default)]
+    launched: BTreeSet<String>,
     /// Items with a task, even one that does not count anymore.
     #[serde(skip)]
     busy: BTreeSet<String>,
@@ -168,7 +174,7 @@ enum Step {
     Waiting,
     /// Has a task that starts it.
     Launching {
-        note: Option<String>,
+        note: Option<Text>,
     },
     /// Runs, and is not ready yet.
     Started {
@@ -180,28 +186,30 @@ enum Step {
     /// There is nothing to add to how it really is.
     Done,
     Failed {
-        detail: String,
+        detail: Text,
         code: Option<String>,
         /// It may still run.
         runs: bool,
     },
     Blocked {
-        detail: String,
+        detail: Text,
     },
+    /// It ran to its end without a failure, as it was meant to.
+    Finished,
     /// To stop, once those that need it did.
     Leaving,
     /// Was asked to stop. A container has a task.
     Stopping,
     /// Not stopped, because of another environment.
     Kept {
-        detail: String,
+        detail: Text,
     },
 }
 
 impl Step {
-    fn failed(detail: impl Into<String>) -> Self {
+    fn failed(detail: Text) -> Self {
         Self::Failed {
-            detail: detail.into(),
+            detail,
             code: None,
             runs: false,
         }
@@ -227,10 +235,10 @@ mod elapsed {
 
 /// How an item really is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Real {
+pub(super) enum Real {
     Down,
     /// It ended, and should not have.
-    Broken(String),
+    Broken(Text),
     Coming,
     Up,
     /// Its check fails.
@@ -275,7 +283,7 @@ enum Needs {
     Ready,
     Wait,
     /// It will not be.
-    Never(String),
+    Never(Text),
 }
 
 #[derive(Deserialize)]
@@ -362,7 +370,7 @@ impl State {
         })
     }
 
-    fn is_target(&self, target: &ItemTarget, found: &Found) -> bool {
+    pub(super) fn is_target(&self, target: &ItemTarget, found: &Found) -> bool {
         match target {
             ItemTarget::Container {
                 folder,
@@ -384,7 +392,7 @@ impl State {
         ours.first().copied()
     }
 
-    fn is_same(&self, a: &ItemTarget, b: &ItemTarget) -> bool {
+    pub(super) fn is_same(&self, a: &ItemTarget, b: &ItemTarget) -> bool {
         if a == b {
             return true;
         }
@@ -414,7 +422,7 @@ impl State {
     }
 
     /// How the person calls it.
-    fn item_name(&self, item: &EnvironmentItem) -> String {
+    pub(super) fn item_name(&self, item: &EnvironmentItem) -> String {
         match &item.target {
             ItemTarget::Service { service_id } => {
                 let service = self.service(service_id).ok();
@@ -424,7 +432,7 @@ impl State {
         }
     }
 
-    fn service_entry(&self, service: &str) -> Option<&Entry> {
+    pub(super) fn service_entry(&self, service: &str) -> Option<&Entry> {
         let mut entries = self.sessions.values();
         entries.find(|entry| entry.info.service_id.as_deref() == Some(service))
     }
@@ -438,7 +446,7 @@ impl State {
         }
     }
 
-    fn real_service(&self, service: &str) -> Real {
+    pub(super) fn real_service(&self, service: &str) -> Real {
         let entry = self.service_entry(service);
         let start = self.starts.get(service);
         if start.is_some_and(|start| start.cancelled) {
@@ -466,7 +474,7 @@ impl State {
         let Some(found) = self.found(target) else {
             // Nothing is known of it, and it was there.
             let problem = self.docker_problem().filter(|_| on);
-            return problem.map_or(Real::Down, |problem| Real::Broken(problem.into()));
+            return problem.map_or(Real::Down, |problem| Real::Broken(problem.clone()));
         };
         let container = &found.container;
         match (container.state, container.health) {
@@ -526,10 +534,13 @@ impl State {
                 Step::Failed { runs: true, .. } => !matches!(real, Real::Coming | Real::Unwell),
                 Step::Failed { .. } | Step::Blocked { .. } => !real.is_down(),
                 Step::Kept { .. } => real.is_down(),
+                Step::Finished => real != Real::Down,
                 _ => false,
             };
             if past {
                 run.steps.remove(&item.key);
+            } else if self.has_finished(run, item, &real) {
+                run.steps.insert(item.key.clone(), Step::Finished);
             }
         }
     }
@@ -561,11 +572,23 @@ impl State {
                                 target => What::StartContainer(target.clone()),
                             };
                             tasks.push(run.task(environment, item, what));
+                            run.launched.insert(item.key.clone());
                             Step::Launching { note: None }
                         }
                     },
                 },
                 Step::Started { at, fresh } => match real {
+                    // It is still to end.
+                    Real::Up | Real::Coming if self.is_one_shot(&item.target) => {
+                        if at.elapsed() < ready_limit() {
+                            continue;
+                        }
+                        Step::Failed {
+                            detail: self.too_late(item, &real),
+                            code: Some("timeout".into()),
+                            runs: true,
+                        }
+                    }
                     Real::Up if !fresh || at.elapsed() >= SETTLE || self.tells_health(item) => {
                         Step::Done
                     }
@@ -577,8 +600,11 @@ impl State {
                         runs: true,
                     },
                     Real::Ending => continue,
+                    Real::Down if self.has_finished(run, item, &real) => Step::Finished,
                     Real::Down | Real::Broken(_) => Step::Done,
                 },
+                // Before anybody asked whether it was ready, or right after.
+                Step::Done if self.has_finished(run, item, &real) => Step::Finished,
                 // It was started again.
                 Step::Done if matches!(real, Real::Coming | Real::Unwell) => started(false),
                 _ => continue,
@@ -587,6 +613,33 @@ impl State {
             changed = true;
         }
         changed
+    }
+
+    /// Whether it ended by itself, without a failure, after it was launched along
+    /// with its environment. A service should not have.
+    fn has_finished(&self, run: &Run, item: &EnvironmentItem, real: &Real) -> bool {
+        let known = matches!(run.step(&item.key), Step::Done | Step::Started { .. });
+        let ours = run.launched.contains(&item.key) || self.is_one_shot(&item.target);
+        let ended = known && run.on && ours && *real == Real::Down;
+        ended
+            && self.found(&item.target).is_some_and(|found| {
+                found.container.exit_code == Some(0) && !self.was_stopped(&found.container.id)
+            })
+    }
+
+    fn is_one_shot(&self, target: &ItemTarget) -> bool {
+        let ItemTarget::Container {
+            folder,
+            files,
+            service,
+        } = target
+        else {
+            return false;
+        };
+        let place = self.place(folder, files).place;
+        self.environments
+            .one_shots
+            .contains(&(place, service.clone()))
     }
 
     /// Whether nothing else has to be waited for once it is up.
@@ -598,22 +651,33 @@ impl State {
                 .is_some_and(|found| found.container.health.is_some())
     }
 
-    fn too_late(&self, item: &EnvironmentItem, real: &Real) -> String {
+    fn too_late(&self, item: &EnvironmentItem, real: &Real) -> Text {
         let limit = ready_limit().as_secs();
-        let what = match &item.target {
+        let not_ready = || ("Não ficou pronto".to_owned(), "It was not ready".to_owned());
+        let (pt, en) = match &item.target {
             ItemTarget::Service { service_id } => {
                 let service = self.service(service_id).ok();
                 match service.and_then(|service| service.port) {
-                    Some(port) => format!("Não abriu a porta {port}"),
-                    None => "Não ficou pronto".into(),
+                    Some(port) => (
+                        format!("Não abriu a porta {port}"),
+                        format!("It did not open the port {port}"),
+                    ),
+                    None => not_ready(),
                 }
             }
+            target if self.is_one_shot(target) => (
+                "Não terminou".into(),
+                "It is one that has to end, and it did not".into(),
+            ),
             ItemTarget::Container { .. } if *real == Real::Unwell || self.tells_health(item) => {
-                "Não ficou saudável".into()
+                ("Não ficou saudável".into(), "It was not healthy".into())
             }
-            ItemTarget::Container { .. } => "Não ficou pronto".into(),
+            ItemTarget::Container { .. } => not_ready(),
         };
-        format!("{what} em {limit} segundos.")
+        say(
+            format!("{pt} em {limit} segundos."),
+            format!("{en} in {limit} seconds."),
+        )
     }
 
     fn needs(&self, environment: &Environment, run: &Run, item: &EnvironmentItem) -> Needs {
@@ -626,12 +690,13 @@ impl State {
             let real = self.real(&needed.target, true);
             let why = match run.step(key) {
                 Step::Failed { .. } | Step::Blocked { .. } if real == Real::Up => continue,
-                Step::Failed { .. } => "falhou",
-                Step::Blocked { .. } => "não iniciou",
+                Step::Failed { .. } => ("falhou", "failed"),
+                Step::Blocked { .. } => ("não iniciou", "did not start"),
+                Step::Finished => continue,
                 Step::Done if real == Real::Up => continue,
                 Step::Done => match real {
-                    Real::Broken(_) => "falhou",
-                    Real::Down => "parou",
+                    Real::Broken(_) => ("falhou", "failed"),
+                    Real::Down => ("parou", "stopped"),
                     _ => {
                         wait = true;
                         continue;
@@ -643,7 +708,10 @@ impl State {
                 }
             };
             let name = self.item_name(needed);
-            return Needs::Never(format!("Precisa de {name}, que {why}."));
+            return Needs::Never(say(
+                format!("Precisa de {name}, que {}.", why.0),
+                format!("It needs {name}, which {}.", why.1),
+            ));
         }
         if wait { Needs::Wait } else { Needs::Ready }
     }
@@ -725,7 +793,10 @@ impl State {
                 continue;
             }
             if let Some(user) = self.user_of(&item.target, &environment.id) {
-                let detail = format!("Em uso pelo ambiente {user}.");
+                let detail = say(
+                    format!("Em uso pelo ambiente {user}."),
+                    format!("In use by the environment {user}."),
+                );
                 steps.insert(item.key.clone(), Step::Kept { detail });
                 kept.push((item, user));
             }
@@ -736,7 +807,10 @@ impl State {
                 let is_needed = item.needs.contains(&needed.key);
                 if is_needed && steps.get(&needed.key) == Some(&Step::Leaving) {
                     let name = self.item_name(item);
-                    let detail = format!("{name} precisa dele e está em uso pelo ambiente {user}.");
+                    let detail = say(
+                        format!("{name} precisa dele e está em uso pelo ambiente {user}."),
+                        format!("{name} needs it, and is in use by the environment {user}."),
+                    );
                     steps.insert(needed.key.clone(), Step::Kept { detail });
                     kept.push((needed, user.clone()));
                 }
@@ -756,11 +830,17 @@ impl State {
         let run = self.environments.runs.get(&environment.id).unwrap_or(&idle);
         let items = environment.items.iter().map(|item| {
             let (state, detail, code) = self.item_progress(run, item);
+            let is_container = matches!(item.target, ItemTarget::Container { .. });
+            let found = || {
+                self.found(&item.target)
+                    .map(|found| found.container.id.clone())
+            };
             ItemProgress {
                 key: item.key.clone(),
                 state,
-                detail,
+                detail: detail.map(|detail| detail.pt),
                 code,
+                container: is_container.then(found),
             }
         });
         Progress {
@@ -774,7 +854,7 @@ impl State {
         &self,
         run: &Run,
         item: &EnvironmentItem,
-    ) -> (ItemState, Option<String>, Option<String>) {
+    ) -> (ItemState, Option<Text>, Option<String>) {
         let real = self.real(&item.target, run.on);
         let step = run.step(&item.key);
         match step {
@@ -783,19 +863,26 @@ impl State {
             Step::Started { .. } => return (ItemState::Starting, None, None),
             Step::Failed { detail, code, .. } => return (ItemState::Failed, Some(detail), code),
             Step::Blocked { detail } => return (ItemState::Blocked, Some(detail), None),
+            Step::Finished if real == Real::Down => {
+                let detail = say("Terminou.", "It finished.");
+                return (ItemState::Stopped, Some(detail), None);
+            }
             _ => {}
         }
         let is_down = real.is_down();
         let (state, detail) = match real {
             Real::Up | Real::Ending if step == Step::Stopping || real == Real::Ending => {
-                (ItemState::Ready, Some("Parando.".into()))
+                (ItemState::Ready, Some(say("Parando.", "Stopping.")))
             }
             Real::Up | Real::Ending => (ItemState::Ready, None),
             Real::Coming => (ItemState::Starting, None),
             Real::Unwell => {
                 let detail = match item.target {
                     ItemTarget::Service { .. } => self.too_late(item, &real),
-                    ItemTarget::Container { .. } => "O contêiner não está saudável.".into(),
+                    ItemTarget::Container { .. } => say(
+                        "O contêiner não está saudável.",
+                        "The container is not healthy.",
+                    ),
                 };
                 (ItemState::Failed, Some(detail))
             }
@@ -803,7 +890,7 @@ impl State {
             Real::Down => {
                 let is_container = matches!(item.target, ItemTarget::Container { .. });
                 let problem = self.docker_problem().filter(|_| is_container);
-                (ItemState::Stopped, problem.map(Into::into))
+                (ItemState::Stopped, problem.cloned())
             }
         };
         let kept = match step {
@@ -838,7 +925,7 @@ impl State {
             if let (Some(item), Some(run)) = (item, run)
                 && matches!(run.step(&item.key), Step::Started { .. })
             {
-                let failed = Step::failed(&failure.message);
+                let failed = Step::failed(in_english(failure));
                 run.steps.insert(item.key.clone(), failed);
             }
         }
@@ -859,6 +946,7 @@ impl State {
         run.phase = phase;
         run.on = phase == Phase::Starting;
         run.steps = steps;
+        run.launched.clear();
         run.turn = environments.turn;
         run.turn
     }
@@ -881,10 +969,25 @@ impl Run {
     }
 }
 
-fn ended_with(code: Option<i32>) -> String {
+/// The messages of a request are only for the person.
+pub(super) fn in_english(failure: &RpcError) -> Text {
+    let en = match failure.code {
+        "cwd_missing" => "The folder does not exist.".to_owned(),
+        "invalid_params" => "The folder is outside of the project.".to_owned(),
+        "not_found" => "It does not exist anymore.".to_owned(),
+        "service_stopped" => "It was stopped before it started.".to_owned(),
+        _ => failure.message.clone(),
+    };
+    say(&*failure.message, en)
+}
+
+fn ended_with(code: Option<i32>) -> Text {
     match code {
-        Some(code) => format!("Encerrado com código {code}."),
-        None => "Encerrado.".into(),
+        Some(code) => say(
+            format!("Encerrado com código {code}."),
+            format!("It ended with the code {code}."),
+        ),
+        None => say("Encerrado.", "It ended."),
     }
 }
 
@@ -909,7 +1012,7 @@ fn who_has(
     port: u16,
     services: &[(String, Arc<Terminal>)],
     containers: &[(String, Vec<u16>)],
-) -> Option<String> {
+) -> Option<Text> {
     let holder = monitor::holder(port)?;
     let mut table = Table::read();
     let mut services = services.iter().filter(|(_, terminal)| {
@@ -919,29 +1022,51 @@ fn who_has(
     });
     let mut containers = containers.iter().filter(|(_, ports)| ports.contains(&port));
     let who = if let Some((name, _)) = services.next() {
-        format!(" pelo serviço {name}")
+        (
+            format!(" pelo serviço {name}"),
+            format!(" by the service {name}"),
+        )
     } else if let Some((name, _)) = containers
         .next()
         .filter(|_| holder.is_docker || holder.pids.is_empty())
     {
-        format!(" pelo contêiner {name}")
+        (
+            format!(" pelo contêiner {name}"),
+            format!(" by the container {name}"),
+        )
     } else if holder.is_docker {
-        " por um contêiner do Docker".into()
+        (
+            " por um contêiner do Docker".into(),
+            " by a container of Docker".into(),
+        )
     } else if let (Some(name), Some(pid)) = (holder.name, holder.pids.first()) {
-        format!(" por {name} (processo {pid})")
+        (
+            format!(" por {name} (processo {pid})"),
+            format!(" by {name} (process {pid})"),
+        )
     } else {
-        " por outro programa".into()
+        (" por outro programa".into(), " by another program".into())
     };
-    Some(format!("A porta {port} já está em uso{who}."))
+    Some(say(
+        format!("A porta {port} já está em uso{}.", who.0),
+        format!("The port {port} is already in use{}.", who.1),
+    ))
+}
+
+fn full_paths(folder: &str, files: &[String]) -> Vec<String> {
+    let files = files.iter().map(|file| Path::new(folder).join(file));
+    files
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Waits for something that changes nothing by itself.
 async fn or_cancelled<T>(
     stop: &CancellationToken,
     wait: impl Future<Output = T>,
-) -> Result<T, String> {
+) -> Result<T, Text> {
     let result = stop.run_until_cancelled(wait).await;
-    result.ok_or_else(|| Failure::Cancelled.message())
+    result.ok_or_else(|| Failure::Cancelled.text())
 }
 
 /// Compose is getting an image, or it is not anymore.
@@ -963,6 +1088,7 @@ impl Registry {
         self.look_at_services(state);
         self.follow_containers(state);
         state.show_environments();
+        state.mind_requests();
     }
 
     /// Minds it for as long as it is under way: not everything that matters is
@@ -1062,7 +1188,7 @@ impl Registry {
                         at: Instant::now(),
                         fresh: true,
                     },
-                    Err(failure) => Step::failed(failure.message),
+                    Err(failure) => Step::failed(in_english(&failure)),
                 }
             }
         };
@@ -1070,14 +1196,14 @@ impl Registry {
     }
 
     /// Asks Docker for the containers, and tells everybody.
-    async fn look_at_containers(&self, stop: &CancellationToken) -> Result<(), String> {
+    async fn look_at_containers(&self, stop: &CancellationToken) -> Result<(), Text> {
         let known = self.docker.list(stop).await;
-        let known = known.map_err(|failure| failure.message())?;
+        let known = known.map_err(|failure| failure.text())?;
         lock(&self.state).know_containers(known);
         Ok(())
     }
 
-    async fn start_item(self: &Arc<Self>, task: &Task, target: &ItemTarget) -> Result<(), String> {
+    async fn start_item(self: &Arc<Self>, task: &Task, target: &ItemTarget) -> Result<(), Text> {
         let result = self.bring_up(task, target).await;
         if task.cancel.is_cancelled() {
             // It may have started all the same, and then it is to be stopped.
@@ -1086,7 +1212,7 @@ impl Registry {
         result
     }
 
-    async fn bring_up(self: &Arc<Self>, task: &Task, target: &ItemTarget) -> Result<(), String> {
+    async fn bring_up(self: &Arc<Self>, task: &Task, target: &ItemTarget) -> Result<(), Text> {
         let ItemTarget::Container {
             folder,
             files,
@@ -1104,6 +1230,7 @@ impl Registry {
             (place, own)
         };
         let _own = or_cancelled(stop, own.lock()).await?;
+        self.learn_one_shots(target, &place, stop).await;
         self.look_at_containers(stop).await?;
         let (found, sibling) = {
             let state = lock(&self.state);
@@ -1118,7 +1245,7 @@ impl Registry {
             Some(found) => {
                 lock(&self.state).expect_running(&found.container.id);
                 let started = self.docker.act(&["start", &found.docker]).await;
-                started.map_err(|failure| failure.message())?;
+                started.map_err(|failure| failure.text())?;
             }
             None => {
                 self.create(task, target, &place, sibling).await?;
@@ -1133,10 +1260,34 @@ impl Registry {
         let other =
             known.any(|found| found.place == place.place && found.container.service == *service);
         Err(if other {
-            format!("O contêiner de {service} foi criado com outros arquivos do Compose.")
+            say(
+                format!("O contêiner de {service} foi criado com outros arquivos do Compose."),
+                format!("The container of {service} was created with other Compose files."),
+            )
         } else {
-            format!("O Compose não criou o contêiner de {service}.")
+            say(
+                format!("O Compose não criou o contêiner de {service}."),
+                format!("Compose did not create the container of {service}."),
+            )
         })
+    }
+
+    /// Without an answer nothing waits for an end that it does not know about.
+    async fn learn_one_shots(&self, target: &ItemTarget, place: &Place, stop: &CancellationToken) {
+        let ItemTarget::Container { folder, files, .. } = target else {
+            return;
+        };
+        let files = full_paths(folder, files);
+        let source = Source {
+            project: None,
+            folder,
+            files: &files,
+        };
+        if let Ok(found) = self.docker.one_shots(&source, stop).await {
+            let known = &mut lock(&self.state).environments.one_shots;
+            known.retain(|(folder, _)| *folder != place.place);
+            known.extend(found.into_iter().map(|name| (place.place.clone(), name)));
+        }
     }
 
     /// `sibling` is another container of the same files.
@@ -1146,7 +1297,7 @@ impl Registry {
         target: &ItemTarget,
         place: &Place,
         sibling: Option<Found>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Text> {
         let ItemTarget::Container {
             folder,
             files,
@@ -1169,10 +1320,7 @@ impl Registry {
             }
         };
         let _first = sibling.is_none().then_some(first);
-        let files: Vec<String> = files
-            .iter()
-            .map(|file| Path::new(folder).join(file).to_string_lossy().into_owned())
-            .collect();
+        let files = full_paths(folder, files);
         let source = Source {
             project: sibling
                 .as_ref()
@@ -1182,15 +1330,15 @@ impl Registry {
         };
         let said = |line: &str| {
             if let Some(downloading) = is_downloading(line) {
-                let note = downloading.then(|| "Baixando a imagem.".to_owned());
+                let note = downloading.then(|| say("Baixando a imagem.", "Downloading the image."));
                 self.note(task, note);
             }
         };
         let created = self.docker.up(&source, service, &task.cancel, &said).await;
-        created.map_err(|failure| failure.message())
+        created.map_err(|failure| failure.text())
     }
 
-    fn note(&self, task: &Task, new: Option<String>) {
+    fn note(&self, task: &Task, new: Option<Text>) {
         let mut state = lock(&self.state);
         let run = state.environments.runs.get_mut(&task.environment);
         if let Some(run) = run.filter(|run| run.turn == task.turn)
@@ -1202,7 +1350,7 @@ impl Registry {
         }
     }
 
-    async fn stop_item(self: &Arc<Self>, target: &ItemTarget) -> Result<(), String> {
+    async fn stop_item(self: &Arc<Self>, target: &ItemTarget) -> Result<(), Text> {
         let ItemTarget::Container {
             folder,
             files,
@@ -1232,7 +1380,7 @@ impl Registry {
         // The name of the project is enough, even if the files are gone.
         let args = ["compose", "-p", &project, "stop", service];
         let stopped = self.docker.act(&args).await;
-        stopped.map_err(|failure| failure.message())?;
+        stopped.map_err(|failure| failure.text())?;
         self.look_at_containers(&stop).await
     }
 
@@ -1240,12 +1388,13 @@ impl Registry {
     fn look_at_services(self: &Arc<Self>, state: &mut State) {
         let environments = state.environments.all.iter();
         let items = environments.flat_map(|environment| &environment.items);
-        let services: BTreeSet<&str> = items
+        let mut services: BTreeSet<String> = items
             .filter_map(|item| match &item.target {
-                ItemTarget::Service { service_id } => Some(&**service_id),
+                ItemTarget::Service { service_id } => Some(service_id.clone()),
                 ItemTarget::Container { .. } => None,
             })
             .collect();
+        services.extend(state.services_to_look_at());
         for entry in state.sessions.values_mut() {
             let ours = entry.info.service_id.as_deref();
             if ours.is_some_and(|service| services.contains(service))
@@ -1322,7 +1471,7 @@ impl Registry {
             let mut seen = BTreeSet::new();
             item.needs.retain(|need| seen.insert(need.clone()));
         }
-        environment::check(&items).map_err(invalid)?;
+        environment::check(&items).map_err(|failure| invalid(failure.pt))?;
         let wanted = items.clone();
         let places = blocking(move || find_places(wanted.iter())).await?;
 
@@ -1353,21 +1502,7 @@ impl Registry {
 
         let mut state = lock(&self.state);
         // Nothing else changes them while `saving` is held.
-        let old = std::mem::replace(&mut state.environments.all, all);
-        state.environments.learn(places);
-        if let Some(run) = state.environments.runs.get_mut(&new.id) {
-            let old = old.iter().find(|each| each.id == new.id);
-            let old = old.map_or(&[][..], |old| &old.items);
-            // What is known of an item is not about another one.
-            run.steps.retain(|key, _| {
-                let target = |items: &[EnvironmentItem]| {
-                    let item = items.iter().find(|item| item.key == *key);
-                    item.map(|item| item.target.clone())
-                };
-                let now = target(&new.items);
-                now.is_some() && now == target(old)
-            });
-        }
+        state.change_environments(all, places);
         self.mind_environments(&mut state);
         state.refresh_containers();
         reply.ok(new);
@@ -1410,7 +1545,16 @@ impl Registry {
         params: Value,
     ) -> Result<()> {
         let EnvironmentId { id } = parse(params)?;
-        let items = lock(&self.state).environment(&id)?.items;
+        self.begin_environment(&id, |_| reply.ok(json!({}))).await
+    }
+
+    /// `begun` is called once nothing can fail anymore, before anything starts.
+    pub(super) async fn begin_environment(
+        self: &Arc<Self>,
+        id: &str,
+        begun: impl FnOnce(&mut State),
+    ) -> Result<()> {
+        let items = lock(&self.state).environment(id)?.items;
         // A link may lead somewhere else by now.
         let places = blocking(move || find_places(items.iter())).await?;
 
@@ -1418,10 +1562,10 @@ impl Registry {
         if state.shutting_down {
             return Err(ending());
         }
-        let environment = state.environment(&id)?;
+        let environment = state.environment(id)?;
         state.environments.learn(places);
-        reply.ok(json!({}));
-        let run = state.environments.runs.get(&id);
+        begun(&mut state);
+        let run = state.environments.runs.get(id);
         if run.is_some_and(|run| run.phase == Phase::Starting) {
             return Ok(());
         }
@@ -1435,11 +1579,11 @@ impl Registry {
         }
         let keys = environment.items.iter().map(|item| item.key.clone());
         let steps = keys.map(|key| (key, Step::Waiting)).collect();
-        let turn = state.begin(&id, Phase::Starting, steps);
-        if let Some(run) = state.environments.runs.get_mut(&id) {
+        let turn = state.begin(id, Phase::Starting, steps);
+        if let Some(run) = state.environments.runs.get_mut(id) {
             run.cancel = self.docker.token();
         }
-        tokio::spawn(self.clone().tend(id, turn));
+        tokio::spawn(self.clone().tend(id.into(), turn));
         self.mind_environments(&mut state);
         Ok(())
     }
@@ -1451,16 +1595,21 @@ impl Registry {
     ) -> Result<()> {
         let EnvironmentId { id } = parse(params)?;
         let mut state = lock(&self.state);
-        let environment = state.environment(&id)?;
+        state.environment(&id)?;
         reply.ok(json!({}));
-        let run = state.environments.runs.get(&id);
+        self.end_environment(&mut state, &id)
+    }
+
+    pub(super) fn end_environment(self: &Arc<Self>, state: &mut State, id: &str) -> Result<()> {
+        let environment = state.environment(id)?;
+        let run = state.environments.runs.get(id);
         if run.is_some_and(|run| run.phase == Phase::Stopping) {
             return Ok(());
         }
         let steps = state.steps_to_stop(&environment);
-        let turn = state.begin(&id, Phase::Stopping, steps);
-        tokio::spawn(self.clone().tend(id, turn));
-        self.mind_environments(&mut state);
+        let turn = state.begin(id, Phase::Stopping, steps);
+        tokio::spawn(self.clone().tend(id.into(), turn));
+        self.mind_environments(state);
         Ok(())
     }
 
@@ -1494,7 +1643,9 @@ impl Registry {
         self: &Arc<Self>,
         state: &mut State,
         runs: BTreeMap<String, Run>,
+        one_shots: BTreeSet<(String, String)>,
     ) {
+        state.environments.one_shots = one_shots;
         for (id, mut run) in runs {
             for step in run.steps.values_mut() {
                 // Their tasks are gone. Each one looks at how things are first.
@@ -1518,13 +1669,49 @@ impl Registry {
 }
 
 impl State {
+    /// The caller holds `saving`, and has saved them.
+    pub(super) fn change_environments(&mut self, all: Vec<Environment>, places: Vec<Place>) {
+        let old = std::mem::replace(&mut self.environments.all, all);
+        self.environments.learn(places);
+        for (id, run) in &mut self.environments.runs {
+            let target = |all: &[Environment], key: &str| {
+                let environment = all.iter().find(|each| each.id == *id)?;
+                let item = environment.items.iter().find(|item| item.key == key)?;
+                Some(item.target.clone())
+            };
+            // What is known of an item is not about another one.
+            run.steps.retain(|key, _| {
+                let now = target(&self.environments.all, key);
+                now.is_some() && now == target(&old, key)
+            });
+        }
+    }
+
+    /// The real path of the folder of a container, as far as it is known.
+    pub(super) fn real_place(&self, folder: &str) -> String {
+        let mut places = self.environments.places.iter();
+        let known = places.find(|place| place.folder == folder);
+        known.map_or(folder.into(), |place| place.place.clone())
+    }
+
+    pub(super) fn state_of_item(
+        &self,
+        environment: &Environment,
+        item: &EnvironmentItem,
+    ) -> (ItemState, Option<Text>) {
+        let idle = Run::default();
+        let run = self.environments.runs.get(&environment.id).unwrap_or(&idle);
+        let (state, detail, _) = self.item_progress(run, item);
+        (state, detail)
+    }
+
     fn environment(&self, id: &str) -> Result<Environment> {
         let mut all = self.environments().into_iter();
         all.find(|environment| environment.id == id)
             .ok_or_else(no_environment)
     }
 
-    fn check_idle(&self, id: &str) -> Result<()> {
+    pub(super) fn check_idle(&self, id: &str) -> Result<()> {
         let run = self.environments.runs.get(id);
         if run.is_some_and(|run| run.phase != Phase::Idle) {
             return Err(is_busy());

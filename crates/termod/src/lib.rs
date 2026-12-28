@@ -1,7 +1,11 @@
 mod agent;
+#[cfg(unix)]
+mod ask;
 pub mod client;
 #[cfg(unix)]
 mod descriptors;
+#[cfg(unix)]
+mod detect;
 #[cfg(unix)]
 mod docker;
 #[cfg(unix)]
@@ -20,13 +24,21 @@ mod modes;
 mod monitor;
 pub mod paths;
 #[cfg(unix)]
+mod plain;
+#[cfg(unix)]
 mod process;
 pub mod program;
 pub mod protocol;
 pub mod registry;
 pub mod server;
+#[cfg(unix)]
+pub mod service;
 pub mod session;
+#[cfg(unix)]
+mod signals;
 pub mod store;
+#[cfg(unix)]
+mod text;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -104,7 +104,7 @@ pub fn ended(agent: Option<&str>, code: Option<i32>) {
 
 /// `None` if it took too long or panicked. In the first case it goes on until
 /// this process ends.
-fn within<T: Send + 'static>(
+pub fn within<T: Send + 'static>(
     limit: Duration,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {

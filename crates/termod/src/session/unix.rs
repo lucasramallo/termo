@@ -42,8 +42,8 @@ use rustix::process::{
 use rustix::termios::{Winsize, isatty, tcsetwinsize};
 use serde::{Deserialize, Serialize};
 
-use crate::members::{self, Family, Member, Table};
-use crate::{descriptors, log};
+use crate::members::{self, Family, Member, Table, Term};
+use crate::{descriptors, log, signals};
 
 use super::{
     CommandSpec, IO_CHUNK, InputQueue, Output, Result, SessionError, SpawnSpec, lock, pty_size,
@@ -70,6 +70,14 @@ const THREAD_RETRY: Duration = Duration::from_millis(50);
 
 /// Between two times that a process is resumed, for one that keeps stopping.
 const RESUME_INTERVAL: Duration = Duration::from_millis(100);
+
+/// For the command of a service to show up, if its shell was asked to end just
+/// before starting it.
+const LATE_START: Duration = Duration::from_secs(1);
+
+/// Looks in a row, [`LEADER_CHECK`] apart, after which a program that blocks
+/// SIGTERM is not just a shell that is starting something.
+const ALWAYS_BLOCKED: u32 = 5;
 
 /// More than the kernel keeps in a PTY (about 64 KiB). Bounds the last read
 /// when a background process keeps writing after the main one exited.
@@ -171,6 +179,13 @@ struct Ending {
     /// Already got SIGTERM. Many programs take a second one as an order to end
     /// at once.
     asked: BTreeSet<i32>,
+    /// Since when to look for a command that the shell was about to start when it
+    /// was asked. The shell would then wait for it.
+    late: Option<Instant>,
+    /// At how many looks in a row the shell blocked it.
+    blocked: u32,
+    /// The shell did not take it at some look.
+    waited: bool,
 }
 
 impl Whole {
@@ -191,23 +206,49 @@ impl Whole {
     }
 
     /// Sends SIGTERM to all that did not get it yet, with this long to end if
-    /// nobody was asked before.
-    fn ask(&mut self, leader: Pid, grace: Duration) {
+    /// nobody was asked before. Unless it is the `last` time, what the shell is
+    /// about to turn into a command is left for the next one.
+    fn ask(&mut self, leader: Pid, grace: Duration, last: bool) {
         let ending = self.ending.get_or_insert_with(|| Ending {
             deadline: Instant::now() + grace,
             asked: BTreeSet::new(),
+            late: None,
+            blocked: 0,
+            waited: false,
         });
         let mut members: Vec<Member> = self.family.members().collect();
         // First the shell, or it could go on to its next command.
         members.sort_by_key(|(pid, _)| *pid != leader);
+        let parents = self.family.parents();
+        let is_parent = |pid: Pid| parents.contains(&pid.as_raw_nonzero().get());
         for member in members {
             let (pid, _) = member;
-            // A shell ignores it until it is about to run the command, and is
-            // asked again later.
-            if pid == leader && members::ignores_term(pid) {
+            if pid == leader {
+                // A shell ignores it until it is about to run the command, and is
+                // asked again later. Who always blocks it reads it in another way.
+                let term = members::term(pid);
+                ending.blocked = if term == Term::Blocks {
+                    ending.blocked + 1
+                } else {
+                    0
+                };
+                if term == Term::Ignores || (1..ALWAYS_BLOCKED).contains(&ending.blocked) {
+                    ending.waited = true;
+                    continue;
+                }
+            } else if !last && !is_parent(pid) && members::is_copy(pid, leader) {
+                // It still handles signals as the shell does, and forgets this one
+                // when it becomes the command.
+                ending.late.get_or_insert_with(Instant::now);
                 continue;
             }
             if ending.asked.insert(pid.as_raw_nonzero().get()) {
+                // With nothing under it, the shell may be about to start the
+                // command, and only notices once that ends. What it starts while
+                // something runs may be there to end it well.
+                if pid == leader && (ending.waited || !is_parent(pid)) {
+                    ending.late = Some(Instant::now());
+                }
                 let _ = members::signal(member, Signal::TERM);
                 // One that is stopped would not notice.
                 let _ = members::signal(member, Signal::CONT);
@@ -332,6 +373,9 @@ impl Threads {
                 let ending = whole.ending.as_ref().map(|ending| Ending {
                     deadline: Instant::now() + Duration::from_millis(ending.left).min(STOP_GRACE),
                     asked: ending.asked.clone(),
+                    late: None,
+                    blocked: 0,
+                    waited: false,
                 });
                 Whole {
                     exited: saved.reaped,
@@ -481,22 +525,10 @@ fn start_program(
         ..getrlimit(Resource::Nofile)
     });
     let prepare = move || {
+        signals::restore();
         // SAFETY: only calls that are allowed between `fork` and `exec`, with
         // values that outlive them.
         unsafe {
-            for signal in [
-                libc::SIGCHLD,
-                libc::SIGHUP,
-                libc::SIGINT,
-                libc::SIGQUIT,
-                libc::SIGTERM,
-                libc::SIGALRM,
-            ] {
-                libc::signal(signal, libc::SIG_DFL);
-            }
-            let mut none = std::mem::zeroed();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
             if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -640,7 +672,11 @@ impl Pty {
 
     /// An interactive shell ignores SIGTERM until it is about to run a command.
     pub fn is_prepared(&self) -> bool {
-        !members::ignores_term(self.shared.pid)
+        members::term(self.shared.pid) != Term::Ignores
+    }
+
+    pub fn leader(&self) -> Pid {
+        self.shared.pid
     }
 
     /// Whether `pid` runs in this terminal. The process of the session is the
@@ -706,7 +742,7 @@ impl Shared {
             return;
         }
         whole.look();
-        whole.ask(self.pid, grace);
+        whole.ask(self.pid, grace, false);
         self.enforce_later(&mut group);
     }
 
@@ -738,14 +774,22 @@ impl Shared {
                 };
                 // Also to know those that lose their parents meanwhile.
                 whole.look();
-                let Some(ending) = &whole.ending else {
+                let Some(ending) = &mut whole.ending else {
                     return;
                 };
                 let deadline = ending.deadline;
+                let ignores = members::term(self.pid) == Term::Ignores;
+                if ignores {
+                    // What it was sent before may be lost.
+                    ending.asked.remove(&leader);
+                }
                 if deadline <= Instant::now() {
                     whole.kill(self.pid);
-                } else if !ending.asked.contains(&leader) && !members::ignores_term(self.pid) {
-                    whole.ask(self.pid, STOP_GRACE);
+                } else if ending.late.is_some_and(|late| late.elapsed() >= LATE_START) {
+                    ending.late = None;
+                    whole.ask(self.pid, STOP_GRACE, true);
+                } else if ending.late.is_some() || !ignores && !ending.asked.contains(&leader) {
+                    whole.ask(self.pid, STOP_GRACE, false);
                 }
                 deadline
             };
@@ -777,7 +821,7 @@ impl Shared {
                 whole.look();
                 if !std::mem::replace(&mut whole.exited, true) {
                     if !whole.is_empty() {
-                        whole.ask(self.pid, STOP_GRACE);
+                        whole.ask(self.pid, STOP_GRACE, true);
                     }
                     self.group_changed.notify_all();
                 }

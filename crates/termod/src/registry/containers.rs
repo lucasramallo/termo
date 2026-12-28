@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::docker::{Failure, Found, Measures, env_ms};
+pub(super) use crate::docker::Found;
+use crate::docker::{Failure, Measures, env_ms};
 use crate::monitor::{Contained, ContainerUsage};
 use crate::protocol::{Container, ContainerState, Project, Session, SessionKind, SessionStatus};
 use crate::session::{PtySession, SpawnSpec};
+use crate::text::Text;
 use crate::{lock, log, now_ms};
 
 use super::{
@@ -58,7 +60,7 @@ pub(super) struct Containers {
     /// Those that Termo stopped: however they end, it is no failure.
     stopped: BTreeSet<String>,
     /// Why nothing is known about them.
-    problem: Option<String>,
+    problem: Option<Text>,
     /// Ends the task that follows them, if there is one.
     following: Option<CancellationToken>,
     /// By container, cancelled once the last action that was asked for is done.
@@ -73,7 +75,7 @@ pub(super) struct SavedContainers {
     #[serde(default)]
     stopped: BTreeSet<String>,
     #[serde(default)]
-    problem: Option<String>,
+    problem: Option<Text>,
     /// Programs that change one, which only a parent can wait for.
     acting: Vec<i32>,
 }
@@ -117,7 +119,7 @@ fn no_container() -> RpcError {
 }
 
 /// The closest project that has this folder. Both are real paths.
-fn project_of(projects: &[Project], place: &str) -> Option<String> {
+pub(super) fn project_of(projects: &[Project], place: &str) -> Option<String> {
     let place = Path::new(place);
     let around = projects
         .iter()
@@ -144,8 +146,8 @@ impl State {
     }
 
     /// Why nothing is known about them, if something is wrong.
-    pub(super) fn docker_problem(&self) -> Option<&str> {
-        self.containers.problem.as_deref()
+    pub(super) fn docker_problem(&self) -> Option<&Text> {
+        self.containers.problem.as_ref()
     }
 
     pub(super) fn was_stopped(&self, container: &str) -> bool {
@@ -167,23 +169,40 @@ impl State {
         }
     }
 
+    /// Somebody else may stop one, and then its end says nothing about it.
+    fn see_event(&mut self, action: &str, docker: &str) {
+        let mut known = self.containers.known.iter();
+        let Some(found) = known.find(|found| found.docker == docker) else {
+            return;
+        };
+        let id = found.container.id.clone();
+        match action {
+            "kill" => self.expect_stopped(&id),
+            "start" => self.expect_running(&id),
+            _ => {}
+        }
+    }
+
     /// Works out which containers show, and announces any change.
     pub(super) fn refresh_containers(&mut self) {
-        let known = self.containers.known.iter().filter(|found| {
-            let container = &found.container;
-            let recent =
-                container.state.is_active() || self.containers.seen.contains(&container.id);
-            let found_by_itself = self.settings.auto_services
-                && recent
-                && project_of(&self.projects, &found.place).is_some();
-            found_by_itself || self.is_in_environment(found)
-        });
+        let known = self.containers.known.iter();
+        let known = known.filter(|found| self.is_shown(found));
         let shown: Vec<_> = known.map(|found| self.with_project(found)).collect();
         if shown != self.containers.shown {
             self.containers.shown = shown;
             let data = json!({"containers": self.containers.shown});
             self.broadcast("containers.updated", data);
         }
+    }
+
+    /// Whether the person sees it, now or once Docker answers.
+    pub(super) fn is_shown(&self, found: &Found) -> bool {
+        let container = &found.container;
+        let recent = container.state.is_active() || self.containers.seen.contains(&container.id);
+        let found_by_itself = self.settings.auto_services
+            && recent
+            && project_of(&self.projects, &found.place).is_some();
+        found_by_itself || self.is_in_environment(found)
     }
 
     pub(super) fn know_containers(&mut self, known: Vec<Found>) {
@@ -212,7 +231,7 @@ impl State {
 
     /// Docker does not answer. Once it does, those that stopped along with it are
     /// to be shown.
-    fn lose_containers(&mut self, problem: String) {
+    fn lose_containers(&mut self, problem: Text) {
         self.containers.problem = Some(problem);
         self.containers.known.clear();
         self.refresh_containers();
@@ -311,8 +330,9 @@ impl Registry {
     async fn watch_containers(self: &Arc<Self>, stop: &CancellationToken) -> Failure {
         let turn = stop.child_token();
         let changed = Notify::new();
+        let seen = |action: &str, id: &str| lock(&self.state).see_event(action, id);
         let listen = async {
-            let failure = self.docker.listen(&changed, &turn).await;
+            let failure = self.docker.listen(&changed, &seen, &turn).await;
             turn.cancel();
             failure
         };
@@ -336,21 +356,31 @@ impl Registry {
                 }
                 tokio::time::sleep(SETTLE).await;
             };
-            // One that is only slow may still have them.
-            if !matches!(failure, Failure::Cancelled | Failure::TimedOut) {
-                let mut state = lock(&self.state);
-                if !stop.is_cancelled() {
-                    state.lose_containers(failure.message());
-                    self.mind_environments(&mut state);
-                }
-            }
             turn.cancel();
             failure
         };
         // Each one ends the other, and only one of them has a reason.
-        match tokio::join!(listen, look) {
-            (Failure::Cancelled, failure) | (failure, _) => failure,
+        let (listened, looked) = tokio::join!(listen, look);
+        let looked_lost = looked.is_loss();
+        // Without news, the look may be over before it could tell.
+        let lost = if listened.is_loss() && !looked_lost {
+            self.docker.list(stop).await.err()
+        } else {
+            None
+        };
+        let failure = match listened {
+            Failure::Cancelled => looked,
+            listened => listened,
+        };
+        let lost = lost.as_ref().or(looked_lost.then_some(&failure));
+        if let Some(lost) = lost.filter(|lost| lost.is_loss()) {
+            let mut state = lock(&self.state);
+            if !stop.is_cancelled() {
+                state.lose_containers(lost.text());
+                self.mind_environments(&mut state);
+            }
         }
+        failure
     }
 
     /// All of them, for the person to choose from.
