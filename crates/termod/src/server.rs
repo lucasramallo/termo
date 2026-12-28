@@ -29,7 +29,7 @@ use crate::registry::Saved;
 use crate::registry::{Counter, Registry, Replacement};
 #[cfg(unix)]
 use crate::session::Adopted;
-use crate::store::{SettingsStore, Store};
+use crate::store::{ServiceStore, SettingsStore, Store};
 use crate::{log, paths};
 
 const IDLE: Duration = Duration::from_secs(60);
@@ -160,10 +160,11 @@ impl Engine {
         program.prepare()?;
         let data_dir = paths::data_dir()?;
         let projects = Store::new(data_dir.join("projects.json"));
+        let services = ServiceStore::new(data_dir.join("services.json"));
         let settings = SettingsStore::new(data_dir.join("settings.json"));
         let (sender, replacements) = mpsc::channel(1);
-        let registry = Registry::new(projects, settings, program, hook, sender)
-            .context("cannot read the projects")?;
+        let registry = Registry::new(projects, services, settings, program, hook, sender)
+            .context("cannot read the projects or the services")?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .enable_all()

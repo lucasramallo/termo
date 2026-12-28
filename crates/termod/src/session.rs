@@ -87,6 +87,8 @@ pub struct SessionTick {
     /// `128 + signal` when a signal ended the process. `None` while running, or
     /// if the system could not tell.
     pub exit_code: Option<i32>,
+    /// The program of a service ended, and what it left is being ended too.
+    pub ending: bool,
 }
 
 /// A function that bash takes from this variable, even as a login shell.
@@ -155,6 +157,67 @@ const RUN_OWN_CODEX: &str = then_shell!(
 /// `codex_own_process` is the setting, which does nothing on Windows.
 pub fn command_for(kind: SessionKind, env: &Env, codex_own_process: bool) -> CommandSpec {
     let (program, args) = program_for(kind, env, codex_own_process);
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut env = session_env(env);
+    #[cfg(unix)]
+    if codex_own_process {
+        env.insert(CODEX_FUNCTION_VAR.into(), CODEX_FUNCTION.into());
+    }
+    CommandSpec {
+        program,
+        args: args.iter().map(Into::into).collect(),
+        env,
+    }
+}
+
+/// Builds the command of a service, which ends along with it.
+pub fn service_command(command: &str, env: &Env) -> CommandSpec {
+    let (program, mut args) = service_shell(env);
+    #[cfg(unix)]
+    let script = {
+        let shell = std::path::Path::new(&program).file_name();
+        let shell = shell.and_then(OsStr::to_str).unwrap_or_default();
+        if TRAPPING_SHELLS.contains(&shell) {
+            format!("{TRAP_TERM}\n{command}")
+        } else {
+            command.into()
+        }
+    };
+    // Otherwise it only tells whether the last command worked.
+    #[cfg(windows)]
+    let script = format!("{command}\nexit $LASTEXITCODE");
+    args.push(script.into());
+    CommandSpec {
+        program,
+        args,
+        env: session_env(env),
+    }
+}
+
+/// An interactive shell ignores SIGTERM, and would go on to the next command of
+/// a list when only the current one ends.
+#[cfg(unix)]
+const TRAP_TERM: &str = "trap 'exit 143' TERM";
+
+/// The others either end on SIGTERM or have another syntax.
+#[cfg(unix)]
+const TRAPPING_SHELLS: [&str; 7] = ["bash", "zsh", "sh", "dash", "ash", "ksh", "mksh"];
+
+/// `-i` as in [`program_for`].
+#[cfg(unix)]
+fn service_shell(env: &Env) -> (OsString, Vec<OsString>) {
+    let args = ["-l", "-i", "-c"].map(Into::into);
+    (login_shell(env), args.into())
+}
+
+#[cfg(windows)]
+fn service_shell(env: &Env) -> (OsString, Vec<OsString>) {
+    let args = ["-NoLogo", "-Command"].map(Into::into);
+    (powershell(env).into(), args.into())
+}
+
+/// The environment of the engine as a session gets it.
+fn session_env(env: &Env) -> Env {
     let mut env: Env = env
         .iter()
         .filter(|(name, _)| !is_private_var(name))
@@ -167,15 +230,7 @@ pub fn command_for(kind: SessionKind, env: &Env, codex_own_process: bool) -> Com
     ] {
         env.insert(name.into(), value.into());
     }
-    #[cfg(unix)]
-    if codex_own_process {
-        env.insert(CODEX_FUNCTION_VAR.into(), CODEX_FUNCTION.into());
-    }
-    CommandSpec {
-        program,
-        args: args.iter().map(Into::into).collect(),
-        env,
-    }
+    env
 }
 
 /// Variables about how the engine itself was started, or about the terminal
@@ -204,25 +259,44 @@ fn is_private_var(name: &OsStr) -> bool {
 }
 
 #[cfg(unix)]
+fn login_shell(env: &Env) -> OsString {
+    env.get(OsStr::new("SHELL"))
+        .filter(|shell| !shell.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "/bin/bash".into())
+}
+
+/// Services have a command of their own, see [`service_command`].
+#[cfg(unix)]
 fn program_for(
     kind: SessionKind,
     env: &Env,
     codex_own_process: bool,
 ) -> (OsString, &'static [&'static str]) {
-    let shell = env
-        .get(OsStr::new("SHELL"))
-        .filter(|shell| !shell.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "/bin/bash".into());
     // Agents are often installed by version managers set up in the shell's
     // interactive startup files, hence `-i`.
     let args: &[&str] = match kind {
-        SessionKind::Shell => &["-l"],
+        SessionKind::Shell | SessionKind::Service => &["-l"],
         SessionKind::Claude => &["-l", "-i", "-c", RUN_CLAUDE],
         SessionKind::Codex if codex_own_process => &["-l", "-i", "-c", RUN_OWN_CODEX],
         SessionKind::Codex => &["-l", "-i", "-c", RUN_CODEX],
     };
-    (shell, args)
+    (login_shell(env), args)
+}
+
+#[cfg(windows)]
+fn powershell(env: &Env) -> &'static str {
+    let has_pwsh = env
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .is_some_and(|(_, path)| {
+            std::env::split_paths(path).any(|dir| dir.join("pwsh.exe").is_file())
+        });
+    if has_pwsh {
+        "pwsh.exe"
+    } else {
+        "powershell.exe"
+    }
 }
 
 #[cfg(windows)]
@@ -232,20 +306,7 @@ fn program_for(
     _codex_own_process: bool,
 ) -> (OsString, &'static [&'static str]) {
     match kind {
-        SessionKind::Shell => {
-            let has_pwsh = env
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-                .is_some_and(|(_, path)| {
-                    std::env::split_paths(path).any(|dir| dir.join("pwsh.exe").is_file())
-                });
-            let shell = if has_pwsh {
-                "pwsh.exe"
-            } else {
-                "powershell.exe"
-            };
-            (shell.into(), &["-NoLogo"])
-        }
+        SessionKind::Shell | SessionKind::Service => (powershell(env).into(), &["-NoLogo"]),
         // Leaves a prompt when the agent ends.
         SessionKind::Claude => ("cmd.exe".into(), &["/k", "claude"]),
         SessionKind::Codex => ("cmd.exe".into(), &["/k", "codex"]),
@@ -320,6 +381,7 @@ impl Restored {
                 end: self.history.end(),
                 status,
                 exit_code: exit_code.filter(|_| finished),
+                ending: false,
             }),
             history: Mutex::new(self.history),
             gone: watch::Sender::new(false),
@@ -362,6 +424,16 @@ pub struct PtySession {
 
 impl PtySession {
     pub fn spawn(spec: SpawnSpec) -> Result<Arc<Self>> {
+        Self::spawn_with(spec, false)
+    }
+
+    /// One that lasts as long as its program: what that leaves running in the
+    /// terminal is ended before the end is told.
+    pub fn spawn_service(spec: SpawnSpec) -> Result<Arc<Self>> {
+        Self::spawn_with(spec, true)
+    }
+
+    fn spawn_with(spec: SpawnSpec, whole: bool) -> Result<Arc<Self>> {
         // portable-pty would silently use the home directory instead.
         if !spec.cwd.is_dir() {
             return Err(SessionError::CwdMissing(spec.cwd));
@@ -379,6 +451,7 @@ impl PtySession {
         let pty = sys::Pty::spawn(
             command,
             pty_size(spec.cols, spec.rows),
+            whole,
             output.clone(),
             input.clone(),
         )?;
@@ -412,9 +485,24 @@ impl PtySession {
     /// to somebody else.
     ///
     /// [`subscribe`]: PtySession::subscribe
+    /// Of a service it ends all the processes, and not only the group.
+    ///
     /// [`gone`]: PtySession::gone
     pub fn kill(&self) {
         self.pty.kill();
+    }
+
+    /// Asks a service to end and forces it after ten seconds, with all that it
+    /// started. Does nothing to other sessions, except on Windows, where it is
+    /// the same as [`kill`](Self::kill).
+    pub fn stop(&self) {
+        self.pty.stop();
+    }
+
+    /// The program, whose pid is also the id of the terminal session.
+    #[cfg(unix)]
+    pub fn leader(&self) -> rustix::process::Pid {
+        self.pty.leader()
     }
 
     /// Whether the process `pid` runs in this terminal.
@@ -525,7 +613,8 @@ fn spawn_thread(name: String, body: impl FnOnce() + Send + 'static) -> std::io::
 
 struct Output {
     history: Mutex<History>,
-    /// Written only by the reader thread, so ticks are always in order.
+    /// Written only by the reader thread, so ticks are always in order. Only
+    /// `ending` comes from the wait thread.
     tick: watch::Sender<SessionTick>,
     /// Set by the wait thread when it is done. See [`PtySession::gone`].
     gone: watch::Sender<bool>,
@@ -539,6 +628,7 @@ impl Output {
                 end: 0,
                 status: SessionStatus::Running,
                 exit_code: None,
+                ending: false,
             }),
             gone: watch::Sender::new(false),
         }
@@ -551,6 +641,12 @@ impl Output {
             history.end()
         };
         self.tick.send_modify(|tick| tick.end = end);
+    }
+
+    #[cfg(unix)]
+    fn ending(&self) {
+        self.tick
+            .send_if_modified(|tick| !std::mem::replace(&mut tick.ending, true));
     }
 
     fn finish(&self, exit_code: Option<i32>) {
@@ -676,6 +772,26 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn services_run_in_the_login_shell_and_end_with_it() {
+        let command = "npm run dev -- 'a b' # \"c\"";
+        for (shell, script) in [
+            ("/bin/zsh", format!("trap 'exit 143' TERM\n{command}")),
+            ("/usr/bin/fish", command.into()),
+        ] {
+            let mut env = env(&[("SHELL", shell), ("TERMO_DATA_DIR", "/d")]);
+            env.insert(CODEX_FUNCTION_VAR.into(), "() { old; }".into());
+            let service = service_command(command, &env);
+            assert_eq!(service.program, shell);
+            assert_eq!(service.args, ["-l", "-i", "-c", &script]);
+            assert_eq!(
+                service.env,
+                command_for(SessionKind::Shell, &env, false).env
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn falls_back_to_bash_without_a_shell_variable() {
         for env in [env(&[]), env(&[("SHELL", "")])] {
             assert_eq!(
@@ -696,6 +812,12 @@ mod tests {
         assert_eq!(claude.args, ["/k", "claude"]);
         let codex = command_for(SessionKind::Codex, &env(&[]), true);
         assert_eq!(codex.args, ["/k", "codex"]);
+        let service = service_command("npm run dev", &env(&[]));
+        assert_eq!(service.program, "powershell.exe");
+        assert_eq!(
+            service.args,
+            ["-NoLogo", "-Command", "npm run dev\nexit $LASTEXITCODE"]
+        );
     }
 
     #[test]

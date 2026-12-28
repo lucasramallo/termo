@@ -1,4 +1,5 @@
 //! `termod hook <claude|codex>`: tells the engine what an agent is doing.
+//! `termod limits claude`: tells it how much of the plan was used.
 //!
 //! Agents run it and wait for it, so nothing here may get in their way: it
 //! prints nothing, never fails and takes a limited time. A notice that cannot
@@ -10,14 +11,18 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
 
 use crate::agent::{AgentEvent, one_line};
-use crate::protocol::AgentName;
+use crate::limits;
+use crate::protocol::{AgentName, LimitWindow};
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
+
+const MAX_LIMITS: u64 = 64 * 1024;
 
 /// Agents give the hook one second in total.
 const READ_LIMIT: Duration = Duration::from_millis(700);
@@ -35,6 +40,21 @@ pub fn run(agent: Option<&str>) {
     let read = within(READ_LIMIT, move || read_event(std::io::stdin().lock()));
     if let Some(event) = read.flatten() {
         within(SEND_LIMIT, move || send(agent, event));
+    }
+}
+
+/// `agent` is the argument of the command. Only Claude Code has a plugin that
+/// knows its limits.
+pub fn limits(agent: Option<&str>) {
+    std::panic::set_hook(Box::new(|_| {}));
+    if agent.and_then(named) != Some(AgentName::Claude) {
+        return;
+    }
+    let read = within(READ_LIMIT, move || {
+        read_json(std::io::stdin().lock(), MAX_LIMITS).map(|list| limits::from_claude(&list))
+    });
+    if let Some(windows) = read.flatten().filter(|windows| !windows.is_empty()) {
+        within(SEND_LIMIT, move || send_limits(windows));
     }
 }
 
@@ -94,19 +114,20 @@ fn within<T: Send + 'static>(
     result.recv_timeout(limit).ok()
 }
 
-fn read_event(mut input: impl Read) -> Option<AgentEvent> {
+fn read_event(input: impl Read) -> Option<AgentEvent> {
+    reduce(read_json(input, MAX_INPUT)?)
+}
+
+/// `None` if it is longer than `max` bytes or cannot be understood.
+fn read_json<T: DeserializeOwned>(mut input: impl Read, max: u64) -> Option<T> {
     let mut json = Vec::new();
-    input
-        .by_ref()
-        .take(MAX_INPUT + 1)
-        .read_to_end(&mut json)
-        .ok()?;
-    if json.len() as u64 > MAX_INPUT {
+    input.by_ref().take(max + 1).read_to_end(&mut json).ok()?;
+    if json.len() as u64 > max {
         // The agent could take a closed pipe as an error.
         let _ = std::io::copy(&mut input, &mut std::io::sink());
         return None;
     }
-    reduce(serde_json::from_slice(&json).ok()?)
+    serde_json::from_slice(&json).ok()
 }
 
 /// What the agents send, without what is not used. Any value is accepted, so
@@ -272,6 +293,11 @@ fn send(agent: AgentName, event: AgentEvent) -> anyhow::Result<()> {
     )
 }
 
+#[cfg(unix)]
+fn send_limits(windows: Vec<LimitWindow>) -> anyhow::Result<()> {
+    request("limits.report", json!({"windows": windows}))
+}
+
 /// Adds to `params` what tells the session. Waits for the answer: the agent goes
 /// on when this process ends, and the next notice must not get ahead of this one.
 #[cfg(unix)]
@@ -309,6 +335,9 @@ fn request(method: &str, mut params: Value) -> anyhow::Result<()> {
 /// The engine could not tell whether the notice is from the right terminal.
 #[cfg(windows)]
 fn send(_: AgentName, _: AgentEvent) {}
+
+#[cfg(windows)]
+fn send_limits(_: Vec<LimitWindow>) {}
 
 #[cfg(test)]
 mod tests {

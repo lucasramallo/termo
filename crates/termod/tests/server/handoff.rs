@@ -680,3 +680,111 @@ fn a_program_that_cannot_go_on_gives_the_place_back() {
     assert_eq!(hello["build"], build_of(&other));
     assert_eq!(shell_pid(&sandbox, &mut client, id), pid);
 }
+
+// Services and limits
+
+#[test]
+fn a_service_and_the_limits_go_on() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let shell = client.create(&project, "shell");
+    let key = limits::key(&sandbox, &mut client, shell);
+    let windows = json!([limits::window("five_hour", 12.5, Some(4))]);
+    limits::report(&mut client, shell, &key, windows);
+    let command = "echo $$ >leader; sleep 1001 & sleep 1002";
+    let (service, id) = services::run(&mut client, &project, command);
+    let leader = services::wait_pid(&sandbox, "leader");
+    let (_, failed) = services::run(&mut client, &project, "exit 3");
+    services::wait_end(&mut client, failed);
+    let state = client.ok("state", json!({}));
+    assert_eq!(state["limits"][0]["windows"][0]["percentUsed"], 12.5);
+
+    let mut client = replace(&sandbox, client, Path::new(TERMOD));
+    assert_eq!(client.ok("state", json!({})), state);
+    assert_eq!(
+        client.ok("service.start", services::sized(&service))["id"],
+        id
+    );
+    client.ok("monitor.watch", json!({"on": true}));
+    let sample = client.event("monitor.sample");
+    assert_eq!(sample["sessions"][0]["id"], id);
+    // It is still a service, of which nothing is left.
+    client.ok("service.stop", json!({"id": service}));
+    let ended = services::wait_end(&mut client, id);
+    assert_eq!(ended["stopped"], true);
+    assert!(!is_running(leader));
+}
+
+#[test]
+fn a_stop_goes_on_in_the_next_engine() {
+    for pause in [Paused::in_check, Paused::in_start] {
+        let (sandbox, _engine, mut client, project) = setup();
+        let mut paused = pause(&sandbox);
+        let (service, id) = services::run(&mut client, &project, services::COUNTING);
+        let leader = services::wait_pid(&sandbox, "leader");
+        let start = Instant::now();
+        client.ok("service.stop", json!({"id": service}));
+        services::wait_line(&sandbox, "asked");
+        let request = paused.begin(&mut client);
+        paused.go_on();
+        assert_replaced(client, request);
+        let mut client = sandbox.client();
+        let session = session_state(&mut client, id);
+        assert_eq!(session["status"], "running");
+        assert_eq!(session["stopping"], true);
+        let ended = services::wait_end(&mut client, id);
+        // The time that had passed counts, and it was not asked again.
+        let took = start.elapsed();
+        assert!(took > Duration::from_millis(9500), "{took:?}");
+        assert!(took < Duration::from_millis(14_000), "{took:?}");
+        assert_eq!(services::wait_line(&sandbox, "asked"), "asked");
+        assert_eq!(
+            (&ended["exitCode"], &ended["stopped"]),
+            (&json!(137), &json!(true))
+        );
+        assert!(!is_running(leader));
+    }
+}
+
+#[test]
+fn a_restart_is_finished_by_the_next_engine() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let command = "exec sh -c 'trap \"\" TERM; echo $$ >>leaders; \
+         while [ ! -e go ]; do sleep 0.1; done'";
+    let (service, id) = services::run(&mut client, &project, command);
+    services::wait_line(&sandbox, "leaders");
+    client.send_request("service.restart", services::sized(&service));
+    client.ok("state", json!({}));
+
+    // One that fails changes nothing.
+    let missing = json!({"binary": sandbox.path("missing")});
+    assert_eq!(client.err("engine.replace", missing), "update_failed");
+    let mut client = replace(&sandbox, client, Path::new(TERMOD));
+    assert_eq!(session_state(&mut client, id)["stopping"], true);
+    fs::write(sandbox.path("work/go"), "").unwrap();
+    let next = client.event("session.created");
+    assert_eq!(next["serviceId"], *service);
+    assert_ne!(next["id"], id);
+    let state = client.ok("state", json!({}));
+    assert_eq!(state["sessions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_service_that_ends_during_a_replacement_leaves_nothing() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let command = "sh -c 'trap \"\" HUP; echo $$ >child; exec sleep 1001' & \
+         while [ ! -e go ]; do sleep 0.1; done; echo $$ >leader; exit 7";
+    let (_, id) = services::run(&mut client, &project, command);
+    let child = services::wait_pid(&sandbox, "child");
+    let mut paused = Paused::in_start(&sandbox);
+    let request = paused.begin(&mut client);
+    fs::write(sandbox.path("work/go"), "").unwrap();
+    let leader = services::wait_pid(&sandbox, "leader");
+    eventually("the end", || !is_running(leader));
+    assert!(is_running(child));
+    paused.go_on();
+    assert_replaced(client, request);
+    let mut client = sandbox.client();
+    assert_eq!(wait_exit(&mut client, id), 7);
+    assert!(!is_running(child));
+    assert_eq!(session_state(&mut client, id)["stopped"], false);
+}

@@ -68,7 +68,10 @@ A versão do protocolo continua 1, porque só há acréscimos.
 interface Service { id: string; projectId: string; name: string; command: string }
 ```
 
-- `Session.kind` ganha `'service'`, e `Session`, `serviceId: string | null` e `stopping: boolean`. `state` ganha `services`.
+- `Session.kind` ganha `'service'`, e `Session`, `serviceId: string | null`, `stopping: boolean` e `stopped: boolean`. `state` ganha `services`.
+- Um serviço encerrado com `stopped` está parado; sem ele, falhou.
+- Início e reinício respondem quando a sessão nova existe, o que pode passar de 10 s. Parar enquanto isso cancela o início, com o erro `service_stopped`.
+- Se o serviço termina sozinho, o que ele deixou rodando também é encerrado.
 - Nome de 1 a 40 caracteres e comando de 1 a 1000, em uma linha cada.
 
 | Mensagem | Conteúdo |
@@ -122,12 +125,12 @@ Horários em milissegundos desde 1970.
 
 ## Tarefa 3: serviços, medidas e limites no motor
 
-- [ ] Cadastro em `services.json`, com gravação antes de mudar a memória.
-- [ ] Iniciar, parar e reiniciar, com encerramento de tudo que o serviço iniciou.
-- [ ] Medidas e portas no Linux e no macOS.
-- [ ] `termod limits` e junção dos limites.
-- [ ] A troca do motor leva serviços, encerramentos em andamento e limites.
-- [ ] Testes de cada item, com comando que ignora o SIGTERM e comando com filhos.
+- [x] Cadastro em `services.json`, com gravação antes de mudar a memória.
+- [x] Iniciar, parar e reiniciar, com encerramento de tudo que o serviço iniciou.
+- [x] Medidas e portas no Linux e no macOS.
+- [x] `termod limits` e junção dos limites.
+- [x] A troca do motor leva serviços, encerramentos em andamento e limites.
+- [x] Testes de cada item, com comando que ignora o SIGTERM e comando com filhos.
 
 ## Tarefa 4: atualização na janela
 

@@ -23,6 +23,12 @@ mod agents;
 #[cfg(target_os = "linux")]
 #[path = "server/handoff.rs"]
 mod handoff;
+#[path = "server/limits.rs"]
+mod limits;
+#[path = "server/monitor.rs"]
+mod monitor;
+#[path = "server/services.rs"]
+mod services;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 /// How long nothing may arrive before a stream counts as stopped.
@@ -469,7 +475,10 @@ fn hello_is_required_first() {
     );
     assert_eq!(
         client.ok("state", json!({})),
-        json!({"projects": [], "sessions": [], "settings": {"codexOwnProcess": true}})
+        json!({
+            "projects": [], "services": [], "sessions": [], "limits": [],
+            "settings": {"codexOwnProcess": true},
+        })
     );
     assert_eq!(client.err("nope", json!({})), "unknown_method");
 }
@@ -885,7 +894,8 @@ fn sessions_are_created_with_the_documented_fields() {
             json!({
                 "id": id, "projectId": project, "kind": kind, "title": title,
                 "cwd": sandbox.path("work"), "status": "running", "exitCode": null,
-                "cols": 90, "rows": 25, "createdAt": null, "agent": null, "unread": false
+                "cols": 90, "rows": 25, "createdAt": null, "agent": null, "unread": false,
+                "serviceId": null, "stopping": false, "stopped": false
             })
         );
     }

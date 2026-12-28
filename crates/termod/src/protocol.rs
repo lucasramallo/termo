@@ -163,6 +163,17 @@ pub enum SessionKind {
     Shell,
     Claude,
     Codex,
+    Service,
+}
+
+/// A command of a project, whether it is running or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Service {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +246,39 @@ pub struct Session {
     /// The agent called for attention and nobody looked since.
     #[serde(default)]
     pub unread: bool,
+    /// Only of a service.
+    #[serde(default)]
+    pub service_id: Option<String>,
+    /// A service that is still running and will not be for long.
+    #[serde(default)]
+    pub stopping: bool,
+    /// A service that ended without a failure: somebody asked for it, or it
+    /// ended well by itself. One that exited without this has failed.
+    #[serde(default)]
+    pub stopped: bool,
+}
+
+/// One of the periods in which an agent limits how much it can be used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitWindow {
+    /// How long it is, if known.
+    pub minutes: Option<u32>,
+    /// The name that the agent gives it.
+    pub kind: String,
+    /// May pass 100.
+    pub percent_used: f64,
+    /// Milliseconds since the Unix epoch.
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLimits {
+    pub agent: AgentName,
+    pub windows: Vec<LimitWindow>,
+    /// When the last of them arrived, in milliseconds since the Unix epoch.
+    pub read_at: u64,
 }
 
 #[cfg(test)]
@@ -384,6 +428,9 @@ mod tests {
                 detail: None,
             }),
             unread: true,
+            service_id: None,
+            stopping: false,
+            stopped: false,
         };
         assert_eq!(
             serde_json::to_value(session).unwrap(),
@@ -391,7 +438,7 @@ mod tests {
                 "id": 1, "projectId": "p", "kind": "claude", "title": "t", "cwd": "/",
                 "status": "running", "exitCode": null, "cols": 80, "rows": 24, "createdAt": 5,
                 "agent": {"name": "codex", "status": "needs", "since": 7, "detail": null},
-                "unread": true
+                "unread": true, "serviceId": null, "stopping": false, "stopped": false
             })
         );
     }

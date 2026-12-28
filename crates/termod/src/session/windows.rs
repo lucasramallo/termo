@@ -38,6 +38,7 @@ impl Pty {
     pub fn spawn(
         command: CommandBuilder,
         size: PtySize,
+        _whole: bool,
         output: Arc<Output>,
         input: Arc<InputQueue>,
     ) -> Result<Self> {
@@ -102,6 +103,11 @@ impl Pty {
     pub fn kill(&self) {
         // portable-pty 0.9 reports success as an error here.
         let _ = lock(&self.killer).kill();
+    }
+
+    /// There is no way to ask first.
+    pub fn stop(&self) {
+        self.kill();
     }
 }
 

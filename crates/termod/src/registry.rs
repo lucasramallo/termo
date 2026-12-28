@@ -1,12 +1,18 @@
-//! Projects, sessions and greeted clients: the state behind the protocol.
+//! Projects, services, sessions and greeted clients: the state behind the
+//! protocol.
 //!
 //! Every change, its events and its reply are queued under one lock. Clients
 //! therefore see them in the order they happened, and the reply to `state` is
 //! never older than an event that came before it. Nothing under that lock
 //! waits for a disk, a process or a client. The system may be asked whether one
-//! process still runs, which is quick.
+//! process still runs, or which ones a service has, which is quick.
+//!
+//! A service that runs is a session, and there is never more than one of it: the
+//! next one waits in `starts` until the last one ended.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -30,12 +36,17 @@ use crate::handoff::{self, Writer};
 use crate::process::{Identity, Processes};
 use crate::program::{CAN_REPLACE, Program};
 use crate::protocol::{
-    Agent, AgentName, AgentStatus, Project, Session, SessionKind, SessionStatus, Settings,
+    Agent, AgentLimits, AgentName, AgentStatus, Project, Service, Session, SessionKind,
+    SessionStatus, Settings,
 };
 #[cfg(unix)]
 use crate::session;
-use crate::session::{PtySession, SessionError, SpawnSpec, WriteError, command_for};
-use crate::store::{SettingsStore, Store};
+use crate::session::{
+    PtySession, SessionError, SpawnSpec, WriteError, command_for, service_command,
+};
+use crate::store::{ServiceStore, SettingsStore, Store};
+#[cfg(unix)]
+use crate::{limits, monitor::Meter, protocol::LimitWindow};
 use crate::{lock, log, now_ms, paths};
 
 const PROTOCOL: u32 = 1;
@@ -44,12 +55,24 @@ const MAX_TITLE: usize = 80;
 
 const MAX_AREA: usize = 40;
 
+const MAX_SERVICE_NAME: usize = 40;
+
+const MAX_COMMAND: usize = 1000;
+
 /// The Windows console measures its size in signed 16-bit numbers.
 const MAX_SIDE: u16 = i16::MAX as u16;
 
 /// Between two looks at whether the agent of a session is still running.
 #[cfg(unix)]
 const OWNER_CHECK: Duration = Duration::from_secs(2);
+
+/// Between two samples of what the services use.
+#[cfg(unix)]
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The shortest time that says something about the use of the CPU.
+#[cfg(unix)]
+const SHORTEST_READING: Duration = Duration::from_millis(250);
 
 /// For what was already being done when this engine is to be replaced.
 #[cfg(unix)]
@@ -86,6 +109,32 @@ fn no_session() -> RpcError {
 
 fn no_project() -> RpcError {
     error("not_found", "O projeto não existe mais.")
+}
+
+fn no_service() -> RpcError {
+    error("not_found", "O serviço não existe mais.")
+}
+
+/// For whoever waits for a service to start.
+fn service_stopped() -> RpcError {
+    error("service_stopped", "O serviço foi parado antes de iniciar.")
+}
+
+fn ending() -> RpcError {
+    error("spawn_failed", "O motor está encerrando.")
+}
+
+fn not_started(failure: &SessionError) -> RpcError {
+    match failure {
+        SessionError::CwdMissing(_) => error("cwd_missing", "A pasta do projeto não existe mais."),
+        failure => {
+            log::write(format_args!("session not started: {failure}"));
+            error(
+                "spawn_failed",
+                format!("Não foi possível iniciar a sessão: {failure}"),
+            )
+        }
+    }
 }
 
 /// Another program was not able to take the place of this one. All goes on.
@@ -132,6 +181,7 @@ impl Drop for CounterGuard {
 pub struct Registry {
     state: Mutex<State>,
     store: Store,
+    service_store: ServiceStore,
     settings_store: SettingsStore,
     /// This program, for the hooks of the agents to run. Found at the start,
     /// because an update may move it later. The sessions keep this path when
@@ -142,7 +192,11 @@ pub struct Registry {
     replacements: mpsc::Sender<Replacement>,
     #[cfg(unix)]
     running: Processes,
-    /// Held while the projects or the settings are being saved and replaced.
+    /// There is somebody new to send samples to.
+    #[cfg(unix)]
+    sample_asked: tokio::sync::Notify,
+    /// Held while the projects, the services or the settings are being saved and
+    /// replaced.
     saving: tokio::sync::Mutex<()>,
     /// Held, along with others, while a session is being started.
     spawning: tokio::sync::RwLock<()>,
@@ -152,7 +206,14 @@ pub struct Registry {
 
 struct State {
     projects: Vec<Project>,
+    /// May have some of projects that are gone, if a file was lost. Those are
+    /// kept and never shown, see [`State::services`].
+    services: Vec<Service>,
     settings: Settings,
+    /// One for each agent that told them.
+    limits: Vec<AgentLimits>,
+    /// Services about to start, by their id.
+    starts: BTreeMap<String, Start>,
     sessions: BTreeMap<u32, Entry>,
     /// Closed, but their processes are not gone yet.
     closing: BTreeMap<u32, Arc<Terminal>>,
@@ -163,7 +224,42 @@ struct State {
     starting: Vec<String>,
     /// The project being removed: it takes no new sessions.
     removing: Option<String>,
+    /// The service being removed: it does not start.
+    removing_service: Option<String>,
+    /// Clients that get the samples.
+    #[cfg(unix)]
+    watching: BTreeSet<ClientId>,
+    /// There is a task to take them.
+    #[cfg(unix)]
+    sampling: bool,
     shutting_down: bool,
+}
+
+/// A service that somebody asked to start.
+struct Start {
+    cols: u16,
+    rows: u16,
+    /// Requests to answer with the session.
+    waiting: Vec<(Arc<Client>, Value)>,
+    /// Has a task that starts it. Before that, the last session has to end.
+    launched: bool,
+    /// It was asked to stop since.
+    cancelled: bool,
+}
+
+impl Start {
+    fn answer(self, result: &Result<Session>) {
+        for (client, id) in self.waiting {
+            let reply = Reply {
+                client: &client,
+                id,
+            };
+            match result {
+                Ok(session) => reply.ok(session),
+                Err(failure) => reply.fail(failure),
+            }
+        }
+    }
 }
 
 struct Entry {
@@ -176,6 +272,10 @@ struct Entry {
     /// it runs has the same key and is ignored.
     #[cfg(unix)]
     owner: Option<Owner>,
+    /// Somebody asked for the end of this service.
+    asked_to_stop: bool,
+    /// Its session is to be closed once it ends.
+    closes: bool,
 }
 
 #[cfg(unix)]
@@ -193,6 +293,19 @@ pub struct Saved<P> {
     next_session: u32,
     sessions: Vec<SavedSession<P>>,
     closing: Vec<(u32, P)>,
+    #[serde(default)]
+    starts: Vec<SavedStart>,
+    #[serde(default)]
+    limits: Vec<AgentLimits>,
+}
+
+/// Those who wait for it lose the connection, but it still happens.
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+struct SavedStart {
+    service: String,
+    cols: u16,
+    rows: u16,
 }
 
 #[cfg(unix)]
@@ -204,6 +317,10 @@ struct SavedSession<P> {
     owner: Option<(u32, Activity)>,
     /// Clients were attached.
     watched: bool,
+    #[serde(default)]
+    asked_to_stop: bool,
+    #[serde(default)]
+    closes: bool,
     pty: P,
 }
 
@@ -214,6 +331,8 @@ impl<P> Default for Saved<P> {
             next_session: 1,
             sessions: Vec::new(),
             closing: Vec::new(),
+            starts: Vec::new(),
+            limits: Vec::new(),
         }
     }
 }
@@ -227,6 +346,8 @@ impl<P> Saved<P> {
     ) -> anyhow::Result<Saved<Q>> {
         let mut changed = Saved {
             next_session: self.next_session,
+            starts: self.starts,
+            limits: self.limits,
             ..Saved::default()
         };
         for saved in self.sessions {
@@ -235,6 +356,8 @@ impl<P> Saved<P> {
                 key: saved.key,
                 owner: saved.owner,
                 watched: saved.watched,
+                asked_to_stop: saved.asked_to_stop,
+                closes: saved.closes,
                 pty: change(saved.pty)?,
             });
         }
@@ -249,6 +372,11 @@ impl<P> Saved<P> {
 type Shown = Option<(AgentName, AgentStatus, Option<String>)>;
 
 impl Entry {
+    #[cfg(unix)]
+    fn is_live_service(&self) -> bool {
+        self.info.kind == SessionKind::Service && self.info.status == SessionStatus::Running
+    }
+
     /// `asked` tells that there is something new to answer, even if the status
     /// is the same. Returns whether anything changed and the status that calls
     /// for attention, if it does.
@@ -296,6 +424,75 @@ impl State {
 
     fn entry(&mut self, id: u32) -> Result<&mut Entry> {
         self.sessions.get_mut(&id).ok_or_else(no_session)
+    }
+
+    /// Those of the projects that exist.
+    fn services(&self) -> Vec<&Service> {
+        let services = self.services.iter();
+        services
+            .filter(|service| {
+                let mut projects = self.projects.iter();
+                projects.any(|project| project.id == service.project_id)
+            })
+            .collect()
+    }
+
+    fn service(&self, id: &str) -> Result<&Service> {
+        let mut services = self.services().into_iter();
+        let service = services.find(|service| service.id == id);
+        service.ok_or_else(no_service)
+    }
+
+    /// The session of a service, which may have ended.
+    fn session_of(&mut self, service: &str) -> Option<&mut Entry> {
+        let mut entries = self.sessions.values_mut();
+        entries.find(|entry| entry.info.service_id.as_deref() == Some(service))
+    }
+
+    /// Whether the service runs or is about to.
+    fn is_active(&mut self, service: &str) -> bool {
+        self.starts.contains_key(service)
+            || self
+                .session_of(service)
+                .is_some_and(|entry| entry.info.status == SessionStatus::Running)
+    }
+
+    fn broadcast_services(&self) {
+        self.broadcast("services.updated", json!({"services": self.services()}));
+    }
+
+    /// Ends the process of a service, if it runs. The rest happens when it did.
+    fn end_service(&mut self, service: &str) {
+        let Some(entry) = self.session_of(service) else {
+            return;
+        };
+        if entry.info.status != SessionStatus::Running || entry.asked_to_stop {
+            return;
+        }
+        entry.asked_to_stop = true;
+        let news = !std::mem::replace(&mut entry.info.stopping, true);
+        entry.terminal.pty.stop();
+        let info = entry.info.clone();
+        if news {
+            self.broadcast("session.updated", info);
+        }
+    }
+
+    /// Ends a service, or prevents it from starting.
+    fn stop_service(&mut self, service: &str) {
+        if let Some(mut start) = self.starts.remove(service) {
+            let waiting = std::mem::take(&mut start.waiting);
+            if start.launched {
+                // Its task will notice.
+                start.cancelled = true;
+                self.starts.insert(service.into(), start);
+            }
+            for (client, id) in waiting {
+                let client = &client;
+                Reply { client, id }.fail(&service_stopped());
+            }
+        }
+        self.end_service(service);
     }
 
     /// Works out what the agent of a session shows and announces any change.
@@ -375,6 +572,47 @@ struct SetArea {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddService {
+    project_id: String,
+    name: String,
+    command: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateService {
+    id: String,
+    name: String,
+    command: String,
+}
+
+#[derive(Deserialize)]
+struct ServiceId {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct StartService {
+    id: String,
+    cols: u16,
+    rows: u16,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct WatchMonitor {
+    on: bool,
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+struct ReportLimits {
+    session: u32,
+    key: String,
+    windows: Vec<LimitWindow>,
+}
+
+#[derive(Deserialize)]
 struct ProjectId {
     id: String,
 }
@@ -448,6 +686,17 @@ impl Reply<'_> {
         self.client
             .send_reply(json!({"id": self.id, "result": result}));
     }
+
+    fn fail(&self, RpcError { code, message }: &RpcError) {
+        let error = json!({"code": code, "message": message});
+        self.client
+            .send_reply(json!({"id": self.id, "error": error}));
+    }
+
+    /// To answer later, while other requests of the client are handled.
+    fn keep(&self) -> (Arc<Client>, Value) {
+        (self.client.clone(), self.id.clone())
+    }
 }
 
 impl Registry {
@@ -455,6 +704,7 @@ impl Registry {
     /// go to `replacements`.
     pub fn new(
         store: Store,
+        service_store: ServiceStore,
         settings_store: SettingsStore,
         program: Program,
         hook: Option<PathBuf>,
@@ -463,29 +713,41 @@ impl Registry {
         Ok(Self {
             state: Mutex::new(State {
                 projects: store.load()?,
+                services: service_store.load()?,
                 settings: settings_store.load(),
+                limits: Vec::new(),
+                starts: BTreeMap::new(),
                 sessions: BTreeMap::new(),
                 closing: BTreeMap::new(),
                 clients: BTreeMap::new(),
                 next_session: 1,
                 starting: Vec::new(),
                 removing: None,
+                removing_service: None,
+                #[cfg(unix)]
+                watching: BTreeSet::new(),
+                #[cfg(unix)]
+                sampling: false,
                 shutting_down: false,
             }),
             store,
+            service_store,
             settings_store,
             hook,
             program,
             replacements,
             #[cfg(unix)]
             running: Processes::new(),
+            #[cfg(unix)]
+            sample_asked: tokio::sync::Notify::new(),
             saving: tokio::sync::Mutex::default(),
             spawning: tokio::sync::RwLock::default(),
             processes: Counter::default(),
         })
     }
 
-    /// Carries out a request and queues its reply. Must run to the end.
+    /// Carries out a request and queues its reply, except for the start of a
+    /// service, which is answered once that happens. Must run to the end.
     pub async fn handle(
         self: &Arc<Self>,
         client: &Arc<Client>,
@@ -500,6 +762,9 @@ impl Registry {
             "agent.report" => self.report(&reply, params),
             #[cfg(unix)]
             "agent.ended" => self.agent_ended(&reply, params),
+            // From `termod limits`, likewise.
+            #[cfg(unix)]
+            "limits.report" => self.report_limits(&reply, params),
             _ if !lock(&self.state).clients.contains_key(&client.id) => {
                 Err(error("hello_required", "Envie hello antes."))
             }
@@ -518,12 +783,19 @@ impl Registry {
             "session.detach" => self.detach_session(&reply, params),
             "session.seen" => self.see_session(&reply, params),
             "settings.set" => self.set_settings(&reply, params).await,
+            "service.add" => self.add_service(&reply, params).await,
+            "service.update" => self.update_service(&reply, params).await,
+            "service.remove" => self.remove_service(&reply, params).await,
+            "service.start" => self.start_service(&reply, params, false),
+            "service.restart" => self.start_service(&reply, params, true),
+            "service.stop" => self.stop_service(&reply, params),
+            "monitor.watch" => self.watch_monitor(&reply, params),
             "session.ack" => self.ack_session(&reply, params),
             "engine.replace" => self.replace_engine(params).await,
             _ => Err(error("unknown_method", "Método desconhecido.")),
         };
-        if let Err(RpcError { code, message }) = result {
-            client.send_reply(json!({"id": reply.id, "error": {"code": code, "message": message}}));
+        if let Err(failure) = result {
+            reply.fail(&failure);
         }
     }
 
@@ -557,6 +829,8 @@ impl Registry {
     pub fn disconnect(&self, client: &Client) {
         let mut state = lock(&self.state);
         state.clients.remove(&client.id);
+        #[cfg(unix)]
+        state.watching.remove(&client.id);
         // Not through `input`: it is no answer of the person.
         for terminal in client.detach_all() {
             terminal.pty.blur();
@@ -598,8 +872,10 @@ impl Registry {
         let sessions: Vec<&Session> = state.sessions.values().map(|entry| &entry.info).collect();
         reply.ok(json!({
             "projects": state.projects,
+            "services": state.services(),
             "sessions": sessions,
             "settings": state.settings,
+            "limits": state.limits,
         }));
     }
 
@@ -666,10 +942,19 @@ impl Registry {
     async fn remove_project(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
         let ProjectId { id } = parse(params)?;
         let _saving = self.saving.lock().await;
-        let projects = {
+        let (projects, services) = {
             let mut state = lock(&self.state);
             if !state.projects.iter().any(|project| project.id == id) {
                 return Err(no_project());
+            }
+            let services = state.services.iter();
+            let services = services.filter(|service| service.project_id == id);
+            let services: Vec<String> = services.map(|service| service.id.clone()).collect();
+            if services.iter().any(|service| state.is_active(service)) {
+                return Err(error(
+                    "project_has_sessions",
+                    "Pare os serviços do projeto antes de removê-lo.",
+                ));
             }
             let running = state.sessions.values().any(|entry| {
                 entry.info.project_id == id && entry.info.status == SessionStatus::Running
@@ -683,9 +968,15 @@ impl Registry {
             state.removing = Some(id.clone());
             let mut projects = state.projects.clone();
             projects.retain(|project| project.id != id);
-            projects
+            (projects, services)
         };
         let saved = self.save(projects).await;
+        if saved.is_ok() && !services.is_empty() {
+            // The project is gone either way, and they do not show without it.
+            let mut left = lock(&self.state).services.clone();
+            left.retain(|service| service.project_id != id);
+            let _ = self.save_services(left).await;
+        }
 
         let mut state = lock(&self.state);
         state.removing = None;
@@ -700,6 +991,10 @@ impl Registry {
             state.close_session(session)?;
         }
         state.projects.retain(|project| project.id != id);
+        state.services.retain(|service| service.project_id != id);
+        if !services.is_empty() {
+            state.broadcast_services();
+        }
         state.broadcast("project.removed", json!({"id": id}));
         reply.ok(json!({}));
         Ok(())
@@ -719,6 +1014,399 @@ impl Registry {
             })
     }
 
+    /// The caller holds `saving`.
+    async fn save_services(&self, services: Vec<Service>) -> Result<()> {
+        let store = self.service_store.clone();
+        blocking(move || store.save(services))
+            .await?
+            .map_err(|failure| {
+                log::write(format_args!("services not saved: {failure}"));
+                error(
+                    "internal",
+                    format!("Não foi possível salvar os serviços: {failure}"),
+                )
+            })
+    }
+
+    async fn add_service(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let AddService {
+            project_id,
+            name,
+            command,
+        } = parse(params)?;
+        let (name, command) = (service_name(&name)?, service_text(&command)?);
+
+        let _saving = self.saving.lock().await;
+        let (service, services) = {
+            let state = lock(&self.state);
+            if !state.projects.iter().any(|p| p.id == project_id) {
+                return Err(no_project());
+            }
+            let ids = state.services.iter().map(|service| &*service.id);
+            let service = Service {
+                id: new_id(ids),
+                project_id,
+                name,
+                command,
+            };
+            let mut services = state.services.clone();
+            services.push(service.clone());
+            (service, services)
+        };
+        self.save_services(services.clone()).await?;
+
+        let mut state = lock(&self.state);
+        // Nothing else changes them while `saving` is held.
+        state.services = services;
+        state.broadcast_services();
+        reply.ok(service);
+        Ok(())
+    }
+
+    /// One that is running goes on with the command that it had.
+    async fn update_service(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let UpdateService { id, name, command } = parse(params)?;
+        let (name, command) = (service_name(&name)?, service_text(&command)?);
+
+        let _saving = self.saving.lock().await;
+        let (service, services) = {
+            let state = lock(&self.state);
+            let service = Service {
+                name,
+                command,
+                ..state.service(&id)?.clone()
+            };
+            if state.services.contains(&service) {
+                reply.ok(service);
+                return Ok(());
+            }
+            let mut services = state.services.clone();
+            for each in &mut services {
+                if each.id == id {
+                    *each = service.clone();
+                }
+            }
+            (service, services)
+        };
+        self.save_services(services.clone()).await?;
+
+        let mut state = lock(&self.state);
+        state.services = services;
+        state.broadcast_services();
+        if let Some(entry) = state.session_of(&id)
+            && entry.info.title != service.name
+        {
+            entry.info.title = service.name.clone();
+            let info = entry.info.clone();
+            state.broadcast("session.updated", info);
+        }
+        reply.ok(service);
+        Ok(())
+    }
+
+    async fn remove_service(&self, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let ServiceId { id } = parse(params)?;
+        let _saving = self.saving.lock().await;
+        let services = {
+            let mut state = lock(&self.state);
+            state.service(&id)?;
+            if state.is_active(&id) {
+                return Err(error(
+                    "service_running",
+                    "Pare o serviço antes de excluí-lo.",
+                ));
+            }
+            state.removing_service = Some(id.clone());
+            let mut services = state.services.clone();
+            services.retain(|service| service.id != id);
+            services
+        };
+        let saved = self.save_services(services.clone()).await;
+
+        let mut state = lock(&self.state);
+        state.removing_service = None;
+        saved?;
+        if let Some(session) = state.session_of(&id).map(|entry| entry.info.id) {
+            state.close_session(session)?;
+        }
+        state.services = services;
+        state.broadcast_services();
+        reply.ok(json!({}));
+        Ok(())
+    }
+
+    /// Nothing here waits for the last session to end, or the other requests of
+    /// the client would have to wait too.
+    fn start_service(self: &Arc<Self>, reply: &Reply, params: Value, restart: bool) -> Result<()> {
+        let StartService { id, cols, rows } = parse(params)?;
+        check_size(cols, rows)?;
+        let mut state = lock(&self.state);
+        if state.shutting_down {
+            return Err(ending());
+        }
+        let project = &state.service(&id)?.project_id;
+        if state.removing.as_ref() == Some(project) {
+            return Err(no_project());
+        }
+        if state.removing_service.as_ref() == Some(&id) {
+            return Err(no_service());
+        }
+        if let Some(start) = state.starts.get_mut(&id) {
+            // One start is enough for all that ask for it.
+            (start.cols, start.rows) = (cols, rows);
+            start.cancelled = false;
+            start.waiting.push(reply.keep());
+            return Ok(());
+        }
+        let current = state.session_of(&id).map(|entry| &entry.info);
+        let current = current.filter(|info| info.status == SessionStatus::Running);
+        if let Some(info) = current
+            && !restart
+            && !info.stopping
+        {
+            reply.ok(info);
+            return Ok(());
+        }
+        let runs = current.is_some();
+        let start = Start {
+            cols,
+            rows,
+            waiting: vec![reply.keep()],
+            launched: false,
+            cancelled: false,
+        };
+        state.starts.insert(id.clone(), start);
+        if runs {
+            state.end_service(&id);
+        } else {
+            self.launch_service(&mut state, &id);
+        }
+        Ok(())
+    }
+
+    /// Starts a service that waits for it, now that nothing of it runs.
+    fn launch_service(self: &Arc<Self>, state: &mut State, id: &str) {
+        if let Some(start) = state.starts.get_mut(id)
+            && !std::mem::replace(&mut start.launched, true)
+        {
+            tokio::spawn(self.clone().run_service(id.into()));
+        }
+    }
+
+    /// Takes the start out and answers those who wait for it. Services are not
+    /// told how to report an agent, so nobody else knows the key.
+    async fn run_service(self: Arc<Self>, id: String) {
+        // Until here another engine may still take the start over.
+        let _spawning = self.spawning.read().await;
+        let prepared = random_key().and_then(|key| Ok((key, self.prepare_service(&id)?)));
+        let (key, (spec, session, process)) = match prepared {
+            Ok((key, Some(prepared))) => (key, prepared),
+            Ok((_, None)) => return,
+            Err(failure) => {
+                let start = lock(&self.state).starts.remove(&id);
+                if let Some(start) = start {
+                    start.answer(&Err(failure));
+                }
+                return;
+            }
+        };
+        let (cwd, cols, rows) = (spec.cwd.clone(), spec.cols, spec.rows);
+        let spawned = blocking(move || PtySession::spawn_service(spec)).await;
+        let spawned = spawned.and_then(|spawned| spawned.map_err(|error| not_started(&error)));
+
+        let mut state = lock(&self.state);
+        let Some(start) = state.starts.remove(&id) else {
+            return;
+        };
+        let pty = match spawned {
+            Ok(pty) => pty,
+            Err(failure) => return start.answer(&Err(failure)),
+        };
+        // It cannot be removed while it is about to start.
+        let service = match state.service(&id).cloned() {
+            Ok(service) => service,
+            Err(failure) => return start.answer(&Err(failure)),
+        };
+        let last = state.session_of(&id).map(|entry| entry.info.id);
+        if let Some(last) = last {
+            let _ = state.close_session(last);
+        }
+        let info = Session {
+            id: session,
+            project_id: service.project_id,
+            kind: SessionKind::Service,
+            title: service.name,
+            cwd: cwd.to_string_lossy().into_owned(),
+            status: SessionStatus::Running,
+            exit_code: None,
+            cols,
+            rows,
+            created_at: now_ms(),
+            agent: None,
+            unread: false,
+            service_id: Some(id.clone()),
+            stopping: false,
+            stopped: false,
+        };
+        self.insert_session(&mut state, info.clone(), pty, key, process);
+        let cancelled = start.cancelled;
+        start.answer(&Ok(info));
+        if cancelled {
+            state.end_service(&id);
+        }
+    }
+
+    /// `None` if it is not to start anymore.
+    fn prepare_service(&self, id: &str) -> Result<Option<(SpawnSpec, u32, CounterGuard)>> {
+        let mut state = lock(&self.state);
+        if state.shutting_down {
+            return Err(ending());
+        }
+        let Some(start) = state.starts.get(id) else {
+            return Ok(None);
+        };
+        if start.cancelled {
+            state.starts.remove(id);
+            return Ok(None);
+        }
+        let (cols, rows) = (start.cols, start.rows);
+        let service = state.service(id)?;
+        let mut projects = state.projects.iter();
+        let project = projects.find(|project| project.id == service.project_id);
+        let cwd = PathBuf::from(&project.ok_or_else(no_project)?.path);
+        let spec = SpawnSpec {
+            command: service_command(&service.command, &std::env::vars_os().collect()),
+            cwd,
+            cols,
+            rows,
+        };
+        let session = state.next_session;
+        state.next_session += 1;
+        Ok(Some((spec, session, self.processes.enter())))
+    }
+
+    /// Answers at once: the end is told like any other.
+    fn stop_service(&self, reply: &Reply, params: Value) -> Result<()> {
+        let ServiceId { id } = parse(params)?;
+        let mut state = lock(&self.state);
+        state.service(&id)?;
+        state.stop_service(&id);
+        reply.ok(json!({}));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn watch_monitor(&self, _: &Reply, _: Value) -> Result<()> {
+        Err(error(
+            "unsupported",
+            "As medidas ainda não funcionam no Windows.",
+        ))
+    }
+
+    #[cfg(unix)]
+    fn watch_monitor(self: &Arc<Self>, reply: &Reply, params: Value) -> Result<()> {
+        let WatchMonitor { on } = parse(params)?;
+        let mut state = lock(&self.state);
+        if !on {
+            state.watching.remove(&reply.client.id);
+        } else if state.watching.insert(reply.client.id) {
+            if std::mem::replace(&mut state.sampling, true) {
+                self.sample_asked.notify_one();
+            } else {
+                tokio::spawn(self.clone().sample());
+            }
+        }
+        reply.ok(json!({}));
+        Ok(())
+    }
+
+    /// Measures for as long as somebody watches.
+    #[cfg(unix)]
+    async fn sample(self: Arc<Self>) {
+        let mut meter = Meter::default();
+        // What this returns is of no use, but the next one compares with it.
+        let mut wait = SHORTEST_READING;
+        loop {
+            let services: Vec<_> = {
+                let mut state = lock(&self.state);
+                if state.watching.is_empty() {
+                    state.sampling = false;
+                    return;
+                }
+                let entries = state
+                    .sessions
+                    .values()
+                    .filter(|entry| entry.is_live_service());
+                entries
+                    .map(|entry| (entry.info.id, entry.terminal.pty.leader()))
+                    .collect()
+            };
+            let read = blocking(move || {
+                let sample = meter.read(&services);
+                (meter, sample)
+            });
+            let sample = match read.await {
+                Ok((used, sample)) => {
+                    meter = used;
+                    sample
+                }
+                // It panicked, which is in the log.
+                Err(_) => {
+                    meter = Meter::default();
+                    None
+                }
+            };
+            if let Some(mut sample) = sample {
+                let state = lock(&self.state);
+                let live = |id| {
+                    let entry = state.sessions.get(&id);
+                    entry.is_some_and(Entry::is_live_service)
+                };
+                sample.sessions.retain(|usage| live(usage.id));
+                let event = json!({"event": "monitor.sample", "data": sample});
+                match encode(event) {
+                    Ok(message) => {
+                        let watching = state.watching.iter();
+                        let clients = watching.filter_map(|id| state.clients.get(id));
+                        clients.for_each(|client| client.send_event(message.clone()));
+                    }
+                    Err(error) => log::write(format_args!("sample: {error}")),
+                }
+            }
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.sample_asked.notified() => {
+                    tokio::time::sleep(SHORTEST_READING).await;
+                }
+            }
+            wait = SAMPLE_INTERVAL;
+        }
+    }
+
+    /// Like [`report`](Self::report). The limits are of the account, so it does
+    /// not matter which process of the session tells them.
+    #[cfg(unix)]
+    fn report_limits(&self, reply: &Reply, params: Value) -> Result<()> {
+        let ReportLimits {
+            session,
+            key,
+            windows,
+        } = parse(params)?;
+        let now = now_ms();
+        if !limits::is_valid(&windows, now) {
+            return Err(invalid("Os limites do agent são inválidos."));
+        }
+        let mut state = lock(&self.state);
+        if state.entry(session)?.key != key {
+            return Err(no_session());
+        }
+        reply.ok(json!({}));
+        if limits::merge(&mut state.limits, AgentName::Claude, windows, now) {
+            state.broadcast("limits.updated", json!({"limits": state.limits}));
+        }
+        Ok(())
+    }
+
     async fn create_session(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
         let CreateSession {
             project_id,
@@ -727,6 +1415,9 @@ impl Registry {
             rows,
         } = parse(params)?;
         check_size(cols, rows)?;
+        if kind == SessionKind::Service {
+            return Err(invalid("Um serviço é iniciado pelo cadastro dele."));
+        }
 
         let key = random_key()?;
         let _spawning = self.spawning.read().await;
@@ -734,7 +1425,7 @@ impl Registry {
         let (id, cwd, own_process, process) = {
             let mut state = lock(&self.state);
             if state.shutting_down {
-                return Err(error("spawn_failed", "O motor está encerrando."));
+                return Err(ending());
             }
             let removing = state.removing.as_ref() == Some(&project_id);
             let project = state
@@ -774,22 +1465,7 @@ impl Registry {
         if let Some(at) = state.starting.iter().position(|id| *id == project_id) {
             state.starting.swap_remove(at);
         }
-        let pty = spawned?.map_err(|failure| match failure {
-            SessionError::CwdMissing(_) => {
-                error("cwd_missing", "A pasta do projeto não existe mais.")
-            }
-            failure => {
-                log::write(format_args!("session not started: {failure}"));
-                error(
-                    "spawn_failed",
-                    format!("Não foi possível iniciar a sessão: {failure}"),
-                )
-            }
-        })?;
-        if state.shutting_down {
-            // Too late for `shut_down` to have seen it.
-            pty.kill();
-        }
+        let pty = spawned?.map_err(|failure| not_started(&failure))?;
         let info = Session {
             id,
             project_id,
@@ -803,10 +1479,33 @@ impl Registry {
             created_at: now_ms(),
             agent: None,
             unread: false,
+            service_id: None,
+            stopping: false,
+            stopped: false,
         };
+        self.insert_session(&mut state, info.clone(), pty, key, process);
+        reply.ok(info);
+        Ok(())
+    }
+
+    /// Announces a session that was just started. `key` is what its processes
+    /// know, and `process` counts it.
+    #[cfg_attr(windows, allow(unused_variables))]
+    fn insert_session(
+        self: &Arc<Self>,
+        state: &mut State,
+        info: Session,
+        pty: Arc<PtySession>,
+        key: String,
+        process: CounterGuard,
+    ) {
+        if state.shutting_down {
+            // Too late for `shut_down` to have seen it.
+            pty.kill();
+        }
+        let id = info.id;
         let terminal = Arc::new(Terminal::new(id, pty));
         state.broadcast("session.created", &info);
-        reply.ok(&info);
         state.sessions.insert(
             id,
             Entry {
@@ -816,10 +1515,11 @@ impl Registry {
                 key,
                 #[cfg(unix)]
                 owner: None,
+                asked_to_stop: false,
+                closes: false,
             },
         );
         tokio::spawn(self.clone().follow(terminal, process));
-        Ok(())
     }
 
     /// Announces the output and the end of a session. `process` is released
@@ -829,6 +1529,15 @@ impl Registry {
         let tick = loop {
             let tick = *ticks.borrow_and_update();
             terminal.wake();
+            if tick.ending && tick.status == SessionStatus::Running {
+                let mut state = lock(&self.state);
+                if let Ok(entry) = state.entry(terminal.id)
+                    && !std::mem::replace(&mut entry.info.stopping, true)
+                {
+                    let info = entry.info.clone();
+                    state.broadcast("session.updated", info);
+                }
+            }
             if tick.status == SessionStatus::Exited || ticks.changed().await.is_err() {
                 break tick;
             }
@@ -844,11 +1553,24 @@ impl Registry {
                     entry.owner = None;
                 }
                 let code = tick.exit_code.filter(|_| !ending);
+                let service = entry.info.service_id.clone();
+                if service.is_some() {
+                    entry.info.stopping = false;
+                    entry.info.stopped =
+                        entry.asked_to_stop || code.is_none_or(|code| CLEAN_EXITS.contains(&code));
+                }
+                let closes = entry.closes;
                 let failed = failure_of(entry.info.kind, code);
                 let (_, attention) = entry.show_agent(failed, false);
                 let info = entry.info.clone();
                 state.broadcast("session.updated", info);
                 state.call_attention(terminal.id, attention);
+                if closes {
+                    let _ = state.close_session(terminal.id);
+                }
+                if let Some(service) = service {
+                    self.launch_service(&mut state, &service);
+                }
             }
         }
         terminal.pty.gone().await;
@@ -1065,16 +1787,27 @@ impl Registry {
                 key: entry.key.clone(),
                 owner: owner.map(|owner| (owner.process.pid, owner.activity.clone())),
                 watched: entry.terminal.is_watched(),
+                asked_to_stop: entry.asked_to_stop,
+                closes: entry.closes,
                 pty: entry.terminal.pty.save(writer)?,
             })
         });
         let sessions = sessions.collect::<std::io::Result<_>>()?;
         let closing = state.closing.iter();
         let closing = closing.map(|(id, terminal)| Ok((*id, terminal.pty.save(writer)?)));
+        // Those that have a task are still waiting for `spawning`.
+        let starts = state.starts.iter().filter(|(_, start)| !start.cancelled);
+        let starts = starts.map(|(service, start)| SavedStart {
+            service: service.clone(),
+            cols: start.cols,
+            rows: start.rows,
+        });
         Ok(Saved {
             next_session: state.next_session,
             sessions,
             closing: closing.collect::<std::io::Result<_>>()?,
+            starts: starts.collect(),
+            limits: state.limits.clone(),
         })
     }
 
@@ -1083,6 +1816,7 @@ impl Registry {
     pub fn resume(self: &Arc<Self>, saved: Saved<session::Adopted>) {
         let mut state = lock(&self.state);
         state.next_session = saved.next_session;
+        state.limits = saved.limits;
         for (id, pty) in saved.closing {
             let terminal = Arc::new(Terminal::new(id, pty.start()));
             state.closing.insert(id, terminal.clone());
@@ -1110,6 +1844,8 @@ impl Registry {
                 terminal: terminal.clone(),
                 key: saved.key,
                 owner,
+                asked_to_stop: saved.asked_to_stop,
+                closes: saved.closes,
             };
             state.sessions.insert(id, entry);
             if lost_owner {
@@ -1117,6 +1853,26 @@ impl Registry {
             }
             // Ends at once if there is nothing left to wait for.
             tokio::spawn(self.clone().follow(terminal, self.processes.enter()));
+        }
+        for SavedStart {
+            service,
+            cols,
+            rows,
+        } in saved.starts
+        {
+            let start = Start {
+                cols,
+                rows,
+                waiting: Vec::new(),
+                launched: false,
+                cancelled: false,
+            };
+            let current = state.session_of(&service);
+            let runs = current.is_some_and(|entry| entry.info.status == SessionStatus::Running);
+            state.starts.insert(service.clone(), start);
+            if !runs {
+                self.launch_service(&mut state, &service);
+            }
         }
     }
 
@@ -1164,6 +1920,9 @@ impl Registry {
         }
         let mut state = lock(&self.state);
         let entry = state.entry(id)?;
+        if entry.info.kind == SessionKind::Service {
+            return Err(invalid("O título é o nome do serviço."));
+        }
         entry.info.title = title.into();
         let info = entry.info.clone();
         state.broadcast("session.updated", &info);
@@ -1174,7 +1933,15 @@ impl Registry {
     fn close_session(&self, reply: &Reply, params: Value) -> Result<()> {
         let SessionId { id } = parse(params)?;
         let mut state = lock(&self.state);
-        state.close_session(id)?;
+        let entry = state.entry(id)?;
+        let service = entry.info.service_id.clone();
+        if let Some(service) = service.filter(|_| entry.info.status == SessionStatus::Running) {
+            // All in its time: it still has to end like any other stop.
+            entry.closes = true;
+            state.stop_service(&service);
+        } else {
+            state.close_session(id)?;
+        }
         reply.ok(json!({}));
         Ok(())
     }
@@ -1291,11 +2058,42 @@ fn area_name(name: &str) -> Result<String> {
             "O nome da área precisa ter de 1 a {MAX_AREA} caracteres."
         )));
     }
-    let breaks_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     if name.contains(breaks_line) {
         return Err(invalid("O nome da área precisa ficar em uma só linha."));
     }
     Ok(name.into())
+}
+
+/// The name of a service as it is kept.
+fn service_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if !(1..=MAX_SERVICE_NAME).contains(&name.chars().count()) {
+        return Err(invalid(format!(
+            "O nome do serviço precisa ter de 1 a {MAX_SERVICE_NAME} caracteres."
+        )));
+    }
+    if name.contains(breaks_line) {
+        return Err(invalid("O nome do serviço precisa ficar em uma só linha."));
+    }
+    Ok(name.into())
+}
+
+/// The command of a service as it is kept.
+fn service_text(command: &str) -> Result<String> {
+    let command = command.trim();
+    if !(1..=MAX_COMMAND).contains(&command.chars().count()) {
+        return Err(invalid(format!(
+            "O comando precisa ter de 1 a {MAX_COMMAND} caracteres."
+        )));
+    }
+    if command.contains(|c| c != '\t' && breaks_line(c)) {
+        return Err(invalid("O comando precisa ficar em uma só linha."));
+    }
+    Ok(command.into())
+}
+
+fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// An existing area with this name, whatever the case.
@@ -1340,21 +2138,22 @@ fn with_area(
     Ok(projects)
 }
 
-fn new_project(existing: &[Project], path: String, area: Option<String>) -> Project {
+fn new_id<'a>(existing: impl Iterator<Item = &'a str> + Clone) -> String {
     let mut id = now_ms();
-    while existing
-        .iter()
-        .any(|project| project.id == format!("{id:x}"))
-    {
+    while existing.clone().any(|other| other == format!("{id:x}")) {
         id += 1;
     }
+    format!("{id:x}")
+}
+
+fn new_project(existing: &[Project], path: String, area: Option<String>) -> Project {
     let color = existing
         .last()
         .and_then(|last| COLORS.iter().position(|color| *color == last.color))
         .map_or(0, |at| (at + 1) % COLORS.len());
     let name = Path::new(&path).file_name().and_then(|name| name.to_str());
     Project {
-        id: format!("{id:x}"),
+        id: new_id(existing.iter().map(|project| &*project.id)),
         name: name.unwrap_or(&path).into(),
         color: COLORS[color].into(),
         path,
@@ -1368,6 +2167,7 @@ fn initial_title(kind: SessionKind) -> &'static str {
         SessionKind::Shell => "Terminal",
         SessionKind::Claude => "Claude Code",
         SessionKind::Codex => "Codex",
+        SessionKind::Service => "Serviço",
     }
 }
 
@@ -1380,7 +2180,7 @@ fn failure_of(kind: SessionKind, code: Option<i32>) -> Shown {
 
 fn agent_of(kind: SessionKind) -> Option<AgentName> {
     match kind {
-        SessionKind::Shell => None,
+        SessionKind::Shell | SessionKind::Service => None,
         SessionKind::Claude => Some(AgentName::Claude),
         SessionKind::Codex => Some(AgentName::Codex),
     }

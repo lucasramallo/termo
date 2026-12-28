@@ -4,9 +4,14 @@ pub mod client;
 pub mod handoff;
 pub mod history;
 pub mod hook;
+mod limits;
 mod listener;
 mod log;
+#[cfg(unix)]
+mod members;
 mod modes;
+#[cfg(unix)]
+mod monitor;
 pub mod paths;
 #[cfg(unix)]
 mod process;

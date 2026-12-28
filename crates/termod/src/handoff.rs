@@ -337,6 +337,34 @@ mod tests {
     }
 
     #[test]
+    fn a_state_from_before_there_were_services_is_understood() {
+        let pty = serde_json::json!({
+            "history": {"at": 0, "len": 0}, "modes": crate::modes::ModeTracker::default(),
+            "end": 0, "input": {"at": 0, "len": 0}, "finished": false, "exit_code": null,
+            "process": {
+                "pid": 7, "master": 5, "reaped": false, "kill_requested": false,
+                "kill_pending": false,
+            },
+        });
+        let old = serde_json::json!({
+            "left": {"version": "0", "lock": 3, "listener": 4}, "hook": null, "binary": "/b",
+            "registry": {
+                "next_session": 2,
+                "sessions": [{
+                    "info": {
+                        "id": 1, "projectId": "p", "kind": "shell", "title": "t", "cwd": "/",
+                        "status": "running", "exitCode": null, "cols": 80, "rows": 24,
+                        "createdAt": 5, "agent": null, "unread": false,
+                    },
+                    "key": "k", "owner": null, "watched": true, "pty": pty,
+                }],
+                "closing": [[1, pty]],
+            },
+        });
+        serde_json::from_value::<State>(old).unwrap();
+    }
+
+    #[test]
     fn a_file_that_is_not_a_state_is_refused() {
         let mut file = Writer::new().unwrap().finish(&state()).unwrap();
         file.rewind().unwrap();

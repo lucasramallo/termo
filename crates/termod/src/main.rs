@@ -13,6 +13,11 @@ fn main() -> ExitCode {
         termod::hook::run(args.get(1).and_then(|agent| agent.to_str()));
         return ExitCode::SUCCESS;
     }
+    if args.first().is_some_and(|arg| arg == "limits") {
+        // Under the same terms.
+        termod::hook::limits(args.get(1).and_then(|agent| agent.to_str()));
+        return ExitCode::SUCCESS;
+    }
     #[cfg(unix)]
     if args.first().is_some_and(|arg| arg == "ended") {
         let text = |at: usize| args.get(at).and_then(|arg| arg.to_str());
@@ -45,7 +50,7 @@ fn main() -> ExitCode {
     }
     if args.len() != 1 || args[0] != "serve" {
         eprintln!(
-            "usage: termod serve\n       termod hook <claude|codex>\n       termod build\n       termod --version"
+            "usage: termod serve\n       termod hook <claude|codex>\n       termod limits claude\n       termod build\n       termod --version"
         );
         return ExitCode::from(2);
     }

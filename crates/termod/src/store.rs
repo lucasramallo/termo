@@ -1,12 +1,13 @@
-//! The projects and the settings on disk.
+//! The projects, the services and the settings on disk.
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{Project, Settings};
+use crate::protocol::{Project, Service, Settings};
 
 const FORMAT: u32 = 1;
 
@@ -28,21 +29,9 @@ impl Store {
 
     /// A file that cannot be understood is kept under another name.
     pub fn load(&self) -> io::Result<Vec<Project>> {
-        let bytes = match fs::read(&self.file) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        match serde_json::from_slice::<Contents>(&bytes) {
-            Ok(contents) if contents.version == FORMAT => Ok(contents.projects),
-            _ => {
-                let mut name = self.file.clone().into_os_string();
-                name.push(format!(".corrupt-{}", crate::now_ms()));
-                fs::rename(&self.file, &name)?;
-                crate::log::write(format_args!("invalid projects file kept as {name:?}"));
-                Ok(Vec::new())
-            }
-        }
+        load_or_keep(&self.file, |contents: Contents| {
+            (contents.version, contents.projects)
+        })
     }
 
     /// Calls must not overlap.
@@ -52,6 +41,63 @@ impl Store {
             projects,
         };
         replace(&self.file, &contents)
+    }
+}
+
+/// In a file of their own: an engine from before there were services would drop
+/// them from the one of the projects.
+#[derive(Debug, Clone)]
+pub struct ServiceStore {
+    file: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ServiceContents {
+    version: u32,
+    services: Vec<Service>,
+}
+
+impl ServiceStore {
+    pub fn new(file: PathBuf) -> Self {
+        Self { file }
+    }
+
+    /// A file that cannot be understood is kept under another name.
+    pub fn load(&self) -> io::Result<Vec<Service>> {
+        load_or_keep(&self.file, |contents: ServiceContents| {
+            (contents.version, contents.services)
+        })
+    }
+
+    /// Calls must not overlap.
+    pub fn save(&self, services: Vec<Service>) -> io::Result<()> {
+        let contents = ServiceContents {
+            version: FORMAT,
+            services,
+        };
+        replace(&self.file, &contents)
+    }
+}
+
+/// Nothing if there is no file, or if it had to be put aside.
+fn load_or_keep<C: DeserializeOwned, T>(
+    file: &Path,
+    parts: impl FnOnce(C) -> (u32, Vec<T>),
+) -> io::Result<Vec<T>> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    match serde_json::from_slice(&bytes).map(parts) {
+        Ok((FORMAT, items)) => Ok(items),
+        _ => {
+            let mut name = file.to_owned().into_os_string();
+            name.push(format!(".corrupt-{}", crate::now_ms()));
+            fs::rename(file, &name)?;
+            crate::log::write(format_args!("invalid file kept as {name:?}"));
+            Ok(Vec::new())
+        }
     }
 }
 
@@ -106,7 +152,12 @@ impl SettingsStore {
 /// Replaces the file at once: a crash leaves the old one or the new one.
 fn replace(path: &Path, contents: &impl Serialize) -> io::Result<()> {
     let temporary = path.with_extension("json.tmp");
-    let mut file = File::create(&temporary)?;
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true);
+    // The command of a service may have a password in it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
     file.write_all(&serde_json::to_vec_pretty(contents)?)?;
     file.sync_all()?;
     drop(file);
