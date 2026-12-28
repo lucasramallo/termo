@@ -288,7 +288,7 @@ export function createStore(api: TermoApi) {
 
   /** By service, the session that ended and that another is about to replace. */
   const replaced = new Map<string, number>()
-  /** Sessions that an event brought or took away while a service was starting. */
+  /** Sessions that an event brought or took away while one was starting. */
   const told = new Set<number>()
   /** When each service was last clicked, wherever that was. */
   const pressed = new Map<string, number>()
@@ -493,7 +493,7 @@ export function createStore(api: TermoApi) {
       alertKeys += 1
       return set({ alerts: [...state.alerts.filter((alert) => alert.id !== id), { key: alertKeys, id, status }] })
     }
-    if (state.starting.length > 0 && (event.event === 'session.created' || event.event === 'session.closed')) {
+    if (isStarting() && (event.event === 'session.created' || event.event === 'session.closed')) {
       told.add(event.data.id)
     }
     if (event.event === 'session.closed') {
@@ -560,6 +560,14 @@ export function createStore(api: TermoApi) {
     return true
   }
 
+  const isStarting = () => state.starting.length > 0 || state.creating > 0
+
+  /** The answer to a request may come before the events that it is about. */
+  const untilTold = (session: number) =>
+    waitUntil(
+      () => state.phase !== 'ready' || told.has(session) || state.sessions.some((other) => other.id === session)
+    )
+
   /** Starts a service, or starts it again. The value is its session. */
   async function launch(id: string, how: 'startService' | 'restartService'): Promise<number | undefined> {
     if (state.starting.includes(id)) return undefined
@@ -567,14 +575,9 @@ export function createStore(api: TermoApi) {
     const { cols, rows } = sessionOf(state.sessions, id) ?? INITIAL_SIZE
     set({ starting: [...state.starting, id] })
     const result = await api[how]({ id, cols, rows })
-    // The answer may come before the events that it is about.
-    if (result.ok) {
-      const session = result.value.id
-      const isKnown = () => told.has(session) || state.sessions.some((other) => other.id === session)
-      await waitUntil(() => state.phase !== 'ready' || isKnown())
-    }
+    if (result.ok) await untilTold(result.value.id)
     set({ starting: state.starting.filter((other) => other !== id) })
-    if (state.starting.length === 0) told.clear()
+    if (!isStarting()) told.clear()
     const old = replaced.get(id)
     replaced.delete(id)
     // Nothing came in its place.
@@ -714,7 +717,9 @@ export function createStore(api: TermoApi) {
       const { area } = state.layout
       const added = await ask(area == null ? api.addProject() : api.addProject(area))
       if (!added?.value) return
-      actions.selectProject(added.value.id)
+      const { id } = added.value
+      await waitUntil(() => state.phase !== 'ready' || state.projects.some((project) => project.id === id))
+      actions.selectProject(id)
       // The button of the empty state is gone, if it was the one clicked.
       actions.focusTerminal()
     },
@@ -1041,9 +1046,15 @@ export function createStore(api: TermoApi) {
 
     async createSession(projectId: string, kind: OpenKind): Promise<void> {
       set({ dialog: null, creating: state.creating + 1 })
-      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE })).finally(() =>
-        set({ creating: state.creating - 1 })
-      )
+      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE }))
+        .then(async (created) => {
+          if (created) await untilTold(created.value.id)
+          return created
+        })
+        .finally(() => {
+          set({ creating: state.creating - 1 })
+          if (!isStarting()) told.clear()
+        })
       if (!created) return
       unseen.add(created.value.id)
       actions.showSession(created.value.id)

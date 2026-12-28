@@ -647,6 +647,63 @@ describe('store', () => {
     })
   })
 
+  describe('an answer that comes before its event', () => {
+    /** Keeps the events back, as the two come by different ways. */
+    const holdEvents = () => {
+      const held: Parameters<FakeTermo['emit']>[0][] = []
+      const emit = vi.spyOn(termo, 'emit').mockImplementation((event) => void held.push(event))
+      return () => {
+        emit.mockRestore()
+        for (const event of held) termo.emit(event)
+      }
+    }
+
+    it('still puts a new session on the screen', async () => {
+      await start()
+      const release = holdEvents()
+      const creating = actions.createSession('b', 'shell')
+      await settle()
+      expect(getState().creating).toBe(1)
+      release()
+      await creating
+      const id = termo.sessions.at(-1)!.id
+      expect(getState()).toMatchObject({ creating: 0, layout: { projectId: 'b' } })
+      expect(focusedPane(getState())).toBe(id)
+      expect(store.claimUnseen(id)).toBe(true)
+    })
+
+    it('still goes to a new project', async () => {
+      termo.picked = project('c')
+      await start()
+      const release = holdEvents()
+      const adding = actions.addProject()
+      await settle()
+      release()
+      await adding
+      expect(currentProject(getState())?.id).toBe('c')
+    })
+
+    it('waits for no session that is gone, nor for an engine that is', async () => {
+      await start()
+      const before = getState().layout
+      const release = holdEvents()
+      const closed = actions.createSession('a', 'shell')
+      await settle()
+      const { id } = termo.sessions.at(-1)!
+      termo.emit({ event: 'session.closed', data: { id } })
+      release()
+      await closed
+      expect(getState()).toMatchObject({ creating: 0, layout: before })
+
+      holdEvents()
+      const lost = actions.createSession('a', 'shell')
+      await settle()
+      termo.crash()
+      await lost
+      expect(getState()).toMatchObject({ creating: 0, phase: 'lost' })
+    })
+  })
+
   it('goes to another project when the current one is removed', async () => {
     await start()
     termo.emit({ event: 'project.removed', data: { id: 'a' } })
