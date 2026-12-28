@@ -49,6 +49,7 @@ describe('ipc', () => {
       resize: record('resize'),
       ack: record('ack'),
       input: record('input'),
+      watchMonitor: record('watchMonitor', ok),
       connect: record('connect', ok)
     } as unknown as DaemonLink
     const register = (channel: string, listener: Listener) => void handlers.set(channel, listener)
@@ -124,7 +125,21 @@ describe('ipc', () => {
     [channels.installPlugin, []],
     [channels.installPlugin, ['shell']],
     [channels.removePlugin, ['Claude']],
-    [channels.removePlugin, [['codex']]]
+    [channels.removePlugin, [['codex']]],
+    [channels.createSession, [{ projectId: 'p', kind: 'service', cols: 80, rows: 24 }]],
+    [channels.addService, []],
+    [channels.addService, [{ projectId: 'p', name: 'api' }]],
+    [channels.addService, [{ projectId: 'p', name: 1, command: 'x' }]],
+    [channels.updateService, [{ name: 'api', command: 'x' }]],
+    [channels.updateService, [{ id: 's', name: 'api', command: ['x'] }]],
+    [channels.removeService, [1]],
+    [channels.startService, ['s']],
+    [channels.startService, [{ id: 's', cols: 80 }]],
+    [channels.restartService, [{ id: 's', cols: 80, rows: 0 }]],
+    [channels.restartService, [{ id: 1, cols: 80, rows: 24 }]],
+    [channels.stopService, []],
+    [channels.watchMonitor, []],
+    [channels.watchMonitor, ['true']]
   ])('answers invalid_params to %s with %j', async (channel, args) => {
     await expect(Promise.resolve(invoke(channel, ...args))).resolves.toMatchObject({ ok: false, code: 'invalid_params' })
     expect(calls).toEqual([])
@@ -178,6 +193,26 @@ describe('ipc', () => {
       ['install', 'claude'],
       ['remove', 'codex'],
       ['request', 'settings.set', { codexOwnProcess: false }]
+    ])
+  })
+
+  it('forwards what is for the services, and nothing else with it', async () => {
+    const size = { cols: 80, rows: 24 }
+    await invoke(channels.addService, { projectId: 'p', name: 'api', command: 'npm run dev', extra: 1 })
+    await invoke(channels.updateService, { id: 's', name: 'api', command: 'npm start', extra: 1 })
+    await invoke(channels.startService, { id: 's', ...size, extra: 1 })
+    await invoke(channels.restartService, { id: 's', ...size })
+    await invoke(channels.stopService, 's')
+    await invoke(channels.removeService, 's')
+    await invoke(channels.watchMonitor, true)
+    expect(calls).toEqual([
+      ['request', 'service.add', { projectId: 'p', name: 'api', command: 'npm run dev' }],
+      ['request', 'service.update', { id: 's', name: 'api', command: 'npm start' }],
+      ['request', 'service.start', { id: 's', ...size }],
+      ['request', 'service.restart', { id: 's', ...size }],
+      ['request', 'service.stop', { id: 's' }],
+      ['request', 'service.remove', { id: 's' }],
+      ['watchMonitor', true]
     ])
   })
 

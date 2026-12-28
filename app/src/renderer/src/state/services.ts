@@ -1,0 +1,58 @@
+// The services of the projects: what each one is doing, and the names they get.
+
+import type { Service, Session } from '../../../shared/api'
+
+export const MAX_SERVICE_NAME = 40
+export const MAX_COMMAND = 1000
+
+export type ServiceStatus = 'running' | 'stopping' | 'stopped' | 'failed'
+
+/** Given its session, which it does not have before the first start. */
+export function serviceStatus(session: Session | undefined): ServiceStatus {
+  if (!session) return 'stopped'
+  if (session.status === 'running') return session.stopping ? 'stopping' : 'running'
+  return session.stopped ? 'stopped' : 'failed'
+}
+
+/** An engine never has two of them. */
+export const sessionOf = (sessions: Session[], serviceId: string): Session | undefined =>
+  sessions.find((session) => session.serviceId === serviceId)
+
+export const servicesOf = (services: Service[] | null, projectId: string | null): Service[] =>
+  services?.filter((service) => service.projectId === projectId) ?? []
+
+/** What runs other things, whose names say more. */
+const runners = new Set(
+  'npm pnpm yarn bun deno npx make just task cargo go uv poetry pipenv node tsx python python3 ruby php sh bash'.split(' ')
+)
+const connectives = new Set(['run', 'exec', 'env', 'sudo'])
+
+/** A name for who gives none: `dev` for `npm run dev`. */
+export function nameFromCommand(command: string): string {
+  // Of `cd web && npm run dev`, what stays.
+  const last = command.split(/&&|;/).findLast((part) => part.trim() !== '') ?? ''
+  const words = last
+    .trim()
+    .split(/\s+/)
+    .map((word) => word.replaceAll(/["']/g, ''))
+    // The variables that come before a command.
+    .filter((word) => word !== '' && !/^\w+=/.test(word))
+  const meant = words.filter((word) => !word.startsWith('-') && !connectives.has(word))
+  const short = (word = '') => word.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
+  const program = short(meant[0])
+  const name = (runners.has(program) && short(meant[1]).replace(/\.(m?[jt]s|cjs|py|rb|sh|php|go)$/, '')) || program
+  return [...name].slice(0, MAX_SERVICE_NAME).join('') || 'serviço'
+}
+
+/** Why a service cannot be like this. The engine has the same rules. */
+export function serviceProblem(name: string, command: string): { field: 'name' | 'command'; message: string } | null {
+  const length = (text: string) => [...text.trim()].length
+  if (length(command) === 0) return { field: 'command', message: 'Digite o comando do serviço.' }
+  if (length(command) > MAX_COMMAND) {
+    return { field: 'command', message: `O comando pode ter até ${MAX_COMMAND} caracteres.` }
+  }
+  if (length(name) < 1 || length(name) > MAX_SERVICE_NAME) {
+    return { field: 'name', message: `O nome precisa ter de 1 a ${MAX_SERVICE_NAME} caracteres.` }
+  }
+  return null
+}

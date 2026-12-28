@@ -33,7 +33,8 @@ const shiftedLetters: [string, Action][] = [
   ['R', { type: 'rename-session' }],
   ['O', { type: 'last-session' }],
   ['A', { type: 'toggle-now' }],
-  ['S', { type: 'areas' }]
+  ['S', { type: 'areas' }],
+  ['L', { type: 'toggle-panel' }]
 ]
 
 /** What the first digits type with Shift on ABNT2. */
@@ -101,6 +102,8 @@ describe('keymap', () => {
         press('KeyK', 'k', 'ctrl'),
         press('KeyJ', 'j', 'ctrl'),
         press('KeyV', 'v', 'ctrl'),
+        // Clears the screen.
+        press('KeyL', 'l', 'ctrl'),
         press('KeyB', 'b', 'alt'),
         // Undoes the edit in Claude Code.
         press('Minus', '_', 'ctrl', 'shift'),

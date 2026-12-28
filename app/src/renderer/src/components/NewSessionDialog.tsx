@@ -1,18 +1,39 @@
 import { useId, useState } from 'react'
 import type { SessionKind } from '../../../shared/api'
 import { folderHint, kindNames, kinds } from '../labels'
+import { nameFromCommand } from '../state/services'
 import { useStore } from '../state/store'
 import { Modal } from './Modal'
 import { Ribs } from './Ribs'
+import { ServiceFields } from './ServiceFields'
 
-export function NewSessionDialog({ projectId: initialProject }: { projectId: string }) {
+interface Props {
+  projectId: string
+  /** Starts with that kind chosen, and the focus in its command. */
+  service: boolean
+}
+
+export function NewSessionDialog({ projectId: initialProject, service }: Props) {
   const { state, actions } = useStore()
   const { projects } = state
-  const [kind, setKind] = useState<SessionKind>('claude')
+  const [kind, setKind] = useState<SessionKind>(service ? 'service' : 'claude')
   const [projectId, setProjectId] = useState(initialProject)
+  const [fields, setFields] = useState({ name: '', command: '' })
+  const [problem, setProblem] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const titleId = useId()
+  const problemId = useId()
   const project = projects.find(({ id }) => id === projectId) ?? projects[0]
   if (!project) return null
+  const options: SessionKind[] = state.services === null ? kinds : [...kinds, 'service']
+
+  const addService = async () => {
+    if (saving) return
+    setSaving(true)
+    const { name, command } = fields
+    setProblem(await actions.addService(project.id, name.trim() || nameFromCommand(command), command))
+    setSaving(false)
+  }
 
   return (
     <Modal className="new-session" labelledBy={titleId} onDismiss={actions.dismissDialog}>
@@ -24,26 +45,38 @@ export function NewSessionDialog({ projectId: initialProject }: { projectId: str
       <form
         onSubmit={(event) => {
           event.preventDefault()
-          void actions.createSession(project.id, kind)
+          if (kind === 'service') void addService()
+          else void actions.createSession(project.id, kind)
         }}
       >
         <h2 id={titleId}>Nova sessão</h2>
         <fieldset className="kinds">
           <legend className="visually-hidden">Tipo</legend>
-          {kinds.map((option) => (
+          {options.map((option) => (
             <label key={option}>
               <input
                 type="radio"
                 name="kind"
                 value={option}
                 checked={kind === option}
-                data-autofocus={kind === option || undefined}
-                onChange={() => setKind(option)}
+                data-autofocus={(!service && kind === option) || undefined}
+                onChange={() => {
+                  setKind(option)
+                  setProblem(null)
+                }}
               />
               {kindNames[option]}
             </label>
           ))}
         </fieldset>
+        {kind === 'service' && (
+          <ServiceFields
+            {...fields}
+            autoFocus={service ? 'command' : undefined}
+            problemId={problem === null ? undefined : problemId}
+            onChange={(change) => setFields({ ...fields, ...change })}
+          />
+        )}
         <label className="field">
           Projeto
           <select value={project.id} onChange={(event) => setProjectId(event.target.value)}>
@@ -57,9 +90,14 @@ export function NewSessionDialog({ projectId: initialProject }: { projectId: str
             })}
           </select>
         </label>
+        {problem !== null && (
+          <p id={problemId} className="error" role="alert">
+            {problem}
+          </p>
+        )}
         <div className="dialog-buttons">
-          <button className="primary" type="submit">
-            Abrir sessão
+          <button className="primary" type="submit" aria-disabled={saving || undefined}>
+            {kind === 'service' ? 'Criar e iniciar' : 'Abrir sessão'}
           </button>
           <button className="quiet" type="button" onClick={actions.dismissDialog}>
             Cancelar

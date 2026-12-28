@@ -1,0 +1,54 @@
+import { beforeEach, expect, it, vi } from 'vitest'
+import { FakeTermo } from '../test-support/fake-termo'
+import { createMonitor, HISTORY, type Monitor } from './monitor'
+
+let termo: FakeTermo
+let monitor: Monitor
+const machine = { cpu: 10, memoryUsed: 1, memoryTotal: 2 }
+const sample = (...cpus: [id: number, cpu: number][]) =>
+  termo.emit({
+    event: 'monitor.sample',
+    data: { machine, sessions: cpus.map(([id, cpu]) => ({ id, cpu, memory: 5, ports: [80] })) }
+  })
+
+beforeEach(() => {
+  termo = new FakeTermo()
+  monitor = createMonitor(termo)
+})
+
+it('asks the engine once for all that watch, and stops with the last', () => {
+  const stops = [monitor.watch(), monitor.watch()]
+  expect(termo.called('watchMonitor')).toEqual([[true]])
+  stops[0]!()
+  stops[0]!()
+  expect(termo.called('watchMonitor')).toEqual([[true]])
+  stops[1]!()
+  expect(termo.called('watchMonitor')).toEqual([[true], [false]])
+})
+
+it('keeps the last samples of each session, until it ends', () => {
+  const stop = monitor.watch()
+  sample([1, 0], [2, 50])
+  sample([1, 7])
+  expect(monitor.usageOf(1)).toEqual({ id: 1, cpu: 7, memory: 5, ports: [80], history: [0, 7] })
+  expect([monitor.usageOf(2), monitor.usageOf(undefined)]).toEqual([undefined, undefined])
+  expect(monitor.getMachine()).toEqual(machine)
+  for (let cpu = 0; cpu < 30; cpu += 1) sample([1, cpu])
+  expect(monitor.usageOf(1)!.history).toHaveLength(HISTORY)
+  expect(monitor.usageOf(1)!.history.at(-1)).toBe(29)
+  stop()
+})
+
+it('forgets when nobody watches, and tells who listens', () => {
+  const listener = vi.fn()
+  const unsubscribe = monitor.subscribe(listener)
+  sample([1, 1])
+  expect(listener).not.toHaveBeenCalled()
+  const stop = monitor.watch()
+  sample([1, 1])
+  expect(listener).toHaveBeenCalledTimes(1)
+  stop()
+  expect(listener).toHaveBeenCalledTimes(2)
+  expect([monitor.usageOf(1), monitor.getMachine()]).toEqual([undefined, null])
+  unsubscribe()
+})

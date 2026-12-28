@@ -1,12 +1,13 @@
 // Which keys are of Termo. Everything else goes to the program in the terminal.
 
-import type { Platform, SessionKind } from '../../../shared/api'
+import type { OpenKind, Platform } from '../../../shared/api'
 import type { Direction } from '../state/panes'
 
 export type Action =
   | { type: 'copy' | 'paste' | 'new-session' | 'hide-pane' | 'toggle-maximized' | 'search' | 'next-waiting' }
   | { type: 'close-session' | 'rename-session' | 'last-session' | 'toggle-now' | 'settings' | 'shortcuts' | 'areas' }
-  | { type: 'create-session'; kind: SessionKind }
+  | { type: 'toggle-panel' }
+  | { type: 'create-session'; kind: OpenKind }
   /** To the next one, or to the one before. */
   | { type: 'cycle-session' | 'cycle-project'; step: 1 | -1 }
   | { type: 'focus-toward'; direction: Direction }
@@ -40,7 +41,8 @@ const shiftedActions: Actions = {
   r: { type: 'rename-session' },
   o: { type: 'last-session' },
   a: { type: 'toggle-now' },
-  s: { type: 'areas' }
+  s: { type: 'areas' },
+  l: { type: 'toggle-panel' }
 }
 
 /** By place, as the comma: with Shift each layout types something else. */

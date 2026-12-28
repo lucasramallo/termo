@@ -8,13 +8,15 @@ const MAX_TITLE = 80
 export function useRename(session: Session) {
   const { actions } = useStore()
   const [editing, setEditing] = useState(false)
+  // The name of a service is changed with its command.
+  const start = () => (session.serviceId != null ? actions.openService(session.serviceId) : setEditing(true))
   return {
     editing,
-    start: () => setEditing(true),
+    start,
     onKeyDown: (event: KeyboardEvent) => {
       if (event.key !== 'F2' || editing) return
       event.preventDefault()
-      setEditing(true)
+      start()
     },
     finish: (title: string | null) => {
       setEditing(false)

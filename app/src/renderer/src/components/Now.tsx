@@ -56,7 +56,7 @@ export function Now() {
           {projects.length > 0 && <Lights sessions={sessions} />}
           {sessions.length > 0 && (
             <>
-              <div className="now-groups" role="group" aria-label="Agrupar as sessões">
+              <div className="choices now-groups" role="group" aria-label="Agrupar as sessões">
                 {(['status', 'project'] as const).map((group) => (
                   <button key={group} aria-pressed={nowGroup === group} onClick={() => actions.groupNow(group)}>
                     {group === 'status' ? 'Por estado' : 'Por projeto'}

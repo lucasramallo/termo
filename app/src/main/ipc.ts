@@ -3,7 +3,7 @@
 
 import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron'
 import { channels, type Result } from '../shared/api'
-import type { AgentName, Project, SessionKind, Settings } from '../shared/protocol'
+import type { AgentName, OpenKind, Project, Service, Settings } from '../shared/protocol'
 import type { AgentActivation } from './agent-activation'
 import type { CodexLimitsReader } from './codex-limits'
 import { connectionLost } from './daemon-client'
@@ -34,7 +34,7 @@ const isInteger = (value: unknown, min: number, max: number): value is number =>
 const isId = (value: unknown) => isInteger(value, 0, 0xffff_ffff)
 const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
 const isString = (value: unknown): value is string => typeof value === 'string'
-const isKind = (value: unknown): value is SessionKind => value === 'shell' || value === 'claude' || value === 'codex'
+const isKind = (value: unknown): value is OpenKind => value === 'shell' || value === 'claude' || value === 'codex'
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
 const isAgent = (value: unknown): value is AgentName => value === 'claude' || value === 'codex'
 
@@ -102,6 +102,32 @@ export function registerIpc(deps: IpcDependencies): void {
     isId(id) && isString(title) ? link.request('session.rename', { id, title }) : invalid
   )
   handle(channels.closeSession, invalid, (id) => (isId(id) ? voided(link.request('session.close', { id })) : invalid))
+  handle(channels.addService, invalid, (params) => {
+    const { projectId, name, command } = (params ?? {}) as Record<string, unknown>
+    if (!isString(projectId) || !isString(name) || !isString(command)) return invalid
+    return link.request<Service>('service.add', { projectId, name, command })
+  })
+  handle(channels.updateService, invalid, (params) => {
+    const { id, name, command } = (params ?? {}) as Record<string, unknown>
+    if (!isString(id) || !isString(name) || !isString(command)) return invalid
+    return link.request<Service>('service.update', { id, name, command })
+  })
+  handle(channels.removeService, invalid, (id) =>
+    isString(id) ? voided(link.request('service.remove', { id })) : invalid
+  )
+  for (const [channel, method] of [
+    [channels.startService, 'service.start'],
+    [channels.restartService, 'service.restart']
+  ] as const) {
+    handle(channel, invalid, (params) => {
+      const { id, cols, rows } = (params ?? {}) as Record<string, unknown>
+      return isString(id) && isSize(cols) && isSize(rows) ? link.request(method, { id, cols, rows }) : invalid
+    })
+  }
+  handle(channels.stopService, invalid, (id) => (isString(id) ? voided(link.request('service.stop', { id })) : invalid))
+  handle(channels.watchMonitor, invalid, (on) =>
+    typeof on === 'boolean' ? voided(link.watchMonitor(on)) : invalid
+  )
   handle(channels.setSettings, invalid, (settings) => {
     const { codexOwnProcess } = (settings ?? {}) as Record<string, unknown>
     return typeof codexOwnProcess === 'boolean' ? link.request<Settings>('settings.set', { codexOwnProcess }) : invalid

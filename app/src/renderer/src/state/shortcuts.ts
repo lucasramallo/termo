@@ -157,6 +157,13 @@ export const shortcuts = list([
     action: 'toggle-now'
   },
   {
+    id: 'toggle-panel',
+    group: 'projects',
+    label: 'Alternar entre Terminais e Painel',
+    keys: { other: ['Ctrl+Shift+L'], mac: ['Cmd+Shift+L'] },
+    action: 'toggle-panel'
+  },
+  {
     id: 'copy',
     group: 'terminal',
     label: 'Copiar a seleção',

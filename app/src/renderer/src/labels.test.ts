@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { AgentStatus } from '../../shared/api'
-import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, shownKind, waitingElsewhereLabel } from './labels'
+import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, memoryLabel, percentLabel, sessionNotes, shownKind, waitingElsewhereLabel } from './labels'
 import { project, session, withAgent } from './test-support/fake-termo'
 
 it('folderHint uses as much of the path as needed, and nothing for a unique name', () => {
@@ -17,6 +17,27 @@ it('takes a terminal for its agent while there is one', () => {
   expect(shownKind(session(1, 'p', withAgent('idle', { name: 'codex' })))).toBe('codex')
   expect(shownKind(session(1, 'p', { agent: null }))).toBe('shell')
   expect(shownKind(session(1, 'p', { kind: 'claude' }))).toBe('claude')
+})
+
+it('tells how a service is, and the code only of one that failed', () => {
+  const notes = (more: object) => sessionNotes(session(1, 'p', { kind: 'service', ...more }))
+  expect(notes({})).toEqual(['Rodando'])
+  expect(notes({ stopping: true })).toEqual(['Parando'])
+  expect(notes({ status: 'exited', stopped: true, exitCode: 143 })).toEqual(['Parado'])
+  expect(notes({ status: 'exited', exitCode: 1 })).toEqual(['Falhou', 'código 1'])
+  expect(notes({ status: 'exited', exitCode: null })).toEqual(['Falhou'])
+})
+
+it('writes measures as in Brazil', () => {
+  const MB = 1024 * 1024
+  expect([0, 0.4, 3.5, 212.3].map(percentLabel)).toEqual(['0%', '0%', '4%', '212%'])
+  expect([0, 84.4 * MB, 1023 * MB, 1023.6 * MB, 1.24 * 1024 * MB].map(memoryLabel)).toEqual([
+    '0 MB',
+    '84 MB',
+    '1023 MB',
+    '1,0 GB',
+    '1,2 GB'
+  ])
 })
 
 it('says once that a session ended, with the code if there is one', () => {

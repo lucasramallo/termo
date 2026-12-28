@@ -7,10 +7,12 @@ import { SessionTerminal } from './session-terminal'
 interface Props {
   session: Session
   focused: boolean
+  /** To read what a service writes, out of the panes. */
+  log?: boolean
 }
 
 /** Attached to the session while mounted. */
-export const TerminalView = memo(function TerminalView({ session, focused }: Props) {
+export const TerminalView = memo(function TerminalView({ session, focused, log = false }: Props) {
   const { id, kind } = session
   const exited = session.status === 'exited'
   const { api, actions, getState, claimUnseen } = useStoreContext()
@@ -37,6 +39,8 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
       api,
       id,
       container: container.current!,
+      label: log ? 'Logs do serviço' : 'Terminal',
+      readOnly: log,
       claimUnseen: () => claimUnseen(id),
       onOpen: () => takeFocus(false),
       onError: actions.notify
@@ -46,7 +50,7 @@ export const TerminalView = memo(function TerminalView({ session, focused }: Pro
       terminal.current = null
       opened.dispose()
     }
-  }, [api, actions, claimUnseen, id])
+  }, [api, actions, claimUnseen, id, log])
 
   useEffect(() => terminal.current?.update({ focused, exited, kind }), [id, focused, exited, kind])
 

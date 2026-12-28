@@ -120,11 +120,18 @@ function createWindow(): void {
   window.webContents.on('did-navigate', () => link.detachAll())
   window.webContents.on('render-process-gone', () => link.detachAll())
   window.on('focus', () => void updater.check())
+  const followSight = () => link.hideMonitor(window.isMinimized() || !window.isVisible())
+  window.on('minimize', followSight)
+  window.on('restore', followSight)
+  window.on('hide', followSight)
+  window.on('show', followSight)
   window.on('closed', () => {
     mainWindow = undefined
     // Without a window there are none, and a click would find nothing to bring.
     notifications.closeAll()
     link.detachAll()
+    // The next window starts in sight.
+    link.hideMonitor(false)
   })
 
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']

@@ -479,7 +479,7 @@ test('creates from the menu of a project that is not the current one', async ({ 
   // Opening with the keyboard and leaving it is back where it was.
   await opener.focus()
   await page.keyboard.press('Enter')
-  await expect(menu.getByRole('menuitem')).toHaveText(['Claude Code', 'Codex', 'Terminal'])
+  await expect(menu.getByRole('menuitem')).toHaveText(['Claude Code', 'Codex', 'Terminal', 'Serviço'])
   await expect(menu.getByRole('menuitem', { name: 'Claude Code' })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(menu).toBeHidden()

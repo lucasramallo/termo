@@ -1,13 +1,25 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
-import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames, waitingLabel } from '../labels'
+import { exitLabel, folderHint, kindNames, kinds, sessionNotes, shownKind, waitingLabel } from '../labels'
 import { knowsAreas, listAreas } from '../state/areas'
 import { showsUnread, waitingCount } from '../state/attention'
+import { serviceStatus } from '../state/services'
 import { ariaKeysOf, hintProps, keysOf } from '../state/shortcuts'
-import { currentProject, focusedPane, shownProjects, useStore, useStoreContext, viewedSession } from '../state/store'
+import {
+  currentProject,
+  focusedPane,
+  showsPanel,
+  showsPanes,
+  shownProjects,
+  useStore,
+  useStoreContext,
+  viewedSession
+} from '../state/store'
 import { AreaSelector } from './AreaSelector'
 import { Icon } from './Icon'
 import { Menu, type MenuAnchor, type MenuItem } from './Menu'
+import { MenuButton } from './MenuButton'
+import { useServiceControls } from './Services'
 import { RenameField, useRename } from './SessionTitle'
 import { StatusGlyph } from './StatusGlyph'
 import { UpdateNotice } from './UpdateNotice'
@@ -117,6 +129,7 @@ function ProjectItem({ project }: { project: Project }) {
   const { id, name, path, color } = project
   const sessions = state.sessions.filter(({ projectId }) => projectId === id)
   const open = state.layout.open.includes(id)
+  const current = currentProject(state)?.id === id
   // Open, each session shows its own.
   const unread = !open && sessions.some((session) => showsUnread(session, viewedSession(state)))
   const hint = folderHint(project, state.projects)
@@ -134,6 +147,8 @@ function ProjectItem({ project }: { project: Project }) {
     <li>
       <div
         className="row project"
+        // None of its sessions is on screen to be marked.
+        data-current={(current && state.view === 'project' && showsPanel(state)) || undefined}
         onContextMenu={(event) => {
           if (hasAreas) setMenu(anchorOf(event, button.current!))
         }}
@@ -143,7 +158,7 @@ function ProjectItem({ project }: { project: Project }) {
           className="project-name"
           title={path}
           aria-label={unread ? `${fullName}, sessão não lida` : fullName}
-          aria-current={(state.view === 'project' && currentProject(state)?.id === id) || undefined}
+          aria-current={(state.view === 'project' && current) || undefined}
           onClick={() => actions.selectProject(id)}
         >
           <span className="swatch" style={{ color }} />
@@ -208,44 +223,18 @@ function anchorOf(event: MouseEvent<HTMLElement>, name: HTMLElement): MenuAnchor
   return { opener: (event.target as Element).closest('button') ?? name, left, top, bottom }
 }
 
-/** Creates without the dialog: the project is known, and the menu asks for the kind. */
+/** Creates without the dialog: the project is known, and the menu asks for the kind. A service needs the dialog. */
 function NewSessionButton({ projectId, label }: { projectId: string; label: string }) {
-  const { actions } = useStore()
-  const [menu, setMenu] = useState<MenuAnchor | null>(null)
-  return (
-    <>
-      <button
-        className="icon-button reveal"
-        aria-label={label}
-        title="Nova sessão neste projeto"
-        aria-haspopup="menu"
-        aria-expanded={menu !== null}
-        onMouseDown={(event) => {
-          // Taking the focus would close the menu, and the click open it again.
-          if (menu) event.preventDefault()
-        }}
-        onClick={({ currentTarget: opener }) => {
-          const { left, top, bottom } = opener.getBoundingClientRect()
-          setMenu(menu ? null : { opener, left, top: top - 4, bottom: bottom + 4 })
-          if (menu) opener.focus()
-        }}
-      >
-        <Icon name="plus" size={14} />
-      </button>
-      {menu && (
-        <Menu
-          label={label}
-          anchor={menu}
-          items={kinds.map((kind) => ({
-            label: kindNames[kind],
-            icon: kind,
-            run: () => void actions.createSession(projectId, kind)
-          }))}
-          onClose={() => setMenu(null)}
-        />
-      )}
-    </>
-  )
+  const { state, actions } = useStore()
+  const items: MenuItem[] = kinds.map((kind) => ({
+    label: kindNames[kind],
+    icon: kind,
+    run: () => void actions.createSession(projectId, kind)
+  }))
+  if (state.services !== null) {
+    items.push({ label: kindNames.service, icon: 'service', run: () => actions.openNewService(projectId) })
+  }
+  return <MenuButton className="reveal" label={label} title="Nova sessão neste projeto" icon="plus" items={items} />
 }
 
 function SessionItem({ session }: { session: Session }) {
@@ -255,12 +244,13 @@ function SessionItem({ session }: { session: Session }) {
   const kind = shownKind(session)
   const rename = useRename(session)
   const current =
-    state.view === 'project' && currentProject(state)?.id === session.projectId && focusedPane(state) === id
+    showsPanes(state) && currentProject(state)?.id === session.projectId && focusedPane(state) === id
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const button = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
   const exited = status === 'exited'
-  const notes = [agent ? statusNames[agent.status] : '', exited ? exitDescription(session) : ''].filter(Boolean)
+  const notes = sessionNotes(session)
+  const service = session.serviceId != null ? serviceStatus(session) : undefined
 
   // After the field gives its place back to the button.
   useEffect(() => {
@@ -293,7 +283,7 @@ function SessionItem({ session }: { session: Session }) {
       <button
         ref={button}
         className="session-name"
-        title={`${title}${notes.length > 0 ? ` (${notes.join(', ').toLowerCase()})` : ''}\nClique duas vezes ou ${keysOf('rename-selected', platform)} para renomear`}
+        title={`${title}${notes.length > 0 ? ` (${notes.join(', ').toLowerCase()})` : ''}\nClique duas vezes ou ${keysOf('rename-selected', platform)} para ${service ? 'editar' : 'renomear'}`}
         aria-current={current || undefined}
         aria-keyshortcuts={ariaKeysOf('rename-selected', platform)}
         onClick={() => actions.showSession(id)}
@@ -302,9 +292,10 @@ function SessionItem({ session }: { session: Session }) {
       >
         <Icon name={kind} size={13} />
         <span className="name">{title}</span>
-        {exited && <span className="hint">{exitLabel(session)}</span>}
+        {exited && service !== 'stopped' && <span className="hint">{exitLabel(session)}</span>}
         {showsUnread(session, viewedSession(state)) && <span className="unread-dot" role="img" aria-label="Não lida" />}
         {agent && <StatusGlyph status={agent.status} size={13} />}
+        {service && <StatusGlyph status={service} size={13} />}
       </button>
       <button
         className="icon-button reveal"
@@ -314,7 +305,10 @@ function SessionItem({ session }: { session: Session }) {
       >
         <Icon name="close" size={12} />
       </button>
-      {menu && (
+      {menu && session.serviceId != null && (
+        <ServiceMenu id={session.serviceId} session={session} anchor={menu} onClose={() => setMenu(null)} />
+      )}
+      {menu && session.serviceId == null && (
         <Menu
           label={`Ações de ${title}`}
           anchor={menu}
@@ -323,5 +317,31 @@ function SessionItem({ session }: { session: Session }) {
         />
       )}
     </li>
+  )
+}
+
+interface ServiceMenuProps {
+  id: string
+  session: Session
+  anchor: MenuAnchor
+  onClose: () => void
+}
+
+function ServiceMenu({ id, session, anchor, onClose }: ServiceMenuProps) {
+  const { actions } = useStoreContext()
+  const { toggle, restart } = useServiceControls(id, session)
+  const items: MenuItem[] = [
+    { id: 'toggle', label: toggle.label, run: toggle.run },
+    { label: restart.label, run: restart.run },
+    { label: 'Editar', run: () => actions.openService(id) }
+  ]
+  return (
+    <Menu
+      label={`Ações de ${session.title}`}
+      anchor={anchor}
+      // Not one that would do nothing.
+      items={toggle.disabled ? items.slice(1) : items}
+      onClose={onClose}
+    />
   )
 }

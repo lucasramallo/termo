@@ -8,13 +8,13 @@ import type {
   AreaChange,
   ConnectionStatus,
   DaemonEvent,
-  EngineSnapshot,
   Layout,
+  OpenKind,
   PluginStates,
   Project,
   Result,
+  Service,
   Session,
-  SessionKind,
   Settings,
   TermoApi,
   UpdateState
@@ -22,6 +22,7 @@ import type {
 import { SESSIONS_RUNNING } from '../../../shared/api'
 import { areaExists, areaProblem, followRename, inArea, knowsAreas, lastProject, newNameOf } from './areas'
 import { nextWaiting } from './attention'
+import { createMonitor } from './monitor'
 import {
   clampSplit,
   DEFAULT_SPLIT,
@@ -33,6 +34,7 @@ import {
   showSession,
   swapPanes
 } from './panes'
+import { serviceProblem, servicesOf, sessionOf } from './services'
 
 const SAVE_DELAY_MS = 300
 const TOAST_MS = 6000
@@ -41,8 +43,12 @@ const INITIAL_SIZE = { cols: 80, rows: 24 }
 const NO_PROJECT = 'Adicione um projeto antes de abrir uma sessão.'
 
 export type DialogState =
-  | { type: 'new-session'; projectId: string }
+  /** `service` starts with that kind chosen. */
+  | { type: 'new-session'; projectId: string; service: boolean }
   | { type: 'close-session'; id: number }
+  | { type: 'edit-service'; id: string }
+  /** It is running. */
+  | { type: 'remove-service'; id: string }
   | { type: 'remove-project'; id: string }
   /** A new one if `area` is null, with `projectId` already in it, if given. `opening` is another each time. */
   | { type: 'area'; area: string | null; projectId: string | null; opening: number }
@@ -77,6 +83,8 @@ interface EngineState {
   projects: Project[]
   sessions: Session[]
   settings: Settings
+  /** Null for an engine from before there were services. */
+  services: Service[] | null
 }
 
 export interface State extends EngineState {
@@ -90,6 +98,12 @@ export interface State extends EngineState {
   updating: boolean
   /** `now` is the screen with the agents of every project. */
   view: 'project' | 'now'
+  /** Projects that show their Painel in the place of the terminals. */
+  panels: string[]
+  /** The service whose log each project shows, if one was chosen. */
+  logs: Partial<Record<string, string>>
+  /** Services asked to start here, until there is an answer. */
+  starting: string[]
   nowGroup: 'status' | 'project'
   /** False for an engine from before the settings, which knows no status either. */
   canSaveSettings: boolean
@@ -127,6 +141,9 @@ const initial: State = {
   update: { available: false, failure: null },
   updating: false,
   view: 'project',
+  panels: [],
+  logs: {},
+  starting: [],
   nowGroup: 'status',
   canSaveSettings: false,
   settingsFailure: null,
@@ -134,6 +151,7 @@ const initial: State = {
   projects: [],
   sessions: [],
   settings: defaultSettings,
+  services: null,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
   focusedId: null,
   maximized: false,
@@ -163,45 +181,72 @@ export function focusedPane(state: State): number | null {
   return panes.find((id) => id === state.focusedId) ?? panes[0] ?? null
 }
 
+/** The current project has its Painel open, though Agora may be over it. */
+export const showsPanel = ({ services, panels, layout }: State): boolean =>
+  services !== null && layout.projectId !== null && panels.includes(layout.projectId)
+
+/** The panes are on screen, and not Agora or a Painel. */
+export const showsPanes = (state: State): boolean => state.view === 'project' && !showsPanel(state)
+
+/** The service whose log the Painel of the current project shows. */
+export function loggedService(state: State): Service | undefined {
+  const services = servicesOf(state.services, state.layout.projectId)
+  return services.find(({ id }) => id === state.logs[state.layout.projectId ?? '']) ?? services[0]
+}
+
+/**
+ * The session whose terminal is in the Painel as a log. A session has only one
+ * size and one place in the window, so its pane is without it meanwhile.
+ */
+export function loggedSession(state: State): number | null {
+  const service = showsPanel(state) ? loggedService(state) : undefined
+  return (service && sessionOf(state.sessions, service.id)?.id) ?? null
+}
+
 /** The session in front of the person, whose news they see as they happen. */
 export function viewedSession(state: State): number | null {
-  return state.windowActive && state.phase === 'ready' && state.view === 'project' ? focusedPane(state) : null
+  return state.windowActive && state.phase === 'ready' && showsPanes(state) ? focusedPane(state) : null
 }
 
 /** Taking the same event twice changes nothing. */
 function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineState {
-  const { projects, sessions, settings } = engine
+  const { projects, sessions } = engine
   const upsert = <T extends { id: unknown }>(list: T[], item: T) =>
     list.some(({ id }) => id === item.id) ? list.map((old) => (old.id === item.id ? item : old)) : [...list, item]
   switch (event) {
     case 'project.added':
-      return { projects: upsert(projects, data), sessions, settings }
+      return { ...engine, projects: upsert(projects, data) }
     case 'projects.updated':
-      return { projects: data.projects, sessions, settings }
+      return { ...engine, projects: data.projects }
     case 'project.removed':
       return {
+        ...engine,
         projects: projects.filter(({ id }) => id !== data.id),
-        sessions: sessions.filter(({ projectId }) => projectId !== data.id),
-        settings
+        sessions: sessions.filter(({ projectId }) => projectId !== data.id)
       }
     case 'session.created':
     case 'session.updated':
-      return { projects, sessions: upsert(sessions, data), settings }
+      return { ...engine, sessions: upsert(sessions, data) }
     case 'session.closed':
-      return { projects, sessions: sessions.filter(({ id }) => id !== data.id), settings }
+      return { ...engine, sessions: sessions.filter(({ id }) => id !== data.id) }
     case 'settings.updated':
-      return { projects, sessions, settings: data }
+      return { ...engine, settings: data }
+    case 'services.updated':
+      return { ...engine, services: data.services }
     default:
       // For the terminals, for the notifications, or from a newer engine.
       return engine
   }
 }
 
-function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
+function targetExists(dialog: DialogState, { projects, sessions, services }: EngineState): boolean {
   if (dialog.type === 'settings' || dialog.type === 'search' || dialog.type === 'shortcuts') return true
   if (dialog.type === 'update') return true
   if (dialog.type === 'area') return dialog.area === null ? knowsAreas(projects) : areaExists(projects, dialog.area)
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
+  if (dialog.type === 'edit-service' || dialog.type === 'remove-service') {
+    return services?.some(({ id }) => id === dialog.id) ?? false
+  }
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
 }
@@ -210,6 +255,7 @@ export type Store = ReturnType<typeof createStore>
 
 export function createStore(api: TermoApi) {
   let state = initial
+  const monitor = createMonitor(api)
   const listeners = new Set<() => void>()
   let stops: (() => void)[] = []
 
@@ -222,6 +268,15 @@ export function createStore(api: TermoApi) {
 
   /** Sessions that had the focus, from the last one. */
   let used: number[] = []
+
+  /** By service, the session that ended and that another is about to replace. */
+  const replaced = new Map<string, number>()
+  /** Sessions that an event brought or took away while a service was starting. */
+  const told = new Set<number>()
+  /** Services being removed here. */
+  const removing = new Set<string>()
+  /** What waits for the state to be some way. */
+  const waits = new Set<{ until: () => boolean; done: () => void }>()
 
   /** Those told to the engine as seen that are still unread here. */
   const reported = new Set<number>()
@@ -266,10 +321,18 @@ export function createStore(api: TermoApi) {
     }
     for (const listener of listeners) listener()
     reportSeen()
+    for (const wait of [...waits]) {
+      if (!wait.until()) continue
+      waits.delete(wait)
+      wait.done()
+    }
   }
 
+  const waitUntil = (until: () => boolean) =>
+    until() ? Promise.resolve() : new Promise<void>((done) => void waits.add({ until, done }))
+
   function rememberUsed(): void {
-    const id = state.phase === 'ready' && state.view === 'project' ? focusedPane(state) : null
+    const id = state.phase === 'ready' && showsPanes(state) ? focusedPane(state) : null
     if (id === null || id === used[0]) return
     used = [id, ...used.filter((other) => other !== id && state.sessions.some((session) => session.id === other))]
   }
@@ -338,7 +401,7 @@ export function createStore(api: TermoApi) {
     const [result, saved] = await Promise.all([api.state(), layoutLoaded ? null : api.loadLayout()])
     if (!isCurrent()) return
     if (!result.ok) return fail(result.message)
-    let engine: EngineState = { settings: defaultSettings, ...result.value }
+    let engine: EngineState = { settings: defaultSettings, services: null, ...result.value }
     let layout = saved ?? state.layout
     for (const event of early) {
       const next = applyEvent(engine, event)
@@ -360,6 +423,8 @@ export function createStore(api: TermoApi) {
     panesAreStale = true
     // The next engine uses the same ids.
     unseen.clear()
+    replaced.clear()
+    told.clear()
     used = []
     requested = undefined
     set({
@@ -405,6 +470,17 @@ export function createStore(api: TermoApi) {
       alertKeys += 1
       return set({ alerts: [...state.alerts.filter((alert) => alert.id !== id), { key: alertKeys, id, status }] })
     }
+    if (state.starting.length > 0 && (event.event === 'session.created' || event.event === 'session.closed')) {
+      told.add(event.data.id)
+    }
+    if (event.event === 'session.closed') {
+      unseen.delete(event.data.id)
+      if (holdReplaced(event.data.id)) return
+    }
+    if (event.event === 'session.created' && event.data.serviceId != null && state.starting.includes(event.data.serviceId)) {
+      unseen.add(event.data.id)
+      if (takePlace(event.data, event.data.serviceId)) return
+    }
     const engine = applyEvent(state, event)
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
@@ -429,6 +505,59 @@ export function createStore(api: TermoApi) {
     const target = change.dialog ?? dialog
     if (target && !targetExists(target, engine)) change.dialog = null
     set(change)
+  }
+
+  /**
+   * A start takes the session that ended out just before the new one comes. What
+   * showed it waits, or it would be gone in between.
+   */
+  function holdReplaced(id: number): boolean {
+    const session = state.sessions.find((session) => session.id === id)
+    if (session?.serviceId == null || session.status !== 'exited') return false
+    if (!state.starting.includes(session.serviceId)) return false
+    replaced.set(session.serviceId, id)
+    return true
+  }
+
+  /** Puts the new session of a service wherever the one that ended was. */
+  function takePlace(session: Session, serviceId: string): boolean {
+    const old = replaced.get(serviceId)
+    if (old === undefined) return false
+    replaced.delete(serviceId)
+    const follow = (id: number) => (id === old ? session.id : id)
+    const { layout, focusedId, sessions } = state
+    const panes = Object.fromEntries(Object.entries(layout.panes).map(([project, ids]) => [project, ids.map(follow)]))
+    used = used.map(follow)
+    set({
+      sessions: sessions.map((other) => (other.id === old ? session : other)),
+      layout: { ...layout, panes },
+      focusedId: focusedId === null ? null : follow(focusedId)
+    })
+    return true
+  }
+
+  /** Starts a service, or starts it again. The value is its session. */
+  async function launch(id: string, how: 'startService' | 'restartService'): Promise<number | undefined> {
+    if (state.starting.includes(id)) return undefined
+    // The size that it had, for the output not to be made for another one.
+    const { cols, rows } = sessionOf(state.sessions, id) ?? INITIAL_SIZE
+    set({ starting: [...state.starting, id] })
+    const result = await api[how]({ id, cols, rows })
+    // The answer may come before the events that it is about.
+    if (result.ok) {
+      const session = result.value.id
+      const isKnown = () => told.has(session) || state.sessions.some((other) => other.id === session)
+      await waitUntil(() => state.phase !== 'ready' || isKnown())
+    }
+    set({ starting: state.starting.filter((other) => other !== id) })
+    if (state.starting.length === 0) told.clear()
+    const old = replaced.get(id)
+    replaced.delete(id)
+    // Nothing came in its place.
+    if (old !== undefined) receive({ event: 'session.closed', data: { id: old } })
+    if (result.ok) return result.value.id
+    if (result.code !== 'service_stopped') say(result.message)
+    return undefined
   }
 
   const setPlugins = (change: Partial<Plugins>) => set({ plugins: { ...state.plugins, ...change } })
@@ -513,10 +642,19 @@ export function createStore(api: TermoApi) {
     return { saved: false, problem: open ? result.message : null }
   }
 
+  const isActive = (id: string) =>
+    state.starting.includes(id) || sessionOf(state.sessions, id)?.status === 'running'
+
   /** The one `step` places after `at`, going around. From nowhere (-1), it starts at one of the ends. */
   function around<T>(items: T[], at: number, step: 1 | -1): T | undefined {
     const from = at < 0 && step < 0 ? 0 : at
     return items[(from + step + items.length) % items.length]
+  }
+
+  /** The panel of a project is open, or its terminals. */
+  const withPanel = (projectId: string, open: boolean): Pick<State, 'panels'> => {
+    const others = state.panels.filter((id) => id !== projectId)
+    return { panels: open ? [...others, projectId] : others }
   }
 
   const actions = {
@@ -560,7 +698,8 @@ export function createStore(api: TermoApi) {
     /** Asks first if there are ended sessions to lose. With some running, the engine refuses. */
     requestRemoveProject(id: string): void {
       const sessions = state.sessions.filter(({ projectId }) => projectId === id)
-      const lossy = sessions.length > 0 && sessions.every(({ status }) => status === 'exited')
+      const registered = servicesOf(state.services, id).length > 0
+      const lossy = (sessions.length > 0 || registered) && sessions.every(({ status }) => status === 'exited')
       if (lossy) set({ dialog: { type: 'remove-project', id } })
       else void actions.removeProject(id)
     },
@@ -656,6 +795,112 @@ export function createStore(api: TermoApi) {
       else actions.openNow()
     },
 
+    /** In the current project, which shows it again when the person comes back to it. */
+    openPanel(): void {
+      const { projectId } = state.layout
+      if (state.phase !== 'ready' || state.services === null || projectId === null) return
+      set({ view: 'project', ...withPanel(projectId, true) })
+    },
+
+    openTerminals(): void {
+      const { projectId } = state.layout
+      if (projectId !== null) set({ view: 'project', ...withPanel(projectId, false), ...requestFocus() })
+    },
+
+    /** Not from Agora, where neither is on screen. */
+    togglePanel(): void {
+      if (state.phase !== 'ready' || state.view !== 'project') return
+      if (showsPanel(state)) actions.openTerminals()
+      else actions.openPanel()
+    },
+
+    /** In the Painel of its project. */
+    showLog(id: string): void {
+      const service = state.services?.find((service) => service.id === id)
+      if (!service) return
+      const { projectId } = service
+      set({
+        ...inProject(projectId),
+        ...withPanel(projectId, true),
+        logs: { ...state.logs, [projectId]: id }
+      })
+    },
+
+    /** Why it cannot be saved, for the dialog, which stays open. Then it starts, and is shown. */
+    async addService(projectId: string, name: string, command: string): Promise<string | null> {
+      const wrong = serviceProblem(name, command)
+      if (wrong) return wrong.message
+      const { dialog } = state
+      const added = await api.addService({ projectId, name: name.trim(), command: command.trim() })
+      if (!added.ok) {
+        if (state.dialog !== dialog) say(added.message)
+        return added.message
+      }
+      const { id } = added.value
+      // In the Painel the person goes on there.
+      const inPanel = state.view === 'project' && showsPanel(state) && state.layout.projectId === projectId
+      if (inPanel) actions.showLog(id)
+      set({ ...(state.dialog === dialog && { dialog: null }), creating: state.creating + (inPanel ? 0 : 1) })
+      const session = await launch(id, 'startService')
+      if (inPanel) return null
+      set({ creating: state.creating - 1 })
+      if (session !== undefined) actions.showSession(session)
+      return null
+    },
+
+    openService(id: string): void {
+      const dialog: DialogState = { type: 'edit-service', id }
+      if (state.phase === 'ready' && targetExists(dialog, state)) set({ dialog })
+    },
+
+    /** The answer is as of `addService`. */
+    async updateService(id: string, name: string, command: string): Promise<string | null> {
+      const wrong = serviceProblem(name, command)
+      if (wrong) return wrong.message
+      const { dialog } = state
+      const result = await api.updateService({ id, name: name.trim(), command: command.trim() })
+      const open = state.dialog === dialog
+      if (!result.ok) {
+        if (!open) say(result.message)
+        return result.message
+      }
+      if (open) set({ dialog: null, ...requestFocus() })
+      return null
+    },
+
+    async startService(id: string): Promise<void> {
+      await launch(id, 'startService')
+    },
+
+    async restartService(id: string): Promise<void> {
+      await launch(id, 'restartService')
+    },
+
+    async stopService(id: string): Promise<void> {
+      await ask(api.stopService(id))
+    },
+
+    /** Asks first if it is running, or about to. */
+    requestRemoveService(id: string): void {
+      if (isActive(id)) set({ dialog: { type: 'remove-service', id } })
+      else void actions.removeService(id)
+    },
+
+    /** The engine only removes one that ended. */
+    async removeService(id: string): Promise<void> {
+      set({ dialog: null })
+      if (removing.has(id)) return
+      removing.add(id)
+      try {
+        if (isActive(id) && !(await ask(api.stopService(id)))) return
+        await waitUntil(() => state.phase !== 'ready' || !isActive(id))
+        // With the engine, its session is gone too, and there is a message about it.
+        if (state.phase === 'ready' && (await ask(api.removeService(id)))) actions.focusTerminal()
+      } finally {
+        removing.delete(id)
+      }
+    },
+
     groupNow(nowGroup: State['nowGroup']): void {
       set({ nowGroup })
     },
@@ -681,7 +926,7 @@ export function createStore(api: TermoApi) {
     /** Goes around the sessions that wait, from the one on screen. */
     showNextWaiting(): void {
       if (state.phase !== 'ready') return
-      const next = nextWaiting(state.sessions, state.view === 'project' ? focusedPane(state) : null)
+      const next = nextWaiting(state.sessions, showsPanes(state) ? focusedPane(state) : null)
       if (next) actions.showSession(next.id)
       else say('Nenhuma sessão precisa de você.')
     },
@@ -722,12 +967,18 @@ export function createStore(api: TermoApi) {
     openNewSession(): void {
       if (state.phase !== 'ready') return
       const project = currentProject(state)
-      if (project) set({ dialog: { type: 'new-session', projectId: project.id } })
+      if (project) set({ dialog: { type: 'new-session', projectId: project.id, service: false } })
       else say(NO_PROJECT)
     },
 
+    /** The same dialog, for a service. */
+    openNewService(projectId: string): void {
+      const dialog: DialogState = { type: 'new-session', projectId, service: true }
+      if (state.phase === 'ready' && state.services !== null && targetExists(dialog, state)) set({ dialog })
+    },
+
     /** Without the dialog. */
-    async createInCurrentProject(kind: SessionKind): Promise<void> {
+    async createInCurrentProject(kind: OpenKind): Promise<void> {
       if (state.phase !== 'ready') return
       const project = currentProject(state)
       if (project) await actions.createSession(project.id, kind)
@@ -738,7 +989,7 @@ export function createStore(api: TermoApi) {
       set({ dialog: null })
     },
 
-    async createSession(projectId: string, kind: SessionKind): Promise<void> {
+    async createSession(projectId: string, kind: OpenKind): Promise<void> {
       set({ dialog: null, creating: state.creating + 1 })
       const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE })).finally(() =>
         set({ creating: state.creating - 1 })
@@ -754,13 +1005,18 @@ export function createStore(api: TermoApi) {
 
     /** Its pane has the field for the name. */
     renameFocusedSession(): void {
-      if (focusedPane(state) !== null) set({ renameRequest: state.renameRequest + 1 })
+      const id = focusedPane(state)
+      const serviceId = state.sessions.find((session) => session.id === id)?.serviceId
+      // Its name is that of the service.
+      if (serviceId != null) actions.openService(serviceId)
+      else if (id !== null) set({ renameRequest: state.renameRequest + 1 })
     },
 
     /** Asks first if the session is running. */
     requestCloseSession(id: number): void {
       const session = state.sessions.find((session) => session.id === id)
-      if (session?.status === 'running') set({ dialog: { type: 'close-session', id } })
+      // One that is stopping only has to leave the list too.
+      if (session?.status === 'running' && !session.stopping) set({ dialog: { type: 'close-session', id } })
       else if (session) void actions.closeSession(id)
     },
 
@@ -784,7 +1040,7 @@ export function createStore(api: TermoApi) {
       const focused = projectId === state.layout.projectId ? focusedPane(state) : (panes[0] ?? null)
       const layout = { ...change.layout, panes: { ...change.layout.panes, [projectId]: showSession(panes, id, focused) } }
       // All at once: no other session of the project has the focus on the way.
-      set({ ...change, layout, focusedId: id, ...requestFocus() })
+      set({ ...change, ...withPanel(projectId, false), layout, focusedId: id, ...requestFocus() })
     },
 
     /** Goes around the sessions of the project, in the order of the side bar. */
@@ -798,7 +1054,7 @@ export function createStore(api: TermoApi) {
 
     /** The one used before the one on screen, in any project. From Agora, the one that was on screen. */
     showLastSession(): void {
-      const current = state.view === 'project' ? focusedPane(state) : null
+      const current = showsPanes(state) ? focusedPane(state) : null
       const last = used.find((id) => id !== current && state.sessions.some((session) => session.id === id))
       if (last !== undefined) actions.showSession(last)
     },
@@ -854,6 +1110,7 @@ export function createStore(api: TermoApi) {
 
   return {
     api,
+    monitor,
     getState: () => state,
     /** True only once, and only for a session that this window created. */
     claimUnseen: (id: number): boolean => unseen.delete(id),

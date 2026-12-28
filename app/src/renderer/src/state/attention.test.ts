@@ -16,7 +16,8 @@ const sessions = [
   agent(6, 'needs', 9),
   agent(7, 'failed', 1, { status: 'exited', kind: 'codex' }),
   agent(8, 'needs', 5),
-  session(9, 'p', { kind: 'claude', status: 'exited', agent: null })
+  session(9, 'p', { kind: 'claude', status: 'exited', agent: null }),
+  session(10, 'p', { kind: 'service', serviceId: 's' })
 ]
 
 it('lists the agents by urgency, and then by how long they have been like that', () => {

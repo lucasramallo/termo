@@ -73,7 +73,7 @@ async function openShell(): Promise<Session> {
 describe('DaemonLink', () => {
   it('makes state() wait for the first connection', async () => {
     void link.connect()
-    const value = { projects: [], sessions: [], settings: { codexOwnProcess: true } }
+    const value = { projects: [], sessions: [], settings: { codexOwnProcess: true }, services: [], limits: [] }
     await expect(link.state()).resolves.toEqual({ ok: true, value })
     expect(states).toEqual([value])
     expect(link.status).toBe('connected')
@@ -134,6 +134,28 @@ describe('DaemonLink', () => {
       12000
     )
     expect(outputs).toEqual([])
+  })
+
+  it.skipIf(process.platform !== 'linux')('measures only while asked to and in sight, also with the next engine', async () => {
+    const samples = () => events.filter(({ event }) => event === 'monitor.sample').length
+    await link.connect()
+    await expect(link.watchMonitor(true)).resolves.toMatchObject({ ok: true })
+    await until(() => samples() > 0, 'a sample')
+
+    link.hideMonitor(true)
+    // Answered after the request to stop, so nothing comes later.
+    await link.state()
+    let before = samples()
+    link.hideMonitor(false)
+    await until(() => samples() > before, 'a sample')
+
+    await stop(link.pid!)
+    await until(() => link.status === 'lost', 'the loss')
+    before = samples()
+    await link.connect()
+    await until(() => samples() > before, 'a sample')
+    link.detachAll()
+    await expect(link.state()).resolves.toMatchObject({ ok: true })
   })
 
   it('ignores what has no answer while disconnected, and keeps nothing for later', async () => {

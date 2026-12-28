@@ -141,9 +141,11 @@ Horários em milissegundos desde 1970.
 
 ## Tarefa 5: Painel e serviços na janela
 
-- [ ] Tipo Serviço em Nova sessão, abas do projeto, lista, edição, exclusão e logs.
-- [ ] Serviço na lateral, na busca e nos painéis.
-- [ ] Atalho do Painel, conferido contra as teclas dos agents.
+- [x] Tipo Serviço em Nova sessão, abas do projeto, lista, edição, exclusão e logs.
+- [x] Serviço na lateral, na busca e nos painéis.
+- [x] Atalho do Painel, conferido contra as teclas dos agents.
+
+**Teclas, conferidas em 28/12/2026:** Ctrl+Shift+L e Ctrl+Shift+G não aparecem na documentação do Claude Code nem no código do Codex 0.180.0.
 
 ## Tarefa 6: Monitor e limites na janela
 

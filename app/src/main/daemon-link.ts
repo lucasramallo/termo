@@ -75,6 +75,8 @@ export class DaemonLink {
   private hasConnected = false
   private readonly attached = new Map<number, View>()
   private readonly mirror = new EngineMirror()
+  /** Whether the page wants the measures, and whether the window is out of sight. */
+  private readonly monitor = { wanted: false, hidden: false }
   /** Requests without an answer yet. */
   private readonly pending = new Set<Promise<unknown>>()
   private readonly options: LinkOptions
@@ -120,6 +122,8 @@ export class DaemonLink {
   private take(client: DaemonClient): void {
     this.client = client
     this.hasConnected = true
+    // The engine before this one had the request, if there was one.
+    if (this.measures) void client.request('monitor.watch', { on: true }).catch(() => {})
     void client.closed.then(() => {
       // During an update, whoever does it knows what to do.
       if (this.client === client && !this.change) this.lose()
@@ -216,6 +220,24 @@ export class DaemonLink {
   /** When the window goes away, so that no session stays paused for its acks. */
   detachAll(): void {
     for (const id of [...this.attached.keys()]) this.detach(id)
+    if (this.monitor.wanted) void this.watchMonitor(false)
+  }
+
+  private get measures(): boolean {
+    return this.monitor.wanted && !this.monitor.hidden
+  }
+
+  /** Until turned off, also from the engines that come after this one. */
+  watchMonitor(on: boolean): Promise<Result<unknown>> {
+    this.monitor.wanted = on
+    return this.request('monitor.watch', { on: this.measures })
+  }
+
+  /** While the window is out of sight nothing is measured. The page does not know when that is. */
+  hideMonitor(hidden: boolean): void {
+    if (this.monitor.hidden === hidden) return
+    this.monitor.hidden = hidden
+    if (this.monitor.wanted) void this.request('monitor.watch', { on: this.measures })
   }
 
   /** An engine from before an update does not know it, which is fine. */

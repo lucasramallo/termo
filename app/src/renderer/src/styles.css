@@ -132,8 +132,19 @@ select {
 [data-status='failed'] {
   --status: var(--failed);
 }
-[data-status='idle'] {
+[data-status='idle'],
+[data-status='stopped'] {
   --status: var(--idle);
+}
+[data-status='running'] {
+  --status: var(--done);
+}
+[data-status='stopping'] {
+  --status: var(--ink-3);
+}
+.status-glyph[data-status='running'] circle {
+  fill: var(--status);
+  stroke: none;
 }
 .status-glyph:is([data-status='needs'], [data-status='failed']) {
   circle {
@@ -143,7 +154,7 @@ select {
     stroke: var(--on-ink);
   }
 }
-.status-glyph[data-status='working'] circle {
+.status-glyph:is([data-status='working'], [data-status='stopping']) circle {
   stroke-dasharray: 23 12;
   transform-origin: 8px 8px;
   animation: turn 1.6s linear infinite;
@@ -398,6 +409,9 @@ button.area-name:is(:hover, [aria-expanded='true']) {
   padding-left: 10px;
   border-radius: 10px;
   color: #b9b9be;
+}
+.project[data-current] {
+  background: var(--selected);
 }
 .project-name[aria-current] {
   color: var(--ink);
@@ -779,26 +793,30 @@ main {
   color: var(--ink-4);
   font-size: 12px;
 }
-.now-groups {
+/* One of a few things to see */
+.choices {
   display: flex;
+  flex: none;
   gap: 2px;
   width: max-content;
-  margin: 14px 0 -36px auto;
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--pane);
 }
-.now-groups button {
+.now-groups {
+  margin: 14px 0 -36px auto;
+}
+.choices button {
   height: 28px;
   padding: 0 13px;
   border-radius: 9px;
   color: var(--ink-3);
 }
-.now-groups button:hover {
+.choices button:hover {
   color: #fff;
 }
-.now-groups button[aria-pressed='true'] {
+.choices button[aria-pressed='true'] {
   background: #222225;
   color: var(--ink);
 }
@@ -987,6 +1005,12 @@ main {
 
 /* Panes */
 .project-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.project-panes {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -1672,6 +1696,257 @@ dialog[open]:has(> .search) {
   flex: 1;
 }
 
+/* Painel */
+.panel {
+  container: panel / inline-size;
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 12px 0;
+}
+.panel:focus {
+  outline: 0;
+}
+.panel-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 10px;
+  height: 100%;
+}
+.card {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #0f0f11;
+}
+.card header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+}
+.card h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card > p {
+  padding: 14px 8px 18px 0;
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+.card .quiet {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+}
+.services {
+  container: services / inline-size;
+  align-self: start;
+  max-height: 100%;
+  padding: 0 10px 6px 18px;
+  overflow-y: auto;
+}
+/* Adding one is at hand however long the list is. */
+.services header {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: 9px 0 6px;
+  background: #0f0f11;
+}
+.service-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 8px 0;
+}
+.service-row + .service-row {
+  border-top: 1px solid var(--line);
+}
+.service-text {
+  flex: 1;
+  min-width: 0;
+}
+.service-name {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 5px;
+  color: var(--ink-2);
+  font-weight: 500;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.service-name:is(:hover, [aria-current]) {
+  color: var(--ink);
+}
+.service-name[aria-current] {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-4);
+  text-underline-offset: 4px;
+}
+.service-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  color: var(--ink-4);
+  font-size: 12px;
+  line-height: 18px;
+}
+.service-command {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.service-failure {
+  color: var(--failed);
+}
+.service-port {
+  border-radius: 4px;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-decoration-color: var(--ink-4);
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+.service-port:hover {
+  color: #fff;
+}
+.service-numbers {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cpu-bars {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 82px;
+  height: 22px;
+}
+.cpu-bars span {
+  width: 2px;
+  border-radius: 1px;
+  background: var(--ink-3);
+}
+.service-cpu {
+  width: 42px;
+  text-align: right;
+}
+.service-memory {
+  width: 62px;
+  color: var(--ink-3);
+  text-align: right;
+}
+.service-row .icon-button {
+  width: 32px;
+  height: 32px;
+}
+.service-toggle {
+  flex: none;
+  width: 62px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--ink-2);
+  text-align: center;
+}
+.service-toggle:hover {
+  background: var(--hover);
+}
+/* The numbers go under the name, which needs the room more. */
+@container services (max-width: 620px) {
+  .service-row {
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+  .service-text {
+    flex-basis: 100px;
+  }
+  .service-numbers {
+    order: 1;
+    width: 100%;
+    padding: 6px 0 2px 22px;
+  }
+  .service-numbers:not([data-measured]) {
+    display: none;
+  }
+  :is(.service-cpu, .service-memory) {
+    text-align: left;
+  }
+  /* After the numbers, which stay in line with the name. */
+  .cpu-bars {
+    order: 1;
+    justify-content: flex-start;
+  }
+}
+.log {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.log header {
+  padding: 9px 9px 6px 18px;
+}
+.log > p {
+  padding-left: 18px;
+}
+/* One under the other, and all of it scrolls. */
+@container panel (max-width: 760px) {
+  .panel-columns {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: max-content;
+    overflow-y: auto;
+  }
+  .panel-columns:has(.log) {
+    grid-template-rows: max-content minmax(420px, 1fr);
+  }
+  .services {
+    max-height: none;
+    overflow: visible;
+  }
+  .services header {
+    position: static;
+    background: none;
+  }
+}
+
+/* Editing a service */
+.service-dialog {
+  max-width: 100%;
+  width: 460px;
+  padding: 22px 24px 24px;
+}
+.service-dialog h2 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  line-height: 28px;
+}
+.service-note {
+  margin-top: 12px;
+  color: var(--ink-3);
+}
+.service-dialog .dialog-buttons {
+  margin-top: 24px;
+}
+:is(.new-session, .service-dialog) .error {
+  margin-top: 12px;
+}
+
 /* Toasts */
 /* Over the panes, away from where the agents are typed to. */
 .alerts {
@@ -1775,7 +2050,7 @@ dialog[open]:has(> .search) {
 @media (prefers-reduced-motion: reduce) {
   .toast,
   .alert,
-  .status-glyph[data-status='working'] circle {
+  .status-glyph:is([data-status='working'], [data-status='stopping']) circle {
     animation: none;
   }
 }

@@ -30,10 +30,24 @@ const icons = {
     stroke: 1.4,
     path: 'M3 3.500h10A1.500 1.500 0 0 1 14.500 5v6a1.500 1.500 0 0 1-1.500 1.500H3A1.500 1.500 0 0 1 1.500 11V5A1.500 1.500 0 0 1 3 3.500M4.500 6.500h0M6.800 6.500h0M9.200 6.500h0M11.500 6.500h0M5.500 9.700h5'
   },
+  restart: { box: 14, stroke: 1.4, path: 'M11.500 7a4.500 4.500 0 1 1-1.400-3.300M11.500 1.800v2.400H9.100' },
+  start: { box: 14, stroke: 1.4, path: 'M4.500 2.800v8.400L11 7z' },
+  stop: { box: 14, stroke: 1.4, path: 'M3.500 3.500h7v7h-7z' },
+  more: { box: 14, stroke: 1.8, path: 'M2.800 7h0M7 7h0M11.200 7h0' },
+  panel: {
+    box: 16,
+    stroke: 1.4,
+    path: 'M3.500 2.500h9A1.500 1.500 0 0 1 14 4v8a1.500 1.500 0 0 1-1.500 1.500h-9A1.500 1.500 0 0 1 2 12V4a1.500 1.500 0 0 1 1.500-1.500M5 10.500v-2M8 10.500v-5M11 10.500V7'
+  },
   // The kinds of session.
   shell: { box: 16, stroke: 1.7, path: 'M3.500 4.500L7 8l-3.500 3.500M8.500 12h4' },
   claude: { box: 16, stroke: 1.7, path: 'M8 2.500v11M3.200 5.200l9.600 5.600M12.800 5.200l-9.600 5.600' },
-  codex: { box: 16, stroke: 1.7, path: 'M8 2.200l5 2.900v5.800l-5 2.900-5-2.900V5.100z' }
+  codex: { box: 16, stroke: 1.7, path: 'M8 2.200l5 2.900v5.800l-5 2.900-5-2.900V5.100z' },
+  service: {
+    box: 16,
+    stroke: 1.5,
+    path: 'M3.500 2.500h9a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1M3.500 8.500h9a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1M5.300 5h0M5.300 11h0'
+  }
 } satisfies Record<string, { box: number; stroke: number; path: string }> & Record<SessionKind, unknown>
 
 export type IconName = keyof typeof icons

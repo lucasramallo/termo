@@ -54,6 +54,7 @@ const details: Record<string, Action[]> = {
   'previous-session': [{ type: 'cycle-session', step: -1 }],
   'previous-project': [{ type: 'cycle-project', step: -1 }],
   'next-project': [{ type: 'cycle-project', step: 1 }],
+  'toggle-panel': [{ type: 'toggle-panel' }],
   'focus-toward': (['left', 'up', 'down', 'right'] as const).map((direction) => ({ type: 'focus-toward', direction })),
   'focus-pane': [1, 2, 3, 4].map((position) => ({ type: 'focus-pane', position }))
 }
@@ -143,7 +144,7 @@ describe('finding shortcuts', () => {
     expect(found('configurações')).toEqual(['settings'])
     expect(found('sessão renomear')).toEqual(['rename-session', 'rename-selected'])
     // And not what has `voltar` in its name.
-    expect(found('alt')).toEqual(['focus-pane'])
+    expect(found('alt')).toEqual(['focus-pane', 'toggle-panel'])
   })
 
   it.each(['ctrl+shift+t', 'Ctrl Shift T', 'ctrl + shift + t', 'shift+ctrl+t', 'control shift t'])(

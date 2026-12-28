@@ -1,9 +1,11 @@
 import { type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
 import type { Session } from '../../../shared/api'
-import { exitDescription, kindNames, shownKind, statusNames } from '../labels'
+import { exitDescription, kindNames, serviceStatusNames, sessionNotes, shownKind, statusNames } from '../labels'
+import { serviceStatus } from '../state/services'
 import { hintProps, keysOf } from '../state/shortcuts'
 import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
+import { useServiceControls } from './Services'
 import { RenameField, useRename } from './SessionTitle'
 import { StatusGlyph } from './StatusGlyph'
 
@@ -35,9 +37,11 @@ export function PaneFrame(props: Props) {
   const rename = useRename(session)
   const alone = count === 1
   const kindName = kindNames[kind]
+  const service = kind === 'service' ? serviceStatus(session) : undefined
   const meta = [
     title.toLowerCase() === kindName.toLowerCase() ? '' : kindName,
-    status === 'exited' ? exitDescription(session) : ''
+    // How a service ended is in its state, but for the code.
+    service ? sessionNotes(session).slice(1).join() : status === 'exited' ? exitDescription(session) : ''
   ]
   const maximizeLabel = state.maximized ? 'Voltar à grade' : 'Focar em uma'
 
@@ -101,7 +105,7 @@ export function PaneFrame(props: Props) {
         ) : (
           <span
             className="pane-title"
-            title={`Clique duas vezes${focused ? ` ou ${keysOf('rename-session', platform)}` : ''} para renomear`}
+            title={`Clique duas vezes${focused ? ` ou ${keysOf('rename-session', platform)}` : ''} para ${service ? 'editar' : 'renomear'}`}
             onDoubleClick={(event) => {
               event.stopPropagation()
               rename.start()
@@ -116,8 +120,15 @@ export function PaneFrame(props: Props) {
             <span className="pane-status-name">{statusNames[agent.status]}</span>
           </span>
         )}
+        {service && (
+          <span className="pane-status">
+            <StatusGlyph status={service} size={14} decorative />
+            <span className="pane-status-name">{serviceStatusNames[service]}</span>
+          </span>
+        )}
         <span className="pane-meta">{meta.filter(Boolean).join(' · ')}</span>
         <div className="pane-actions" onDoubleClick={(event) => event.stopPropagation()}>
+          {session.serviceId != null && <ServiceButtons id={session.serviceId} session={session} />}
           {!alone && !state.maximized && (
             <button
               className="icon-button"
@@ -150,5 +161,30 @@ export function PaneFrame(props: Props) {
       </div>
       <div className="terminal-slot">{children}</div>
     </section>
+  )
+}
+
+function ServiceButtons({ id, session }: { id: string; session: Session }) {
+  const { toggle, restart } = useServiceControls(id, session)
+  return (
+    <>
+      <button
+        className="icon-button"
+        aria-label={`${toggle.label} ${session.title}`}
+        title={toggle.label}
+        aria-disabled={toggle.disabled || undefined}
+        onClick={toggle.run}
+      >
+        <Icon name={toggle.icon} size={13} />
+      </button>
+      <button
+        className="icon-button"
+        aria-label={`${restart.label} ${session.title}`}
+        title={restart.label}
+        onClick={restart.run}
+      >
+        <Icon name={restart.icon} size={13} />
+      </button>
+    </>
   )
 }

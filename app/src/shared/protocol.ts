@@ -5,9 +5,12 @@ export const PROTOCOL_VERSION = 1
 /** Largest value accepted in the length prefix (type byte plus payload). */
 export const MAX_FRAME_LEN = 8 * 1024 * 1024
 
-export type SessionKind = 'shell' | 'claude' | 'codex'
+export type SessionKind = 'shell' | 'claude' | 'codex' | 'service'
 
-export type AgentName = Exclude<SessionKind, 'shell'>
+/** The ones that are opened by themselves. A service has a session when it starts. */
+export type OpenKind = Exclude<SessionKind, 'service'>
+
+export type AgentName = Exclude<OpenKind, 'shell'>
 
 /** `needs` waits for the person; `idle` has nothing to do. */
 export type AgentStatus = 'needs' | 'working' | 'done' | 'failed' | 'idle'
@@ -71,6 +74,39 @@ export interface Session {
   agent?: Agent | null
   /** The agent called for attention and nobody looked since. As old as `agent`. */
   unread?: boolean
+  /** Only of a service, as what follows. An engine from before them sends none of it. */
+  serviceId?: string | null
+  /** Still running, but asked to end. */
+  stopping?: boolean
+  /** It ended because it was asked to, or well by itself. Without this, it failed. */
+  stopped?: boolean
+}
+
+/** A command of a project that can be started. While it runs, and until it starts again, it has one session. */
+export interface Service {
+  id: string
+  projectId: string
+  name: string
+  command: string
+}
+
+/** How much a service uses, with all that it started. */
+export interface Usage {
+  /** Of its session. */
+  id: number
+  /** 100 is one core. */
+  cpu: number
+  /** In bytes. */
+  memory: number
+  /** TCP ports where it takes connections. */
+  ports: number[]
+}
+
+export interface MonitorSample {
+  /** `cpu` is a percentage of all of it, and the memory is in bytes. */
+  machine: { cpu: number; memoryUsed: number; memoryTotal: number }
+  /** Only the services that run. */
+  sessions: Usage[]
 }
 
 /** What `state` answers. */
@@ -81,6 +117,8 @@ export interface EngineSnapshot {
   settings?: Settings
   /** What the plugins told. Not of Codex, and not from an engine from before an update. */
   limits?: AgentLimits[]
+  /** An engine from before there were services does not send it. */
+  services?: Service[]
 }
 
 export type DaemonEvent =
@@ -96,6 +134,10 @@ export type DaemonEvent =
   | { event: 'settings.updated'; data: Settings }
   /** All of them. */
   | { event: 'limits.updated'; data: { limits: AgentLimits[] } }
+  /** All of them. */
+  | { event: 'services.updated'; data: { services: Service[] } }
+  /** Every 2 s, only to who asked for it. */
+  | { event: 'monitor.sample'; data: MonitorSample }
   /**
    * Only to a client attached to it that fell behind: the next output starts at
    * `offset`, with the modes that `prelude` sets.

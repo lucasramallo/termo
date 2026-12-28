@@ -48,15 +48,28 @@ describe('EngineMirror', () => {
       projects: [project('p'), project('q')],
       sessions: [session(1, { title: 'nova' }), exited, session(4)],
       settings: { codexOwnProcess: false },
-      limits: []
+      limits: [],
+      services: [{ id: 's', projectId: 'p', name: 'api', command: 'x' }]
     }
     expect(mirror.catchUp(now)).toEqual([
       { event: 'session.closed', data: { id: 2 } },
       { event: 'projects.updated', data: { projects: now.projects } },
+      { event: 'services.updated', data: { services: now.services } },
       { event: 'session.updated', data: exited },
       { event: 'session.created', data: session(4) },
       { event: 'settings.updated', data: now.settings },
       { event: 'limits.updated', data: { limits: [] } }
+    ])
+  })
+
+  it('tells of the services only what is not known yet', () => {
+    const mirror = new EngineMirror()
+    const services = [{ id: 's', projectId: 'p', name: 'api', command: 'x' }]
+    mirror.learn(snapshot([], { services: [] }))
+    mirror.receive({ event: 'services.updated', data: { services } })
+    expect(mirror.catchUp(snapshot([], { services: structuredClone(services) }))).toEqual([])
+    expect(mirror.catchUp(snapshot([], { services: [] }))).toEqual([
+      { event: 'services.updated', data: { services: [] } }
     ])
   })
 

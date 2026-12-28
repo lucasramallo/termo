@@ -15,7 +15,7 @@ const byAge = (a: Session, b: Session) => (a.agent?.since ?? a.createdAt) - (b.a
  */
 export function agentSessions(sessions: Session[]): Session[] {
   return sessions
-    .filter(({ kind, status, agent }) => agent || (kind !== 'shell' && status === 'running'))
+    .filter(({ kind, status, agent }) => agent || (kind !== 'shell' && kind !== 'service' && status === 'running'))
     .sort((a, b) => rank(a) - rank(b) || byAge(a, b))
 }
 

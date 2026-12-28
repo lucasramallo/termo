@@ -8,13 +8,16 @@ import { EmptyState } from './components/EmptyState'
 import { NewSessionDialog } from './components/NewSessionDialog'
 import { Now, NowBar } from './components/Now'
 import { PaneGrid } from './components/PaneGrid'
+import { Panel } from './components/Panel'
 import { Search } from './components/Search'
+import { ServiceDialog } from './components/ServiceDialog'
 import { SettingsDialog } from './components/SettingsDialog'
 import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
-import { type Store, StoreContext, useStore } from './state/store'
+import { showsPanel, showsPanes, type Store, StoreContext, useStore } from './state/store'
+import { servicesOf } from './state/services'
 import { updateQuestion } from './labels'
 import { type Action, keymap } from './terminal/keymap'
 import { TerminalView } from './terminal/TerminalView'
@@ -70,7 +73,11 @@ function Main() {
             ) : (
               <>
                 <TopBar />
-                <PaneGrid renderTerminal={renderTerminal} />
+                {showsPanel(state) && <Panel />}
+                {/* The same for what the Painel is over. */}
+                <div className="project-panes" hidden={showsPanel(state)}>
+                  <PaneGrid renderTerminal={renderTerminal} />
+                </div>
               </>
             )}
           </div>
@@ -116,10 +123,11 @@ function useShortcuts({ api, actions, getState }: Store) {
       event.preventDefault()
       // As a dialog does, an open menu waits for an answer.
       const inMenu = document.activeElement?.closest('[role="menu"]')
-      const { dialog, view } = getState()
-      // The others are for the panes, which `now` hides.
-      const applies = everywhere.has(action.type) || view === 'project'
-      if (event.repeat || dialog || inMenu || !applies) return
+      const state = getState()
+      // The others are for the panes, which Agora and the Painel hide.
+      const applies =
+        everywhere.has(action.type) || showsPanes(state) || (action.type === 'toggle-panel' && state.view === 'project')
+      if (event.repeat || state.dialog || inMenu || !applies) return
       // A name being typed is saved. The terminals would leave the focus in it.
       if (action.type !== 'rename-session') field?.blur()
       run()
@@ -173,6 +181,8 @@ function shortcut(action: Action, actions: Store['actions']): (() => void) | und
       return () => actions.cycleProject(action.step)
     case 'toggle-now':
       return actions.toggleNow
+    case 'toggle-panel':
+      return actions.togglePanel
     case 'areas':
       return actions.openAreas
     case 'settings':
@@ -197,14 +207,29 @@ function Dialogs() {
   const { dialog } = state
   switch (dialog?.type) {
     case 'new-session':
-      return <NewSessionDialog projectId={dialog.projectId} />
+      return <NewSessionDialog projectId={dialog.projectId} service={dialog.service} />
     case 'close-session': {
-      const title = state.sessions.find(({ id }) => id === dialog.id)?.title
+      const { title, kind } = state.sessions.find(({ id }) => id === dialog.id) ?? {}
+      const what =
+        kind === 'service' ? 'O serviço para e continua cadastrado no Painel.' : 'O processo será finalizado.'
       return (
         <ConfirmDialog
-          message={`Encerrar ${title}? O processo será finalizado.`}
+          message={`Encerrar ${title}? ${what}`}
           confirm="Encerrar"
           onConfirm={() => void actions.closeSession(dialog.id)}
+          onCancel={actions.dismissDialog}
+        />
+      )
+    }
+    case 'edit-service':
+      return <ServiceDialog id={dialog.id} />
+    case 'remove-service': {
+      const name = state.services?.find(({ id }) => id === dialog.id)?.name
+      return (
+        <ConfirmDialog
+          message={`Excluir ${name}? O serviço está rodando e será parado antes.`}
+          confirm="Parar e excluir"
+          onConfirm={() => void actions.removeService(dialog.id)}
           onCancel={actions.dismissDialog}
         />
       )
@@ -222,9 +247,13 @@ function Dialogs() {
     }
     case 'remove-project': {
       const name = state.projects.find(({ id }) => id === dialog.id)?.name
+      const lost = [
+        state.sessions.some(({ projectId }) => projectId === dialog.id) ? 'As sessões encerradas saem da lista.' : '',
+        servicesOf(state.services, dialog.id).length > 0 ? 'Os serviços cadastrados nele são excluídos.' : ''
+      ].filter(Boolean)
       return (
         <ConfirmDialog
-          message={`Remover ${name}? As sessões encerradas saem da lista. A pasta continua no disco.`}
+          message={`Remover ${name}? ${lost.join(' ')} A pasta continua no disco.`}
           confirm="Remover"
           onConfirm={() => void actions.removeProject(dialog.id)}
           onCancel={actions.dismissDialog}

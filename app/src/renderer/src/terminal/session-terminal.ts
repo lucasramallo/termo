@@ -27,6 +27,10 @@ export interface SessionTerminalOptions {
   id: number
   /** Where it is drawn. Without a size, as in a hidden pane, it waits. */
   container: HTMLElement
+  /** Its name for screen readers. */
+  label: string
+  /** To read, select and copy only. Keys that move the focus go on doing it. */
+  readOnly: boolean
   /** Called when it attaches: whether no terminal ever attached to the session. */
   claimUnseen: () => boolean
   /** It is on the page and can take the focus. */
@@ -85,7 +89,8 @@ export class SessionTerminal {
 
     const terminal = new Terminal({
       ...appearance,
-      theme: themeFor({ focused: false, exited: false }),
+      theme: themeFor({ focused: false, exited: options.readOnly }),
+      disableStdin: options.readOnly,
       scrollback: 10000,
       // The Unicode versions are still a proposal in xterm.js.
       allowProposedApi: true,
@@ -118,16 +123,18 @@ export class SessionTerminal {
       },
       onCaughtUp: () => this.reportFocus()
     })
+    // One that only reads answers nothing either, which another terminal does.
+    const accepts = () => !options.readOnly && this.stream.acceptsInput
     // Before `onData`, which does not tell what is typed from what answers the history.
     terminal.onKey(({ key }) => this.hold(key))
     terminal.onData((data) => {
       // While the screen is behind, the mode may be of a program that is gone,
       // and the shell would show the report as typing.
       if (!this.stream.isCaughtUp && (data === FOCUS_IN || data === FOCUS_OUT)) return
-      if (this.stream.acceptsInput) api.input(id, data)
+      if (accepts()) api.input(id, data)
     })
     terminal.onBinary((data) => {
-      if (this.stream.acceptsInput) api.input(id, Uint8Array.from(data, (char) => char.charCodeAt(0)))
+      if (accepts()) api.input(id, Uint8Array.from(data, (char) => char.charCodeAt(0)))
     })
     // On a screen with another scale the cells change, but not the pane. xterm.js
     // draws again by then, already with the new cells.
@@ -148,8 +155,9 @@ export class SessionTerminal {
   update(state: { focused: boolean; exited: boolean; kind: SessionKind }): void {
     this.exited = state.exited
     this.kind = state.kind
-    this.terminal.options.disableStdin = state.exited
-    this.terminal.options.theme = themeFor(state)
+    const { readOnly } = this.options
+    this.terminal.options.disableStdin = state.exited || readOnly
+    this.terminal.options.theme = themeFor({ ...state, exited: state.exited || readOnly })
   }
 
   /** Another engine goes on with the session. The one before told the program that nobody was looking. */
@@ -178,9 +186,9 @@ export class SessionTerminal {
     // The size of a cell is measured once, when it opens.
     await loadFonts()
     if (this.disposed) return
-    const { container, onOpen } = this.options
+    const { container, label, onOpen } = this.options
     this.terminal.open(container)
-    this.terminal.textarea?.setAttribute('aria-label', 'Terminal')
+    this.terminal.textarea?.setAttribute('aria-label', label)
     this.loadWebgl()
     this.observer.observe(container)
     this.fit()
@@ -264,7 +272,8 @@ export class SessionTerminal {
       })
     ]
     this.stopOutput = () => stops.forEach((stop) => stop())
-    const unseen = this.options.claimUnseen()
+    // One that only reads leaves the questions of the program for another to answer.
+    const unseen = !this.options.readOnly && this.options.claimUnseen()
     const result = await api.attach(id)
     if (this.disposed) return
     if (result.ok) {
@@ -281,6 +290,7 @@ export class SessionTerminal {
   }
 
   private hold(key: string): void {
+    if (this.options.readOnly) return
     if (this.stopOutput && !this.stream.acceptsInput && !this.exited) this.held += key
   }
 
@@ -292,9 +302,11 @@ export class SessionTerminal {
 
   /** Whether xterm.js should go on with the key. Called for every event of it. */
   private handleKey(event: KeyboardEvent): boolean {
-    const { api } = this.options
+    const { api, readOnly } = this.options
+    // A program could want it, but here there is none to take it.
+    if (readOnly && event.key === 'Tab') return false
     const action = keymap(event, api.platform, this.terminal.hasSelection())
-    if (!action || (action.type === 'newline' && this.kind === 'shell')) return true
+    if (!action || (action.type === 'newline' && (this.kind === 'shell' || this.kind === 'service'))) return true
     if (event.type !== 'keydown') return false
     event.preventDefault()
     if (action.type === 'copy') api.copy(this.terminal.getSelection())
@@ -313,7 +325,7 @@ export class SessionTerminal {
   }
 
   private paste(text: string): void {
-    if (this.disposed || text === '') return
+    if (this.disposed || this.options.readOnly || text === '') return
     if (isTooLarge(text)) {
       this.options.onError('O texto é grande demais para colar. O limite é de 8 MB.')
       return

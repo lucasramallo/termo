@@ -1,10 +1,11 @@
 // What the search finds: sessions, projects and actions, the best results first.
 
-import type { Project, Session } from '../../../shared/api'
-import { exitLabel, folderHint, kindNames, kinds, shownKind, statusNames } from '../labels'
+import type { Project, Service, Session } from '../../../shared/api'
+import { exitLabel, folderHint, kindNames, kinds, serviceStatusNames, sessionNotes, shownKind, statusNames } from '../labels'
 import { agentSessions } from './attention'
+import { sessionOf } from './services'
 import type { ShortcutId } from './shortcuts'
-import type { State, Store } from './store'
+import { showsPanel, type State, type Store } from './store'
 
 export interface SearchItem {
   /** The same while what it opens exists. */
@@ -15,6 +16,8 @@ export interface SearchItem {
   /** What it finds beyond its name, as it is compared. */
   more: string
   session?: Session
+  /** With its session, if it has one. */
+  service?: Service
   project?: Project
   /** That does the same. */
   shortcut?: ShortcutId
@@ -26,7 +29,7 @@ export const plain = (text: string) => text.normalize('NFD').replaceAll(/\p{M}/g
 
 /** All there is to find, in the order it has without a text. */
 export function searchItems(state: State): SearchItem[] {
-  const { projects, sessions, layout, view } = state
+  const { projects, sessions, layout, view, services = null } = state
   const named = (project: Project) => {
     const hint = folderHint(project, projects)
     return hint === undefined ? project.name : `${project.name} (${hint})`
@@ -49,6 +52,27 @@ export function searchItems(state: State): SearchItem[] {
       more: plain([...about, agent ? statusNames[agent.status] : ''].join(' ')),
       session,
       run: (actions) => actions.showSession(id)
+    }
+  }
+
+  /** One that never started has no terminal to show, but its place in the Painel. */
+  const ofService = (service: Service): SearchItem => {
+    const session = sessionOf(sessions, service.id)
+    const project = projects.find(({ id }) => id === service.projectId)
+    const notes = session ? sessionNotes(session) : [serviceStatusNames.stopped]
+    const about = [kindNames.service, ...notes, project ? named(project) : ''].filter(Boolean)
+    return {
+      key: `service-${service.id}`,
+      name: service.name,
+      note: about.join(' · '),
+      more: plain([...about, service.command].join(' ')),
+      session,
+      service,
+      run: (actions) => {
+        if (session) return actions.showSession(session.id)
+        actions.showLog(service.id)
+        actions.focusTerminal()
+      }
     }
   }
 
@@ -83,9 +107,10 @@ export function searchItems(state: State): SearchItem[] {
 
   // By urgency, which starts with the ones that wait.
   const agents = agentSessions(sessions)
-  const others = sessions.filter((session) => !agents.includes(session))
+  const others = sessions.filter((session) => !agents.includes(session) && session.kind !== 'service')
   return [
     ...[...agents, ...others].map(ofSession),
+    ...(services ?? []).map(ofService),
     ...projects.map(ofProject),
     ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow(), { shortcut: 'toggle-now' })]),
     ...(current
@@ -97,6 +122,18 @@ export function searchItems(state: State): SearchItem[] {
             { note: `Ação · ${named(current)}`, shortcut: `new-${kind}` }
           )
         )
+      : []),
+    ...(current && services
+      ? [
+          action('new-service', 'Nova sessão: Serviço', (actions) => actions.openNewService(current.id), {
+            note: `Ação · ${named(current)}`
+          }),
+          view === 'project' && showsPanel(state)
+            ? action('terminals', 'Abrir Terminais', (actions) => actions.openTerminals(), { shortcut: 'toggle-panel' })
+            : action('panel', 'Abrir Painel', (actions) => actions.openPanel(), {
+                ...(view === 'project' && { shortcut: 'toggle-panel' })
+              })
+        ]
       : []),
     action('add-project', 'Adicionar projeto', (actions) => void actions.addProject()),
     action('shortcuts', 'Atalhos do teclado', (actions) => actions.openShortcuts(), { shortcut: 'shortcuts' })

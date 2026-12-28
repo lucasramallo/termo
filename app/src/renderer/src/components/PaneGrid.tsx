@@ -1,7 +1,7 @@
 import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useRef } from 'react'
 import type { Session } from '../../../shared/api'
 import { gridAreas, MAX_SPLIT, MIN_SPLIT, SPLIT_STEP } from '../state/panes'
-import { currentPanes, focusedPane, useStore } from '../state/store'
+import { currentPanes, focusedPane, loggedSession, showsPanes, useStore } from '../state/store'
 import { EmptyState } from './EmptyState'
 import { PaneFrame } from './PaneFrame'
 
@@ -24,6 +24,7 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
 
   const panes = currentPanes(state).flatMap((id) => state.sessions.find((session) => session.id === id) ?? [])
   const focused = focusedPane(state)
+  const inPanel = loggedSession(state)
   const { maximized } = state
   const { split } = state.layout
 
@@ -63,7 +64,8 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
         const next = panes[(index + 1) % panes.length]!
         return (
           <PaneFrame
-            key={id}
+            // A service that starts again goes on in the same pane, with another session.
+            key={session.serviceId != null ? `service ${session.serviceId}` : id}
             session={session}
             position={index + 1}
             count={panes.length}
@@ -78,7 +80,7 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
               if (dragged.current !== null && dragged.current !== id) actions.swapPanes(dragged.current, id)
             }}
           >
-            {renderTerminal(session, isFocused && state.view === 'project')}
+            {id !== inPanel && renderTerminal(session, isFocused && showsPanes(state))}
           </PaneFrame>
         )
       })}

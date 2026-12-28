@@ -1,8 +1,14 @@
 // Names shown for projects and sessions.
 
-import type { AgentStatus, Project, Session, SessionKind } from '../../shared/api'
+import type { AgentStatus, OpenKind, Project, Session, SessionKind } from '../../shared/api'
+import { type ServiceStatus, serviceStatus } from './state/services'
 
-export const kindNames: Record<SessionKind, string> = { claude: 'Claude Code', codex: 'Codex', shell: 'Terminal' }
+export const kindNames: Record<SessionKind, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  shell: 'Terminal',
+  service: 'Serviço'
+}
 
 export const statusNames: Record<AgentStatus, string> = {
   needs: 'Precisa de você',
@@ -12,11 +18,18 @@ export const statusNames: Record<AgentStatus, string> = {
   idle: 'Parado'
 }
 
+export const serviceStatusNames: Record<ServiceStatus, string> = {
+  running: 'Rodando',
+  stopping: 'Parando',
+  stopped: 'Parado',
+  failed: 'Falhou'
+}
+
 /** What runs in a session: a terminal is its agent while there is one. */
 export const shownKind = ({ kind, agent }: Session): SessionKind => agent?.name ?? kind
 
 /** In the order they are offered. */
-export const kinds: SessionKind[] = ['claude', 'codex', 'shell']
+export const kinds: OpenKind[] = ['claude', 'codex', 'shell']
 
 /** For a project that shares its name: the end of its path that sets it apart. */
 export function folderHint(project: Project, projects: Project[]): string | undefined {
@@ -37,6 +50,28 @@ export function exitLabel({ exitCode }: Session): string {
 
 export function exitDescription({ exitCode }: Session): string {
   return exitCode === null ? 'Encerrada' : `Encerrada, código ${exitCode}`
+}
+
+/** What there is to know of a session besides its title, in a few words. */
+export function sessionNotes(session: Session): string[] {
+  const { kind, agent, status, exitCode } = session
+  if (kind === 'service') {
+    const service = serviceStatus(session)
+    return [serviceStatusNames[service], service === 'failed' && exitCode !== null ? `código ${exitCode}` : ''].filter(Boolean)
+  }
+  return [agent ? statusNames[agent.status] : '', status === 'exited' ? exitDescription(session) : ''].filter(Boolean)
+}
+
+/** Of the CPU. */
+export const percentLabel = (percent: number): string => `${Math.round(percent)}%`
+
+const MB = 1024 * 1024
+const oneDecimal = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+
+export function memoryLabel(bytes: number): string {
+  // What would be written as 1024 MB.
+  if (bytes < 1023.5 * MB) return `${Math.round(bytes / MB)} MB`
+  return `${oneDecimal.format(bytes / (1024 * MB))} GB`
 }
 
 export const waitingLabel = (count: number): string =>

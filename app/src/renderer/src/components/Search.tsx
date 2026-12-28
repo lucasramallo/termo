@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { shownKind } from '../labels'
 import { find, type SearchItem, searchItems } from '../state/search'
+import { serviceStatus } from '../state/services'
 import { keysOf } from '../state/shortcuts'
 import { useStore, useStoreContext } from '../state/store'
 import { Icon, type IconName } from './Icon'
@@ -126,11 +127,14 @@ export function Search() {
 const actionIcons: Partial<Record<string, IconName>> = {
   'action-now': 'now',
   'action-add-project': 'folder',
-  'action-shortcuts': 'keyboard'
+  'action-shortcuts': 'keyboard',
+  'action-panel': 'panel',
+  'action-terminals': 'shell'
 }
 
-function Sign({ item: { session, project, key } }: { item: SearchItem }) {
+function Sign({ item: { session, service, project, key } }: { item: SearchItem }) {
   if (project) return <span className="swatch" style={{ color: project.color }} />
+  if (service) return <StatusGlyph status={serviceStatus(session)} size={15} />
   if (session?.agent) return <StatusGlyph status={session.agent.status} size={15} />
   if (session) return <Icon name={shownKind(session)} size={15} />
   return <Icon name={actionIcons[key] ?? 'plus'} size={15} />

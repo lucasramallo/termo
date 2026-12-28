@@ -19,6 +19,7 @@ describe('the dictionary of shortcuts', () => {
     Element.prototype.scrollIntoView = () => {}
     termo = new FakeTermo()
     termo.settings = { codexOwnProcess: true }
+    termo.services = []
     termo.projects = projectsIn({ api: null, web: null })
     termo.sessions = [session(1, 'api', { title: 'logs' })]
     termo.layout = { version: 1, projectId: 'api', open: ['api'], panes: { api: [1] }, split: 0.5 }
@@ -162,6 +163,14 @@ describe('the dictionary of shortcuts', () => {
       expect(Object.keys(shown())).not.toContain('Trocar de área')
       act(() => termo.emit({ event: 'project.added', data: project('novo', undefined, null) }))
       expect(shown()).toMatchObject({ 'Trocar de área': ['Ctrl', 'Shift', 'S'] })
+    })
+
+    it('does not have the one of the Painel with an engine that has no services', async () => {
+      termo.services = undefined
+      await start()
+      pressKey()
+      expect(rows()).toHaveLength(shortcuts.length - 1)
+      expect(Object.keys(shown())).not.toContain('Alternar entre Terminais e Painel')
     })
 
     it('has the keys of Linux and Windows', async () => {

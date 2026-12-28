@@ -22,9 +22,12 @@ export function ShortcutsDialog() {
   const { api, actions } = useStoreContext()
   const id = useId()
   const [query, setQuery] = useState('')
-  // Without areas, their key does nothing.
+  // Without areas, or without services, their key does nothing.
   const hasAreas = useSelector(({ projects }) => knowsAreas(projects))
-  const available = shortcuts.filter(({ action }) => hasAreas || action !== 'areas')
+  const hasServices = useSelector(({ services }) => services !== null)
+  const available = shortcuts.filter(
+    ({ action }) => (hasAreas || action !== 'areas') && (hasServices || action !== 'toggle-panel')
+  )
   const found = findShortcuts(query, api.platform, available)
   const list = useRef<HTMLDivElement>(null)
 

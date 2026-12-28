@@ -15,6 +15,7 @@ import type {
   Project,
   Replay,
   Result,
+  Service,
   Session,
   Settings,
   TermoApi,
@@ -32,6 +33,14 @@ export const project = (id: string, path = `/work/${id}`, area?: string | null):
   path,
   color: '#4f9dff',
   ...(area !== undefined && { area })
+})
+
+export const service = (id: string, projectId: string, more: Partial<Service> = {}): Service => ({
+  id,
+  projectId,
+  name: id,
+  command: `npm run ${id}`,
+  ...more
 })
 
 /** One for each name, in its area. */
@@ -52,6 +61,10 @@ export const session = (id: number, projectId: string, more: Partial<Session> = 
   ...more
 })
 
+/** The session of a service. */
+export const serviceSession = (id: number, of: Service, more: Partial<Session> = {}): Session =>
+  session(id, of.projectId, { kind: 'service', title: of.name, serviceId: of.id, stopping: false, stopped: false, ...more })
+
 /** What a session has with an agent in it. */
 export const withAgent = (status: AgentStatus, more: Partial<Agent> = {}): Pick<Session, 'agent'> => ({
   agent: { name: 'claude', status, since: 1, detail: null, ...more }
@@ -64,6 +77,10 @@ export class FakeTermo implements TermoApi {
   layout: Layout | null = null
   /** Without them, it is an engine from before the update. */
   settings: Settings | undefined
+  /** Without them, it is one from before there were services. */
+  services: Service[] | undefined
+  /** What a start or a stop waits for, as those of a real engine do. */
+  held: Promise<void> | undefined
   /** What asking for them answers. */
   plugins: PluginStates = { claude: 'absent', codex: 'absent' }
   codex: CodexLimits = { status: 'unread', limits: null }
@@ -122,7 +139,8 @@ export class FakeTermo implements TermoApi {
       (): EngineSnapshot => ({
         projects: [...this.projects],
         sessions: [...this.sessions],
-        ...(this.settings && { settings: this.settings })
+        ...(this.settings && { settings: this.settings }),
+        ...(this.services && { services: [...this.services] })
       })
     )
   }
@@ -155,6 +173,9 @@ export class FakeTermo implements TermoApi {
   removeProject(id: string) {
     return this.answer('removeProject', [id], () => {
       for (const { id: ended } of this.sessions.filter(({ projectId }) => projectId === id)) this.drop(ended)
+      if (this.services?.some(({ projectId }) => projectId === id)) {
+        this.changeServices(this.services.filter(({ projectId }) => projectId !== id))
+      }
       this.projects = this.projects.filter((project) => project.id !== id)
       this.emit({ event: 'project.removed', data: { id } })
     })
@@ -177,6 +198,91 @@ export class FakeTermo implements TermoApi {
 
   closeSession(id: number) {
     return this.answer('closeSession', [id], () => this.drop(id))
+  }
+
+  addService(params: Parameters<TermoApi['addService']>[0]) {
+    return this.answer('addService', [params], () => {
+      const added: Service = { id: `service-${(this.services?.length ?? 0) + 1}`, ...params }
+      this.changeServices([...(this.services ?? []), added])
+      return added
+    })
+  }
+
+  updateService(params: Parameters<TermoApi['updateService']>[0]) {
+    return this.answer('updateService', [params], () => {
+      const changed = { ...this.services!.find(({ id }) => id === params.id)!, ...params }
+      this.changeServices(this.services!.map((service) => (service.id === params.id ? changed : service)))
+      const session = this.sessionOf(params.id)
+      if (session) this.update(session.id, { title: params.name })
+      return changed
+    })
+  }
+
+  removeService(id: string) {
+    return this.answer('removeService', [id], () => {
+      const session = this.sessionOf(id)
+      if (session) this.drop(session.id)
+      this.changeServices(this.services!.filter((service) => service.id !== id))
+    })
+  }
+
+  startService(params: Parameters<TermoApi['startService']>[0]) {
+    return this.launch('startService', params)
+  }
+
+  restartService(params: Parameters<TermoApi['restartService']>[0]) {
+    return this.launch('restartService', params)
+  }
+
+  /** It goes on until `end`. */
+  stopService(id: string) {
+    return this.answer('stopService', [id], () => {
+      const session = this.sessionOf(id)
+      if (session?.status === 'running') this.update(session.id, { stopping: true })
+    })
+  }
+
+  watchMonitor(on: boolean) {
+    return this.answer('watchMonitor', [on], () => undefined)
+  }
+
+  sessionOf(serviceId: string): Session | undefined {
+    return this.sessions.find((session) => session.serviceId === serviceId)
+  }
+
+  /** Its program ends. Well, or because it was asked to, if `stopped`. */
+  end(serviceId: string, stopped: boolean, exitCode: number | null = stopped ? 0 : 1): void {
+    this.update(this.sessionOf(serviceId)!.id, { status: 'exited', stopping: false, stopped, exitCode })
+  }
+
+  private async launch(name: 'startService' | 'restartService', params: { id: string }): Promise<Result<Session>> {
+    const refused = this.errors[name] !== undefined
+    const { held } = this
+    // The call is known at once, and what it does only later.
+    if (held) {
+      this.calls.push([name, params])
+      await held
+      if (refused) return failed(this.errors[name]!, this.codes[name])
+      return ok(this.replace(params.id))
+    }
+    return this.answer(name, [params], () => this.replace(params.id))
+  }
+
+  private replace(id: string): Session {
+    const old = this.sessionOf(id)
+    const next = Math.max(0, ...this.sessions.map((other) => other.id)) + 1
+    // It ends before it is gone.
+    if (old?.status === 'running') this.end(id, true)
+    if (old) this.drop(old.id)
+    const created = serviceSession(next, this.services!.find((service) => service.id === id)!)
+    this.sessions.push(created)
+    this.emit({ event: 'session.created', data: created })
+    return created
+  }
+
+  private changeServices(services: Service[]): void {
+    this.services = services
+    this.emit({ event: 'services.updated', data: { services } })
   }
 
   setSettings(settings: Settings) {

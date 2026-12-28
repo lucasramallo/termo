@@ -53,6 +53,9 @@ export class EngineMirror {
       case 'limits.updated':
         this.known = { ...known, limits: data.limits }
         break
+      case 'services.updated':
+        this.known = { ...known, services: data.services }
+        break
     }
   }
 
@@ -70,6 +73,10 @@ export class EngineMirror {
     }
     if (!same(known.projects, now.projects)) {
       events.push({ event: 'projects.updated', data: { projects: now.projects } })
+    }
+    // Before the sessions that they have.
+    if (now.services && !same(known.services, now.services)) {
+      events.push({ event: 'services.updated', data: { services: now.services } })
     }
     for (const session of now.sessions) {
       const before = known.sessions.find(({ id }) => id === session.id)

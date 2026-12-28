@@ -9,10 +9,14 @@ import type {
   DaemonEvent,
   EngineSnapshot,
   LimitWindow,
+  MonitorSample,
+  OpenKind,
   Project,
+  Service,
   Session,
   SessionKind,
-  Settings
+  Settings,
+  Usage
 } from './protocol'
 
 export type {
@@ -23,10 +27,14 @@ export type {
   DaemonEvent,
   EngineSnapshot,
   LimitWindow,
+  MonitorSample,
+  OpenKind,
   Project,
+  Service,
   Session,
   SessionKind,
-  Settings
+  Settings,
+  Usage
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string }
@@ -135,9 +143,26 @@ export interface TermoApi {
   removeProject(id: string): Promise<Result<void>>
   /** Only for an engine that has areas. */
   setArea(change: AreaChange): Promise<Result<void>>
-  createSession(p: { projectId: string; kind: SessionKind; cols: number; rows: number }): Promise<Result<Session>>
+  createSession(p: { projectId: string; kind: OpenKind; cols: number; rows: number }): Promise<Result<Session>>
   renameSession(id: number, title: string): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
+  /** It does not start by itself. */
+  addService(p: { projectId: string; name: string; command: string }): Promise<Result<Service>>
+  /** The command is for the next time that it starts. */
+  updateService(p: { id: string; name: string; command: string }): Promise<Result<Service>>
+  /** Refused while it runs. */
+  removeService(id: string): Promise<Result<void>>
+  /**
+   * The value is the session that it has from then on, in the place of the one
+   * that ended, if any. The code is `service_stopped` if a stop came first.
+   */
+  startService(p: { id: string; cols: number; rows: number }): Promise<Result<Session>>
+  /** The same, after it ends, which may take more than 10 s. */
+  restartService(p: { id: string; cols: number; rows: number }): Promise<Result<Session>>
+  /** Answered before it ends. */
+  stopService(id: string): Promise<Result<void>>
+  /** To get `monitor.sample`, also from the engines to come, until it is turned off. */
+  watchMonitor(on: boolean): Promise<Result<void>>
   setSettings(settings: Settings): Promise<Result<Settings>>
   /** Runs commands of both agents, each in a login shell: not to be called all the time. */
   pluginStates(): Promise<Result<PluginStates>>
@@ -188,6 +213,13 @@ export const channels = {
   createSession: 'termo:create-session',
   renameSession: 'termo:rename-session',
   closeSession: 'termo:close-session',
+  addService: 'termo:add-service',
+  updateService: 'termo:update-service',
+  removeService: 'termo:remove-service',
+  startService: 'termo:start-service',
+  restartService: 'termo:restart-service',
+  stopService: 'termo:stop-service',
+  watchMonitor: 'termo:watch-monitor',
   attach: 'termo:attach',
   loadLayout: 'termo:load-layout',
   paste: 'termo:paste',
