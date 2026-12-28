@@ -303,7 +303,8 @@ fn what_is_registered_needs_no_authorization() {
     assert_eq!(
         item["previous"],
         json!({
-            "command": "echo $$ >pid; sleep 1000", "folder": sandbox.path("work"), "port": null, "needs": [],
+            "command": "echo $$ >pid; sleep 1000", "folder": sandbox.path("work"), "port": null, "files": [],
+            "needs": [],
         })
     );
     assert_eq!(wait_line(&sandbox, "pid"), first);
@@ -471,7 +472,8 @@ fn a_request_tells_what_else_starts_and_what_needs_what() {
         (&json!("changed"), &json!(false))
     );
     let previous = json!({
-        "command": "sleep 1000", "folder": sandbox.path("work"), "port": null, "needs": ["one"],
+        "command": "sleep 1000", "folder": sandbox.path("work"), "port": null, "files": [],
+        "needs": ["one"],
     });
     assert_eq!(web["previous"], previous);
 
@@ -762,6 +764,71 @@ fn an_environment_is_asked_for_at_once() {
     });
     assert!(caller.err(&["restart", "alone"], "").contains("authorize"));
     assert_eq!(caller.ok(&["stop", "alone"])["state"], "stopped");
+}
+
+#[test]
+fn other_files_correct_a_container_that_was_not_found() {
+    let sandbox = Sandbox::new();
+    let docker = FakeDocker::new(&sandbox);
+    let _engine = sandbox.start_with(&[RETRY]);
+    let mut client = sandbox.client();
+    let work = sandbox.path("work");
+    let project = client.add_project(&work);
+    turn(&mut client, true);
+    let session = client.create(&project, "shell");
+    let caller = Caller::new(&sandbox, &mut client, session);
+    // It runs since before, from both files.
+    let db = container("db", 'a', &work, "running");
+    docker.define("db", &db);
+    docker.set(&[db]);
+    let files = ["compose.yaml", "more.yaml"].map(|name| work.join(name));
+    for file in &files {
+        fs::write(file, "").unwrap();
+    }
+    let request = |files: &[PathBuf]| {
+        json!({
+            "environment": "Shop",
+            "containers": [{"name": "db", "folder": work, "files": files}],
+            "services": [
+                {"name": "api", "folder": work, "command": "sleep 1000", "needs": ["db"]},
+            ],
+        })
+    };
+    let sent = caller.apply(&request(&files[..1]));
+    let asked = wait_request(&mut client, &Value::Null);
+    reply(&mut client, &asked, true);
+    let told = answer(sent);
+    assert_eq!(told["items"][0]["state"], "failed");
+    let detail = "The container of db was created with other Compose files.";
+    assert_eq!(told["items"][0]["detail"], detail);
+
+    let sent = caller.apply(&request(&files));
+    let asked = wait_request(&mut client, &asked["id"]);
+    // The person sees what it was.
+    let item = &asked["items"][0];
+    assert_eq!(item["change"], "changed");
+    assert_eq!(item["files"], json!(files));
+    assert_eq!(item["previous"]["files"], json!(files[..1]));
+    assert_eq!(asked["others"], json!([]));
+    reply(&mut client, &asked, true);
+    let told = answer(sent);
+    for item in told["items"].as_array().unwrap() {
+        assert_eq!(item["state"], "ready", "{told}");
+    }
+    let state = client.ok("state", json!({}));
+    let items = state["environments"][0]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["key"], "db");
+    assert_eq!(items[0]["files"], json!(files));
+    assert_eq!(items[1]["needs"], json!(["db"]));
+
+    // One that is there is another one, and stays.
+    let sent = caller.apply(&request(&files[..1]));
+    let asked = wait_request(&mut client, &asked["id"]);
+    assert_eq!(asked["items"][0]["change"], "new");
+    assert_eq!(asked["others"][0]["files"], json!(files));
+    reply(&mut client, &asked, false);
+    answer(sent);
 }
 
 #[test]

@@ -173,7 +173,7 @@ export interface RequestedItem {
   needs: string[]
   change: RequestChange
   /** Of one that changes. */
-  previous?: { command: string | null; folder: string; port: number | null; needs: string[] }
+  previous?: { command: string | null; folder: string; port: number | null; files: string[]; needs: string[] }
   /** It is running, and is stopped to start with what changed. */
   restarts: boolean
 }

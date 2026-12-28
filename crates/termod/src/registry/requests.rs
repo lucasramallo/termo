@@ -374,6 +374,7 @@ impl State {
                     command: Some(old.command.clone()),
                     folder: full_folder(&built.projects, old),
                     port: old.port,
+                    files: Vec::new(),
                     needs: Vec::new(),
                 };
                 built.replaced.insert(old.id.clone());
@@ -467,6 +468,27 @@ impl State {
                 }
                 continue;
             }
+            let mut items = new.items.iter_mut();
+            let wrong = items.find(|known| {
+                let mut targets = built.targets.iter();
+                self.is_corrected_by(&known.target, target)
+                    && !targets.any(|(_, other)| self.is_same(&known.target, other))
+            });
+            if let Some(known) = wrong {
+                if let ItemTarget::Container { folder, files, .. } = &known.target {
+                    shown.change = Change::Changed;
+                    shown.previous = Some(PreviousItem {
+                        command: None,
+                        folder: folder.clone(),
+                        port: None,
+                        files: files.clone(),
+                        needs: Vec::new(),
+                    });
+                }
+                known.target = target.clone();
+                keys.insert(&item.name, known.key.clone());
+                continue;
+            }
             let is_used = |key: &str| new.items.iter().any(|item| item.key == key);
             let mut key = item.name.clone();
             let mut number = 2;
@@ -525,6 +547,7 @@ impl State {
                     command: shown.command.clone(),
                     folder: shown.folder.clone(),
                     port: shown.port,
+                    files: shown.files.clone(),
                     needs: Vec::new(),
                 });
             }

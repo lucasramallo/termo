@@ -232,7 +232,7 @@ function Item({ item }: { item: RequestedItem }) {
             {portText(port)}
           </Fact>
         )}
-        {type === 'container' && <Files files={files} />}
+        {type === 'container' && <Files files={files} before={previous?.files} />}
         {(needs.length > 0 || waitedFor.length > 0) && (
           <Fact name="Espera por" before={!isSameList(waitedFor, needs) && <Needs names={waitedFor} />}>
             <Needs names={needs} />
@@ -248,16 +248,18 @@ const isSameList = (a: string[], b: string[]) => a.length === b.length && a.ever
 const Needs = ({ names }: { names: string[] }) =>
   names.length === 0 ? 'Nada' : <Verbatim text={names.join(', ')} className="plain" />
 
-function Files({ files }: { files: string[] }) {
+/** In their order, which matters to Compose. */
+function Files({ files, before = files }: { files: string[]; before?: string[] }) {
+  const isSame = before.length === files.length && before.every((file, index) => file === files[index])
   return (
-    <Fact name="Arquivos do Compose">
-      {files.length === 0 && 'Os que o Compose lê sozinho nesta pasta'}
-      {files.map((file) => (
-        <Verbatim key={file} text={file} />
-      ))}
+    <Fact name="Arquivos do Compose" before={!isSame && <FileNames files={before} />}>
+      <FileNames files={files} />
     </Fact>
   )
 }
+
+const FileNames = ({ files }: { files: string[] }) =>
+  files.length === 0 ? 'Os que o Compose lê sozinho nesta pasta' : files.map((file) => <Verbatim key={file} text={file} />)
 
 /** Something of the item, and what it was if it changes. */
 function Fact({ name, before, children }: { name: string; before?: ReactNode; children: ReactNode }) {

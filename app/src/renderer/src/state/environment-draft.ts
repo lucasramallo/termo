@@ -60,8 +60,11 @@ export function choicesOf(
   for (const item of environment?.items ?? []) {
     if (item.type !== 'container') continue
     const { type, folder, files, service } = item
-    const group = `Contêineres de ${folder.split('/').findLast(Boolean) ?? folder}`
-    add({ type, folder, files, service }, { name: service, group, about: folder })
+    const place = `Contêineres de ${folder.split('/').findLast(Boolean) ?? folder}`
+    // Beside the one that exists, it would look the same.
+    const hasOther = containers.some((other) => other.folder === folder && other.service === service)
+    const group = hasOther ? `${place}, com outros arquivos do Compose` : place
+    add({ type, folder, files, service }, { name: service, group, about: [folder, ...files].join('\n') })
   }
   return [...choices.values()]
 }

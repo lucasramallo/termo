@@ -94,4 +94,13 @@ describe('the draft', () => {
     expect(environmentProblem('Loja', 51)).toBe('Um ambiente pode ter até 50 itens.')
     expect(environmentProblem('á'.repeat(40), 50)).toBeNull()
   })
+
+  it('tells apart one with other files from the container that exists', () => {
+    const wrong = { key: 'wrong', needs: [], type: 'container' as const, folder: db.folder, files: ['/other.yaml'], service: db.service }
+    const found = choices([db], { id: 'e', name: 'E', items: [wrong] })
+    const other = found.find(({ target }) => target.type === 'container' && target.files[0] === '/other.yaml')!
+    expect(other.group).toMatch(/, com outros arquivos do Compose$/)
+    expect(other.about).toContain('/other.yaml')
+    expect(found.filter(({ name }) => name === db.service)).toHaveLength(2)
+  })
 })

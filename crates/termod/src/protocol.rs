@@ -311,6 +311,8 @@ pub struct PreviousItem {
     pub command: Option<String>,
     pub folder: String,
     pub port: Option<u16>,
+    /// Of a container.
+    pub files: Vec<String>,
     /// In the environment of the request. None if it was not there.
     pub needs: Vec<String>,
 }

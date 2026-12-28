@@ -34,7 +34,7 @@ describe('what an agent asks to start', () => {
       change: 'changed',
       restarts: true,
       command: 'npm run worker -- --all',
-      previous: { command: 'npm run worker', folder: '/work/loja', port: 4000, needs: [] }
+      previous: { command: 'npm run worker', folder: '/work/loja', port: 4000, files: [], needs: [] }
     }),
     requestedItem('web', { change: 'same' })
   ]
@@ -207,7 +207,7 @@ describe('what an agent asks to start', () => {
   })
 
   it('shows what one waited for before', async () => {
-    const previous = { command: 'npm run api', folder: '/work/loja', port: null }
+    const previous = { command: 'npm run api', folder: '/work/loja', port: null, files: [] }
     const changed = (needs: string[], before: string[]) =>
       requestedItem('api', { change: 'changed', needs, previous: { ...previous, needs: before } })
     await open({ ...request, items: [changed(['db', 'fila'], ['db'])] })
@@ -219,6 +219,15 @@ describe('what an agent asks to start', () => {
     expect(item('api').textContent).toMatch(/Espera por ?db ?Antes ?Nada/)
     act(() => termo.setRequests([{ ...request, items: [changed(['db'], ['db'])] }]))
     expect(item('api').textContent).not.toContain('Antes')
+  })
+
+  it('shows the files of Compose that it had before', async () => {
+    const previous = { command: null, folder: '/work/loja', port: null, files: ['/work/loja/a.yaml'], needs: [] }
+    const db = { type: 'container', command: null, change: 'changed', previous } as const
+    await open({ ...request, items: [requestedItem('db', { ...db, files: ['/work/loja/a.yaml', '/work/loja/b.yaml'] })] })
+    expect(item('db').textContent).toMatch(/a\.yaml.*b\.yaml.*Antes ?\/work\/loja\/a\.yaml$/)
+    act(() => termo.setRequests([{ ...request, items: [requestedItem('db', { ...db, files: previous.files })] }]))
+    expect(item('db').textContent).not.toContain('Antes')
   })
 
   describe('is answered', () => {

@@ -396,6 +396,21 @@ impl State {
         ours.first().copied()
     }
 
+    /// Whether `new` is the same service of Compose with the right files: nothing
+    /// was ever found with those of `old`.
+    pub(super) fn is_corrected_by(&self, old: &ItemTarget, new: &ItemTarget) -> bool {
+        let real = |target: &ItemTarget| match target {
+            ItemTarget::Container {
+                folder,
+                files,
+                service,
+            } => Some((self.place(folder, files).place, service.clone())),
+            ItemTarget::Service { .. } => None,
+        };
+        let known = real(old);
+        known.is_some() && known == real(new) && self.found(old).is_none()
+    }
+
     pub(super) fn is_same(&self, a: &ItemTarget, b: &ItemTarget) -> bool {
         if a == b {
             return true;
