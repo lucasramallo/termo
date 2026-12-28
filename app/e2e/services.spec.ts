@@ -135,6 +135,7 @@ test('types nothing in the terminals behind the Painel, nor in the log', async (
   await termo.pressAtOnce('L', ['a', 'b', 'Enter'])
   await expect(panel(termo)).toBeFocused()
   await addService(termo, 'eco', 'exec cat -v > service-typed')
+  await termo.expectFile('service-typed', '')
   await log(termo).locator('textarea').focus()
   await page.keyboard.type('nada')
   await page.keyboard.press('Enter')
