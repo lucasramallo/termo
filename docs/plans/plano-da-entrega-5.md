@@ -105,12 +105,14 @@ type ItemState = 'stopped' | 'waiting' | 'starting' | 'ready' | 'failed' | 'bloc
 | `environment.remove` | `{id}`; os serviços ficam |
 | `environment.start`, `environment.stop` | `{id}`; responde ao aceitar |
 | campo `environments` de `state`, evento `environments.updated` | A lista completa |
-| evento `environment.progress` | `{id, items: {key, state, detail}[]}`; também no `state` |
+| evento `environment.progress`, campo `environmentProgress` de `state` | `{id, phase: 'idle' \| 'starting' \| 'stopping', items: {key, state, detail, code?}[]}` |
 
 - Um contêiner sobe com `docker compose up -d --no-deps --no-recreate` e para com `docker compose stop`.
 - Antes de iniciar, confere as portas esperadas. Ocupada: o item falha com `port_in_use` e o nome do programa, se der para saber.
 - Pronto, falha em 60 s e ordem de parada: como no design. Parar durante o início cancela o que falta.
 - Salvo em `environments.json`.
+- Um ambiente está em uso desde que alguém o inicia até pedir para parar, enquanto algo dele roda.
+- Um contêiner parado que já existe sobe com `docker start`, e não com o Compose.
 
 ### Pedidos do agent
 
@@ -156,15 +158,15 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 3: ambientes no motor
 
-- [ ] Cadastro, validação e gravação.
-- [ ] Início por dependência, prontidão, porta ocupada, falha, cancelamento e parada em ordem inversa.
-- [ ] Item em dois ambientes. Serviço removido sai dos ambientes.
-- [ ] A troca do motor no meio de um início.
+- [x] Cadastro, validação e gravação.
+- [x] Início por dependência, prontidão, porta ocupada, falha, cancelamento e parada em ordem inversa.
+- [x] Item em dois ambientes. Serviço removido sai dos ambientes.
+- [x] A troca do motor no meio de um início.
 
 ## Tarefa 4: contêineres e configuração na janela
 
-- [ ] "Serviços automáticos" em Configurações, com o que ela faz.
-- [ ] Contêineres no Painel e no Monitor, com logs e ações.
+- [x] "Serviços automáticos" em Configurações, com o que ela faz.
+- [x] Contêineres no Painel e no Monitor, com logs e ações.
 
 ## Tarefa 5: pedidos do agent e detecção no motor
 
