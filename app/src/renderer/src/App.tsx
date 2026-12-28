@@ -23,8 +23,8 @@ import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
 import { showsPanel, showsPanes, type Store, StoreContext, useStore } from './state/store'
 import { servicesOf, sessionOf } from './state/services'
-import { environmentsWith } from './state/environments'
-import { leavesLabel, updateQuestion } from './labels'
+import { environmentsWith, viewsOf } from './state/environments'
+import { leavesLabel, removeItemQuestion, updateQuestion } from './labels'
 import { type Action, keymap } from './terminal/keymap'
 import { TerminalView } from './terminal/TerminalView'
 
@@ -262,6 +262,23 @@ function Dialogs() {
           message={`Excluir o ambiente ${name}? Os serviços e os contêineres dele ficam, e o que está rodando continua rodando.`}
           confirm="Excluir"
           onConfirm={() => void actions.removeEnvironment(dialog.id)}
+          onCancel={actions.dismissDialog}
+        />
+      )
+    }
+    case 'remove-item': {
+      const environment = state.environments?.find(({ id }) => id === dialog.id)
+      const views = environment ? viewsOf(state, environment) : []
+      const item = views.find(({ key }) => key === dialog.key)
+      if (!environment || !item) return null
+      const waiting = environment.items.flatMap(({ key, needs }) =>
+        needs.includes(dialog.key) ? views.filter((view) => view.key === key).map(({ name }) => name) : []
+      )
+      return (
+        <ConfirmDialog
+          message={removeItemQuestion(environment.name, item, waiting)}
+          confirm="Remover"
+          onConfirm={() => void actions.removeItem(dialog.id, dialog.key)}
           onCancel={actions.dismissDialog}
         />
       )

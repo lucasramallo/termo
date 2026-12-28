@@ -61,6 +61,8 @@ case "$1" in
       echo " Image $service Pulled" >&2
     fi
     [ ! -e "fail-$service" ] || fail "fail-$service"
+    # One that is there is left as it is.
+    if grep -qF "service\\":\\"$service\\"" containers; then exit; fi
     [ -e "up-$service" ] || { echo "no such service: $service" >&2; exit 1; }
     lock
     cat "up-$service" >>containers
@@ -79,6 +81,8 @@ export interface FakeContainer {
   service: string
   /** Of the Compose file. */
   folder: string
+  /** Whole paths, for others than `compose.yaml`. */
+  files?: string[]
   composeProject?: string
   status?: 'running' | 'exited' | 'restarting' | 'paused'
   exitCode?: number
@@ -125,7 +129,7 @@ export class FakeDocker {
   private linesOf(containers: FakeContainer[], first: number): string[] {
     containers.forEach(({ service, log = `${service} pronto` }, index) => this.write(`log-${idOf(index + first)}`, `${log}\n`))
     return containers.map((each, index) => {
-      const { service, folder, composeProject = 'infra', status = 'running', exitCode = 0, health, port } = each
+      const { service, folder, files = [join(folder, 'compose.yaml')], composeProject = 'infra', status = 'running', exitCode = 0, health, port } = each
       const line = JSON.stringify({
         id: idOf(index + first),
         created: '2026-12-21T21:19:12.77019515Z',
@@ -136,7 +140,7 @@ export class FakeDocker {
           'com.docker.compose.container-number': '1',
           'com.docker.compose.oneoff': 'False',
           'com.docker.compose.project.working_dir': folder,
-          'com.docker.compose.project.config_files': join(folder, 'compose.yaml')
+          'com.docker.compose.project.config_files': files.join(',')
         },
         ports: port === undefined ? {} : { '5432/tcp': [{ HostIp: '0.0.0.0', HostPort: String(port) }] }
       })

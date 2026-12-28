@@ -5,7 +5,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 import { environmentLabel, listLabel } from '../labels'
 import { type EnvironmentView, environmentState, type ItemView } from '../state/environments'
 import { sessionOf } from '../state/services'
-import { useStore } from '../state/store'
+import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
 import { MenuButton } from './MenuButton'
 import { ContainerRow, type Control, MissingRow, ServiceRow, useControl } from './Services'
@@ -97,6 +97,11 @@ export function EnvironmentHeader({ view }: { view: EnvironmentView }) {
           {environmentLabel(now)}
         </span>
       </div>
+      {!now.busy && !isAsked && !now.canStop && (
+        <button className="quiet" aria-label={`Excluir o ambiente ${name}`} onClick={() => actions.requestRemoveEnvironment(id)}>
+          Excluir
+        </button>
+      )}
       {(now.canStart || asked === 'start') && !isStarting && <AllButton name={name} control={start} />}
       {(now.canStop || now.status === 'stopping') && (isStarting || asked !== 'start') && (
         <AllButton name={name} control={stop} />
@@ -110,7 +115,7 @@ export function EnvironmentHeader({ view }: { view: EnvironmentView }) {
           icon="more"
           items={[
             { label: 'Editar', run: () => actions.openEnvironment(id) },
-            { label: 'Excluir', run: () => actions.requestRemoveEnvironment(id) }
+            { label: 'Excluir ambiente', run: () => actions.requestRemoveEnvironment(id) }
           ]}
         />
       )}
@@ -135,13 +140,27 @@ const advice: Partial<Record<string, string>> = {
 
 /** Why something did not start, with room to say it. What only waited for that comes together. */
 export function EnvironmentProblems({ view }: { view: EnvironmentView }) {
-  const { failed, blocked } = environmentState(view)
+  const { actions } = useStoreContext()
+  const { failed, blocked, busy } = environmentState(view)
   if (failed.length + blocked.length === 0) return null
   return (
     <ul className="environment-problems" aria-label={`Problemas do ambiente ${view.environment.name}`}>
-      {failed.map(({ key, name, progress }) => (
+      {failed.map(({ key, name, progress, container, target }) => (
         <li key={key}>
           <strong>{name}</strong> {progress?.detail ?? 'Falhou.'} {advice[progress?.code ?? '']}
+          {/* With nothing to start or stop by itself, this is the way out. */}
+          {container === undefined && target.type === 'container' && !busy && (
+            <>
+              {' '}
+              <button
+                className="environment-remove"
+                aria-label={`Remover ${name} do ambiente ${view.environment.name}`}
+                onClick={() => actions.requestRemoveItem(view.environment.id, key)}
+              >
+                Remover do ambiente
+              </button>
+            </>
+          )}
         </li>
       ))}
       {blocked.length > 0 && failed.length > 0 && (

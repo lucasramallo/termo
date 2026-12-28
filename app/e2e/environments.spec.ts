@@ -67,12 +67,12 @@ const serviceItem = ({ id, name }: Service, ...needs: string[]): EnvironmentItem
   type: 'service',
   serviceId: id
 })
-const containerItem = (folder: string, service: string, ...needs: string[]): EnvironmentItem => ({
+const containerItem = (folder: string, service: string, ...needs: string[]) => ({
   key: service,
   needs,
-  type: 'container',
+  type: 'container' as const,
   folder,
-  files: [],
+  files: [] as string[],
   service
 })
 
@@ -147,7 +147,7 @@ test('creates one, starts it in order, stops it and deletes it', async ({ termo 
 
   // What is running stays so without the environment.
   await group(termo).getByRole('button', { name: 'Mais ações do ambiente Loja' }).click()
-  await page.getByRole('menuitem', { name: 'Excluir' }).click()
+  await page.getByRole('menuitem', { name: 'Excluir ambiente' }).click()
   await expect(page.getByRole('dialog')).toContainText('o que está rodando continua rodando')
   await page.keyboard.press('Escape')
   await pressService(group(termo).getByRole('button', { name: 'Parar tudo: Loja' }), () =>
@@ -155,7 +155,7 @@ test('creates one, starts it in order, stops it and deletes it', async ({ termo 
   )
   expect(docker.calls('stop').length + docker.calls('compose').filter((call) => call.includes(' stop ')).length).toBe(1)
   await group(termo).getByRole('button', { name: 'Mais ações do ambiente Loja' }).click()
-  await page.getByRole('menuitem', { name: 'Excluir' }).click()
+  await page.getByRole('menuitem', { name: 'Excluir ambiente' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Excluir' }).click()
   await expect(group(termo)).toHaveCount(0)
   await expect(api).toBeVisible()
@@ -178,7 +178,7 @@ test('says what went wrong, what waited for it, and starts only what is missing'
     serviceItem(site, 'api')
   ])
   await openPanel(termo)
-  await expect(row(termo, 'db').getByRole('button')).toHaveCount(0)
+  await expect(row(termo, 'db').getByRole('button', { name: /^(Iniciar|Parar)/ })).toHaveCount(0)
   const other = await listen(port)
   await group(termo).getByRole('button', { name: 'Iniciar tudo: Loja' }).click()
   await expect(row(termo, 'db')).toContainText('Baixando a imagem.')
@@ -202,6 +202,56 @@ test('says what went wrong, what waited for it, and starts only what is missing'
   await expect(group(termo).locator('.environment-state')).toHaveText('Rodando')
   expect(docker.ups()).toHaveLength(1)
   await expect(page.getByRole('button', { name: 'Monitor', exact: true })).toBeVisible()
+})
+
+test('takes out in the Monitor what cannot start, and then the environment', async ({ termo }) => {
+  const { docker, page } = termo
+  await termo.addProject()
+  const files = ['compose.yaml', 'more.yaml'].map((name) => termo.file(name))
+  for (const file of files) writeFileSync(file, 'services: {}\n')
+  docker.set([{ service: 'db', folder: termo.project, files }])
+  const api = await addService(termo, 'projeto', 'api', 'exec sleep 600')
+  const db = containerItem(termo.project, 'db')
+  await setEnvironment(termo, 'Loja', [
+    { ...db, files: files.slice(0, 1) },
+    { ...db, key: 'db-2', files },
+    serviceItem(api, 'db-2')
+  ])
+  await page.getByRole('button', { name: 'Monitor', exact: true }).click()
+  const table = page.getByRole('region', { name: 'Serviços' })
+  const names = table.locator('.environment-lines .service-name')
+  await expect(names).toHaveText(['db', 'db', 'api'])
+  await table.getByRole('button', { name: /^Iniciar .*: Loja$/ }).click()
+  const problems = table.getByRole('list', { name: 'Problemas do ambiente Loja' })
+  await expect(problems).toContainText('foi criado com outros arquivos do Compose')
+  await expect(table.getByRole('button', { name: 'Parar api' })).toBeVisible()
+  await atEachSize(termo, 'ambiente-remover-item', async () => {
+    await problems.scrollIntoViewIfNeeded()
+    await expect(problems).toBeInViewport({ ratio: 1 })
+  })
+  await problems.getByRole('button', { name: 'Remover db do ambiente Loja' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Remover' }).click()
+  await expect(names).toHaveText(['db', 'api'])
+  await expect(problems).toHaveCount(0)
+  await expect(table.locator('.environment-state')).toHaveText('Rodando')
+  expect((await termo.state()).environments![0]!.items.map(({ key, needs }) => [key, needs])).toEqual([['db-2', []], ['api', ['db-2']]])
+
+  await pressService(table.getByRole('button', { name: 'Parar tudo: Loja' }), () =>
+    expect(table.locator('.environment-state')).toHaveText('Parado', { timeout: 5000 })
+  )
+  const remove = table.getByRole('button', { name: 'Excluir o ambiente Loja' })
+  await atEachSize(termo, 'ambiente-excluir', async () => {
+    await remove.scrollIntoViewIfNeeded()
+    await expect(remove).toBeInViewport({ ratio: 1 })
+  })
+  await remove.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Excluir' }).click()
+  await expect(table.locator('.environment-lines')).toHaveCount(0)
+  // Out of it, one can be deleted here too.
+  await table.getByRole('button', { name: 'Mais ações de api' }).click()
+  await page.getByRole('menuitem', { name: 'Excluir' }).click()
+  await expect(table.getByText('api', { exact: true })).toHaveCount(0)
+  expect(docker.calls('').filter((call) => /\b(rm|down|prune|kill)\b/.test(call))).toEqual([])
 })
 
 test('changes one, and shows in both what two of them share', async ({ termo }) => {

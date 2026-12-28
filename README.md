@@ -125,7 +125,7 @@ Um ambiente junta o que sobe junto: serviços, de um ou mais projetos, e contêi
 
 - **Iniciar tudo** segue essa ordem. Um serviço com porta esperada está pronto quando ela abre; um contêiner, quando o Docker o dá como saudável ou, sem essa checagem, quando está rodando. Um contêiner que o Compose só espera terminar, como o de uma migração, precisa terminar com código 0.
 - **Parar tudo** para só o que é do ambiente, na ordem inversa. O que outro ambiente em uso precisa continua rodando.
-- O Termo cria, inicia e para contêineres, mas nunca remove contêineres, volumes, redes ou imagens. Excluir um ambiente não para nem apaga o que há nele.
+- O Termo cria, inicia e para contêineres, mas nunca remove contêineres, volumes, redes ou imagens. Excluir um ambiente não para nem apaga o que há nele. Para tirar só um item, use **Remover do ambiente**, no menu dele.
 - Um contêiner tem porta, CPU, memória e logs, como um serviço. "Encerrado à força, código 137" pode ser uma parada que demorou ou falta de memória: o Termo não sabe qual.
 
 ## Serviços automáticos

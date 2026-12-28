@@ -73,6 +73,8 @@ export type DialogState =
   /** A new one if `id` is null. */
   | { type: 'environment'; id: string | null }
   | { type: 'remove-environment'; id: string }
+  /** It leaves the environment `id`, and nothing else happens to it. */
+  | { type: 'remove-item'; id: string; key: string }
   | { type: 'remove-project'; id: string }
   /** As it is shown, which stays while the engine works on the answer. `changed` since it was opened. */
   | { type: 'request'; request: ServiceRequest; changed: boolean }
@@ -363,9 +365,17 @@ function targetExists(dialog: DialogState, { projects, sessions, services, envir
   if (dialog.type === 'environment' || dialog.type === 'remove-environment') {
     return environments !== null && (dialog.id === null || environments.some(({ id }) => id === dialog.id))
   }
+  if (dialog.type === 'remove-item') {
+    const environment = environments?.find(({ id }) => id === dialog.id)
+    return environment?.items.some(({ key }) => key === dialog.key) ?? false
+  }
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
 }
+
+/** It starts or stops, and cannot be changed meanwhile. */
+export const isBusy = (state: Pick<State, 'asked' | 'environmentProgress'>, id: string): boolean =>
+  state.asked[id] !== undefined || (progressOf(state, id)?.phase ?? 'idle') !== 'idle'
 
 export type Store = ReturnType<typeof createStore>
 
@@ -1280,8 +1290,7 @@ export function createStore(api: TermoApi) {
     /** To edit one, or a new one with null. */
     openEnvironment(id: string | null): void {
       const dialog: DialogState = { type: 'environment', id }
-      const isBusy = id !== null && (state.asked[id] !== undefined || (progressOf(state, id)?.phase ?? 'idle') !== 'idle')
-      if (state.phase === 'ready' && !isBusy && targetExists(dialog, state)) set({ dialog })
+      if (state.phase === 'ready' && !(id !== null && isBusy(state, id)) && targetExists(dialog, state)) set({ dialog })
     },
 
     /** The answer is as of `addService`. */
@@ -1308,6 +1317,25 @@ export function createStore(api: TermoApi) {
     async removeEnvironment(id: string): Promise<void> {
       set({ dialog: null })
       if (await ask(api.removeEnvironment(id))) actions.focusTerminal()
+    },
+
+    /** One without items makes no sense, so the last one takes the environment along. */
+    requestRemoveItem(id: string, key: string): void {
+      const dialog: DialogState = { type: 'remove-item', id, key }
+      if (state.phase !== 'ready' || isBusy(state, id) || !targetExists(dialog, state)) return
+      const { items } = state.environments!.find((environment) => environment.id === id)!
+      if (items.length === 1) actions.requestRemoveEnvironment(id)
+      else set({ dialog })
+    },
+
+    /** The others no longer wait for it. */
+    async removeItem(id: string, key: string): Promise<void> {
+      set({ dialog: null })
+      const environment = state.environments?.find((environment) => environment.id === id)
+      if (!environment) return
+      const left = environment.items.filter((item) => item.key !== key)
+      const items = left.map((item) => ({ ...item, needs: item.needs.filter((need) => need !== key) }))
+      if (await ask(api.setEnvironment({ id, name: environment.name, items }))) actions.focusTerminal()
     },
 
     startEnvironment: (id: string) => askEnvironment(id, 'start'),

@@ -8,7 +8,7 @@ import { containerName, type ContainerStatus, isActive, shownStatus } from '../s
 import { type ItemStatus, itemStatus, type ItemView } from '../state/environments'
 import { HISTORY, type MeasuredUsage, useUsage } from '../state/monitor'
 import { type ServiceStatus, serviceStatus } from '../state/services'
-import { useStore, useStoreContext } from '../state/store'
+import { isBusy, useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
 import { MenuButton } from './MenuButton'
 import type { MenuItem } from './Menu'
@@ -68,6 +68,23 @@ export function useServiceControls(id: string, session: Session | undefined): Co
   }
 }
 
+/** What can be done to a service besides running it. */
+export function useServiceMenu(id: string, view?: ItemView): MenuItem[] {
+  const { actions } = useStore()
+  return [
+    { label: 'Editar', run: () => actions.openService(id) },
+    ...useItemMenu(view),
+    { label: 'Excluir', run: () => actions.requestRemoveService(id) }
+  ]
+}
+
+/** What can be done to a part of an environment, unless it starts or stops. */
+export function useItemMenu(view: ItemView | undefined): MenuItem[] {
+  const { state, actions } = useStore()
+  if (!view || isBusy(state, view.environment)) return []
+  return [{ label: 'Remover do ambiente', run: () => actions.requestRemoveItem(view.environment, view.key) }]
+}
+
 /** The same with a container. Nothing else can be done until what was asked for is. */
 export function useContainerControls(container: Container): Controls & { status: ContainerStatus } {
   const { state, actions } = useStore()
@@ -105,8 +122,8 @@ interface RowProps {
 }
 
 export function ServiceRow({ service, session, view, ...row }: RowProps & { service: Service; session: Session | undefined }) {
-  const { actions } = useStoreContext()
   const { id, name, command } = service
+  const menu = useServiceMenu(id, view)
   const { status, ...controls } = useServiceControls(id, session)
   const usage = useUsage(status === 'running' || status === 'stopping' ? session?.id : undefined)
   return (
@@ -117,10 +134,7 @@ export function ServiceRow({ service, session, view, ...row }: RowProps & { serv
       controls={controls}
       usage={usage}
       ports={usage?.ports}
-      menu={[
-        { label: 'Editar', run: () => actions.openService(id) },
-        { label: 'Excluir', run: () => actions.requestRemoveService(id) }
-      ]}
+      menu={menu}
     >
       {view ? (
         <ItemNote view={view} status={itemStatus(view, status)} origin={command} open={usage?.ports} />
@@ -173,6 +187,7 @@ export const aboutService = ({ command, folder }: Service): string => (folder ? 
 
 export function ContainerRow({ container, view, ...row }: RowProps & { container: Container }) {
   const name = containerName(container)
+  const menu = useItemMenu(view)
   const { status, ...controls } = useContainerControls(container)
   const usage = useUsage(isActive(container) ? container.id : undefined)
   return (
@@ -183,6 +198,7 @@ export function ContainerRow({ container, view, ...row }: RowProps & { container
       controls={controls}
       usage={usage}
       ports={isActive(container) ? container.ports : []}
+      menu={menu}
     >
       {view ? (
         <ItemNote view={view} status={itemStatus(view, status)} origin={originOf(container)} />
@@ -201,9 +217,10 @@ export function ContainerRow({ container, view, ...row }: RowProps & { container
 /** An item of an environment that only it can start for now, since Docker has nothing of it. */
 export function MissingRow({ view }: { view: ItemView }) {
   const status = itemStatus(view, undefined)
+  const menu = useItemMenu(view)
   const origin = view.target.type === 'container' ? view.target.folder : ''
   return (
-    <Row name={view.name} status={status} usage={undefined} ports={undefined} current={false} title={MISSING}>
+    <Row name={view.name} status={status} usage={undefined} ports={undefined} menu={menu} current={false} title={MISSING}>
       <ItemNote view={view} status={status} origin={origin} />
     </Row>
   )
@@ -317,13 +334,15 @@ export function Row({ name, status, controls, usage, ports, menu, current, title
       </div>
       {restart ? <RestartButton name={name} restart={restart} /> : <span className="no-action" />}
       {toggle && <ToggleButton name={name} toggle={toggle} />}
-      {menu ? (
-        <MenuButton label={`Mais ações de ${name}`} title="Mais ações" icon="more" items={menu} />
-      ) : (
-        <span className="no-action" />
-      )}
+      <MoreButton name={name} menu={menu} />
     </article>
   )
+}
+
+/** Keeps its place without anything to offer. */
+export function MoreButton({ name, menu = [] }: { name: string; menu?: MenuItem[] }) {
+  if (menu.length === 0) return <span className="no-action" />
+  return <MenuButton label={`Mais ações de ${name}`} title="Mais ações" icon="more" items={menu} />
 }
 
 export function RestartButton({ name, restart }: { name: string; restart: Control }) {

@@ -1977,6 +1977,18 @@ dialog[open]:has(> .search) {
 .environment-problems li + li {
   margin-top: 4px;
 }
+.environment-remove {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--ink-4);
+  text-underline-offset: 3px;
+}
+.environment-remove:hover {
+  text-decoration-color: currentColor;
+}
+.environment-header .quiet {
+  flex: none;
+}
 .environment-problems strong {
   color: var(--failed);
   font-weight: 500;
@@ -2268,7 +2280,7 @@ dialog[open]:has(> .search) {
   width: 11%;
 }
 .service-table th:nth-child(6) {
-  width: 100px;
+  width: 138px;
 }
 .service-table :is(th, td):last-child {
   padding-right: 0;

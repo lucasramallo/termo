@@ -10,6 +10,8 @@ export type ItemStatus = ServiceStatus | ContainerStatus | 'waiting' | 'blocked'
 
 /** An item with what is known of what it is about. */
 export interface ItemView {
+  /** The id of the one that it is in. */
+  environment: string
   key: string
   name: string
   target: ItemTarget
@@ -88,6 +90,7 @@ export function viewsOf(state: Known, environment: Environment): ItemView[] {
       own?.container === undefined ? containerOf(item, containers) : containers.find(({ id }) => id === own.container)
     const projectId = service?.projectId ?? container?.projectId
     return {
+      environment: environment.id,
       key: item.key,
       name: names.get(item.key)!,
       target: item,

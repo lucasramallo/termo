@@ -155,7 +155,8 @@ describe('environments in the window', () => {
     it('has a row for a container that does not exist yet, without what cannot be done', async () => {
       termo.containers = []
       await open()
-      expect(within(row('db')).queryAllByRole('button')).toEqual([])
+      const buttons = within(row('db')).getAllByRole('button')
+      expect(buttons.map((each) => each.getAttribute('aria-label'))).toEqual(['Mais ações de db'])
       expect(rowsOf(group())).toEqual(['db', 'api', 'site'])
     })
 
@@ -284,13 +285,66 @@ describe('environments in the window', () => {
     it('asks before deleting one, and says what stays', async () => {
       await open()
       await user.click(button('Mais ações do ambiente Loja'))
-      await user.click(screen.getByRole('menuitem', { name: 'Excluir' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Excluir ambiente' }))
       expect(dialog().textContent).toContain(
         'Excluir o ambiente Loja? Os serviços e os contêineres dele ficam, e o que está rodando continua rodando.'
       )
       await user.click(within(dialog()).getByRole('button', { name: 'Excluir' }))
       expect(termo.called('removeEnvironment')).toEqual([['e']])
       expect(rowsOf(panel())).toEqual(['api', 'worker', 'db'])
+    })
+  })
+
+  describe('what is in one', () => {
+    const more = (name: string, inside?: HTMLElement) => button(`Mais ações de ${name}`, inside)
+    const saved = () => termo.called('setEnvironment').at(-1)![0] as { items: { key: string; needs: string[] }[] }
+
+    it.each(['Painel', 'Monitor'])('can be taken out in the %s, which nothing waits for then', async (where) => {
+      await open()
+      if (where === 'Monitor') act(() => store.actions.openMonitor())
+      const inside = where === 'Monitor' ? screen.getByRole('region', { name: 'Serviços' }) : group()
+      await user.click(more('db', inside))
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Remover do ambiente'])
+      await user.click(screen.getByRole('menuitem', { name: 'Remover do ambiente' }))
+      expect(dialog().textContent).toContain(
+        'Remover db do ambiente Loja? O contêiner, se existir, continua como está. api e site deixam de esperar por ele.'
+      )
+      await user.click(within(dialog()).getByRole('button', { name: 'Remover' }))
+      expect(saved()).toMatchObject({ id: 'e', name: 'Loja' })
+      expect(saved().items.map(({ key, needs }) => [key, needs])).toEqual([['api', []], ['site', ['api']]])
+      expect(termo.called('stopContainer')).toEqual([])
+    })
+
+    it('can be taken out beside the reason of its failure, if there is no container', async () => {
+      termo.containers = []
+      const detail = 'O contêiner de db foi criado com outros arquivos do Compose.'
+      const items = [{ key: 'db', state: 'failed' as const, detail, code: 'docker_failed', container: null }]
+      termo.environmentProgress = [{ id: 'e', phase: 'idle', items }]
+      await open()
+      await user.click(button('Remover db do ambiente Loja'))
+      await user.click(within(dialog()).getByRole('button', { name: 'Remover' }))
+      expect(saved().items.map(({ key }) => key)).toEqual(['api', 'site'])
+    })
+
+    it('stays while it starts, and takes the environment along if it is the last one', async () => {
+      termo.environments = [environment('e', [containerItem('db', 'loja')], 'Loja')]
+      termo.environmentProgress = [{ id: 'e', phase: 'starting', items: [] }]
+      await open()
+      expect(within(group()).queryByRole('button', { name: 'Mais ações de db' })).toBeNull()
+      act(() => store.actions.requestRemoveItem('e', 'db'))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      act(() => termo.emit({ event: 'environment.progress', data: { id: 'e', phase: 'idle', items: [] } }))
+      act(() => store.actions.requestRemoveItem('e', 'db'))
+      expect(dialog().textContent).toContain('Excluir o ambiente Loja?')
+    })
+
+    it('goes with a button in sight once all is stopped', async () => {
+      termo.sessions = []
+      termo.containers = [{ ...db, state: 'exited', exitCode: 0 }]
+      await open()
+      await user.click(button('Excluir o ambiente Loja'))
+      await user.click(within(dialog()).getByRole('button', { name: 'Excluir' }))
+      expect(termo.called('removeEnvironment')).toEqual([['e']])
     })
   })
 

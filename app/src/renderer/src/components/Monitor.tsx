@@ -11,6 +11,7 @@ import { BusyButton } from './AgentSetup'
 import { aboutDetected, AdoptButton, useDetectedControls, whoLeft } from './Detected'
 import { EnvironmentHeader, EnvironmentProblems, NewEnvironmentButton, useSought } from './Environments'
 import { Icon } from './Icon'
+import type { MenuItem } from './Menu'
 import { PageBar } from './PageBar'
 import { Ribs } from './Ribs'
 import {
@@ -21,12 +22,15 @@ import {
   ItemNote,
   Memory,
   MISSING,
+  MoreButton,
   originOf,
   Ports,
   RestartButton,
   ToggleButton,
   useContainerControls,
-  useServiceControls
+  useItemMenu,
+  useServiceControls,
+  useServiceMenu
 } from './Services'
 import { type GlyphStatus, StatusGlyph } from './StatusGlyph'
 
@@ -396,6 +400,7 @@ function ServiceLine({ service, view }: { service: Service; view?: ItemView }) {
   const { state } = useStore()
   const { id, name, projectId } = service
   const session = sessionOf(state.sessions, id)
+  const menu = useServiceMenu(id, view)
   const { status, ...controls } = useServiceControls(id, session)
   const usage = useUsage(session?.status === 'running' ? session.id : undefined)
   return (
@@ -408,6 +413,7 @@ function ServiceLine({ service, view }: { service: Service; view?: ItemView }) {
       controls={controls}
       usage={usage}
       ports={usage?.ports}
+      menu={menu}
       expected={view && service.port}
       note={view && <ItemNote view={view} status={itemStatus(view, status)} origin={service.command} short />}
     />
@@ -416,6 +422,7 @@ function ServiceLine({ service, view }: { service: Service; view?: ItemView }) {
 
 function ContainerLine({ container, view }: { container: Container; view?: ItemView }) {
   const { actions } = useStore()
+  const menu = useItemMenu(view)
   const { status, ...controls } = useContainerControls(container)
   const usage = useUsage(isActive(container) ? container.id : undefined)
   return (
@@ -430,6 +437,7 @@ function ContainerLine({ container, view }: { container: Container; view?: ItemV
       controls={controls}
       usage={usage}
       ports={isActive(container) ? container.ports : []}
+      menu={menu}
       note={
         view ? (
           <ItemNote view={view} status={itemStatus(view, status)} origin={originOf(container)} short />
@@ -472,6 +480,7 @@ function DetectedLine({ server }: { server: Detected }) {
 function MissingLine({ view }: { view: ItemView }) {
   const { key, name, project, target } = view
   const status = itemStatus(view, undefined)
+  const menu = useItemMenu(view)
   const folder = target.type === 'container' ? target.folder : ''
   return (
     <Line
@@ -484,6 +493,7 @@ function MissingLine({ view }: { view: ItemView }) {
       status={status}
       usage={undefined}
       ports={undefined}
+      menu={menu}
       note={<ItemNote view={view} status={status} origin={folder} short />}
     />
   )
@@ -505,12 +515,13 @@ interface LineProps {
   ports: number[] | undefined
   /** The port that makes it ready, while it is not open. */
   expected?: number | null
+  menu?: MenuItem[]
   /** Under its name. */
   note?: ReactNode
 }
 
 function Line(props: LineProps) {
-  const { id, name, about, projectId, folder, hasLog = true, status, controls, usage, ports, expected, note } = props
+  const { id, name, about, projectId, folder, hasLog = true, status, controls, usage, ports, expected, menu, note } = props
   const { state, actions } = useStore()
   const { toggle, restart } = controls ?? {}
   const project = state.projects.find((project) => project.id === projectId)
@@ -559,6 +570,7 @@ function Line(props: LineProps) {
         <span className="service-actions">
           {restart && <RestartButton name={name} restart={restart} />}
           {toggle && <ToggleButton name={name} toggle={toggle} />}
+          <MoreButton name={name} menu={menu} />
         </span>
       </td>
     </tr>

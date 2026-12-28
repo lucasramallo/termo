@@ -2,7 +2,7 @@
 
 import type { AgentStatus, OpenKind, Project, RequestChange, RequestedItem, ServiceRequest, Session, SessionKind } from '../../shared/api'
 import type { ContainerStatus } from './state/containers'
-import type { EnvironmentState, ItemStatus } from './state/environments'
+import type { EnvironmentState, ItemStatus, ItemView } from './state/environments'
 import { type ServiceStatus, serviceStatus } from './state/services'
 
 export const kindNames: Record<SessionKind, string> = {
@@ -85,6 +85,13 @@ export const listLabel = (names: string[]): string =>
 /** Of what is about to be deleted. */
 export const leavesLabel = (environments: string[], many = false): string =>
   `${many ? 'Eles saem' : 'Ele sai'} ${environments.length === 1 ? 'do ambiente' : 'dos ambientes'} ${listLabel(environments)}.`
+
+/** `waiting` are the names of those that depend on it. */
+export function removeItemQuestion(environment: string, { name, target }: Pick<ItemView, 'name' | 'target'>, waiting: string[]): string {
+  const kind = target.type === 'service' ? 'O serviço continua' : 'O contêiner, se existir, continua'
+  const others = waiting.length === 0 ? '' : ` ${listLabel(waiting)} ${waiting.length === 1 ? 'deixa' : 'deixam'} de esperar por ele.`
+  return `Remover ${name} do ambiente ${environment}? ${kind} como está.${others}`
+}
 
 /** What runs in a session: a terminal is its agent while there is one. */
 export const shownKind = ({ kind, agent }: Session): SessionKind => agent?.name ?? kind
