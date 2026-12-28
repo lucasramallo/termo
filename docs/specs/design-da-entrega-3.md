@@ -20,7 +20,7 @@ Ordem de construção:
 - Trocar as teclas dos atalhos.
 - Um projeto em mais de uma área, áreas dentro de áreas e cores ou ícones de área.
 - Buscar texto dentro do terminal, mudar o tamanho da letra e esconder a lateral. São funções novas, e não só atalhos.
-- Worktrees, revisão e tarefas (entrega 4). Serviços, Monitor e SSH (entrega 5).
+- Serviços e Monitor (entrega 4). Worktrees, revisão e tarefas (entrega 5). SSH (entrega 6).
 
 ## Como funciona
 
