@@ -177,9 +177,9 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 6: ambientes na janela
 
-- [ ] Criar, editar, excluir, iniciar e parar, no Painel e no Monitor.
-- [ ] Andamento de cada item e motivo de falha.
-- [ ] Pasta e porta no cadastro de serviço.
+- [x] Criar, editar, excluir, iniciar e parar, no Painel e no Monitor.
+- [x] Andamento de cada item e motivo de falha.
+- [x] Pasta e porta no cadastro de serviço.
 
 ## Tarefa 7: autorização e detectados na janela
 
