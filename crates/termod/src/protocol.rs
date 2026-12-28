@@ -344,7 +344,8 @@ pub struct ItemProgress {
     pub state: ItemState,
     /// One line, for the person.
     pub detail: Option<String>,
-    /// Of a failure that a program may want to tell apart.
+    /// What a program may want to tell apart: why it failed, or `finished` for one
+    /// that had only to end, and did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// Only for containers: the id of the one that it is, or `null` while it does

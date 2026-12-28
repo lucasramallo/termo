@@ -933,7 +933,7 @@ impl State {
             Step::Blocked { detail } => return (ItemState::Blocked, Some(detail), None),
             Step::Finished if real == Real::Down => {
                 let detail = say("Terminou.", "It finished.");
-                return (ItemState::Stopped, Some(detail), None);
+                return (ItemState::Stopped, Some(detail), Some("finished".into()));
             }
             _ => {}
         }

@@ -630,6 +630,7 @@ fn what_needs_one_that_ends_waits_for_that() {
     docker.set(&[db.clone(), ended(&sandbox, "init", 'a', 0)]);
     let end = wait_for(&mut client, &id, "idle: db ready, init stopped, api ready");
     assert_eq!(detail(&end, "init"), "Terminou.");
+    assert_eq!(code(&end, "init"), "finished");
     assert_eq!(docker.count(&format!("<start><{}>", "a".repeat(64))), 0);
 
     // Another start runs it again, and this time it fails.
