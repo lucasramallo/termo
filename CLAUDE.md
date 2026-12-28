@@ -18,7 +18,7 @@ Terminal de desktop para agents: motor Rust (`crates/termod`) e janela Electron 
 - Testes nunca tocam os dados reais: usam `TERMO_RUNTIME_DIR` e `TERMO_DATA_DIR` temporários e encerram só os processos que criaram.
 - Um só `target/`; sem builds release fora da tarefa de empacotamento.
 - Comandos lentos independentes rodam em paralelo; nenhum teste depende de `sleep` fixo.
-- Commits só locais: nada é enviado para um repositório remoto.
+- Commits só locais: quem faz o push para o repositório remoto é o usuário.
 
 ## Documentação
 
