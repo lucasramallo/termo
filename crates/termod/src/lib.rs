@@ -1,6 +1,8 @@
 mod agent;
 pub mod client;
 #[cfg(unix)]
+mod descriptors;
+#[cfg(unix)]
 pub mod handoff;
 pub mod history;
 pub mod hook;
@@ -8,7 +10,7 @@ mod limits;
 mod listener;
 mod log;
 #[cfg(unix)]
-mod members;
+pub mod members;
 mod modes;
 #[cfg(unix)]
 mod monitor;

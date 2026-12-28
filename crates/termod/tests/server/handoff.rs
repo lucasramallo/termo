@@ -92,10 +92,6 @@ fn shell_pid(sandbox: &Sandbox, client: &mut Client, id: u32) -> i32 {
     pid.trim().parse().unwrap()
 }
 
-fn log(sandbox: &Sandbox) -> String {
-    fs::read_to_string(sandbox.path("data/termod.log")).unwrap()
-}
-
 /// How many descriptors the engine has. Checks that no program it starts would
 /// get them.
 fn descriptors(engine: &Engine) -> usize {
@@ -121,12 +117,22 @@ fn descriptors(engine: &Engine) -> usize {
 enum Paused {
     /// In the check of the real state, while the old engine is frozen.
     InCheck { dir: PathBuf },
-    /// While the new engine reads the projects, already in the place of the old
-    /// one. Not in a script: a shell would reap the processes of the sessions.
+    /// While the new engine opens its log, already in the place of the old one.
+    /// Not in a script: a shell would reap the processes of the sessions.
     InStart {
-        file: PathBuf,
-        reading: Option<File>,
+        log: PathBuf,
+        /// What it writes there.
+        written: Option<File>,
     },
+}
+
+/// Whether an engine begins in the place of another and waits for its log, the
+/// first thing that it waits for: it has no threads yet, and sleeps.
+fn is_beginning(pid: u64) -> bool {
+    let args = fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap();
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    threads.count() == 1 && args.contains("--re") && stat.contains(") S ")
 }
 
 impl Paused {
@@ -149,32 +155,32 @@ impl Paused {
     }
 
     fn in_start(sandbox: &Sandbox) -> Self {
-        let file = sandbox.path("data/projects.json");
         Self::InStart {
-            file,
-            reading: None,
+            log: sandbox.path("data/termod.log"),
+            written: None,
         }
     }
 
     /// Begins, and returns once it stopped.
     fn begin(&mut self, client: &mut Client) -> u64 {
+        self.begin_with(client, Path::new(TERMOD))
+    }
+
+    /// `binary` is only for a pause in the start.
+    fn begin_with(&mut self, client: &mut Client, binary: &Path) -> u64 {
         match self {
             Self::InCheck { dir } => {
                 let request = ask_replace(client, &dir.join("termod"));
                 eventually("the pause", || dir.join("reached").exists());
                 request
             }
-            Self::InStart { file, reading } => {
-                fs::rename(&file, file.with_extension("kept")).unwrap();
-                make_fifo(file);
-                let request = ask_replace(client, Path::new(TERMOD));
-                eventually("the pause", || {
-                    let mut options = File::options();
-                    options.write(true).custom_flags(libc::O_NONBLOCK);
-                    // Fails while nobody reads.
-                    *reading = options.open(&file).ok();
-                    reading.is_some()
-                });
+            Self::InStart { log, .. } => {
+                let hello = client.ok("hello", json!({"protocol": 1}));
+                fs::rename(&log, log.with_extension("kept")).unwrap();
+                make_fifo(log);
+                let request = ask_replace(client, binary);
+                let pid = hello["pid"].as_u64().unwrap();
+                eventually("the pause", || is_beginning(pid));
                 request
             }
         }
@@ -188,13 +194,57 @@ impl Paused {
                 }
                 fs::write(dir.join("go"), "\n").unwrap();
             }
-            Self::InStart { file, reading } => {
-                fs::rename(file.with_extension("kept"), &file).unwrap();
-                let projects = fs::read(&file).unwrap();
-                reading.take().unwrap().write_all(&projects).unwrap();
+            Self::InStart { log, written } => {
+                let mut options = File::options();
+                // For both ends, so that opening it does not wait.
+                options.read(true).write(true);
+                options.custom_flags(libc::O_NONBLOCK);
+                *written = Some(options.open(log).unwrap());
             }
         }
     }
+}
+
+impl Drop for Paused {
+    /// Otherwise the engine would never end.
+    fn drop(&mut self) {
+        if let Self::InStart { written: None, log } = self
+            && log.with_extension("kept").exists()
+        {
+            self.go_on();
+        }
+    }
+}
+
+/// Limits the files that a process may have open, of which the second number is
+/// for good.
+fn limit_files(pid: u32, soft: u64, hard: u64) {
+    let limit = libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: hard,
+    };
+    // SAFETY: it only reads `limit`.
+    let result = unsafe {
+        libc::prlimit(
+            pid as i32,
+            libc::RLIMIT_NOFILE,
+            &limit,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(result, 0);
+}
+
+fn start_limited(sandbox: &Sandbox, soft: u64, hard: u64) -> Engine {
+    let mut command = sandbox.command(&[]);
+    // SAFETY: it only makes a system call.
+    unsafe {
+        command.pre_exec(move || {
+            limit_files(0, soft, hard);
+            Ok(())
+        });
+    }
+    sandbox.start_command(command)
 }
 
 #[test]
@@ -632,9 +682,145 @@ fn a_program_that_does_not_work_changes_nothing() {
     assert!(!is_running(pid));
 }
 
+const HARD: u64 = 4096;
+
+/// Leaves the files of the engine so that they can be neither read nor replaced.
+fn unusable(sandbox: &Sandbox) {
+    let data = sandbox.path("data");
+    for (name, mode) in [("projects.json", 0o000), ("services.json", 0o400)] {
+        let file = data.join(name);
+        fs::write(&file, "{broken").unwrap();
+        fs::set_permissions(&file, PermissionsExt::from_mode(mode)).unwrap();
+    }
+    fs::set_permissions(&data, PermissionsExt::from_mode(0o500)).unwrap();
+}
+
+#[test]
+fn an_engine_goes_on_without_its_files() {
+    let (sandbox, engine, mut client, project) = setup();
+    let service = services::add(&mut client, &project, "api", "sleep 1001");
+    client.ok("settings.set", json!({"codexOwnProcess": false}));
+    let id = client.create(&project, "shell");
+    let pid = shell_pid(&sandbox, &mut client, id);
+    let state = client.ok("state", json!({}));
+    let log = sandbox.path("data/termod.log");
+    fs::set_permissions(&log, PermissionsExt::from_mode(0o400)).unwrap();
+    unusable(&sandbox);
+    for _ in 0..2 {
+        client = replace(&sandbox, client, Path::new(TERMOD));
+        assert_eq!(client.ok("state", json!({})), state);
+        assert_eq!(shell_pid(&sandbox, &mut client, id), pid);
+    }
+    descriptors(&engine);
+
+    // What it had is saved again with the next change.
+    fs::set_permissions(sandbox.path("data"), PermissionsExt::from_mode(0o700)).unwrap();
+    let added = client.add_project(&sandbox.path("home"));
+    services::add(&mut client, &added, "web", "true");
+    let state = client.ok("state", json!({}));
+    for name in ["projects", "services"] {
+        let file = sandbox.path("data").join(format!("{name}.json"));
+        let saved: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved[name], state[name]);
+        assert_eq!(saved[name].as_array().unwrap().len(), 2);
+    }
+    services::start(&mut client, &service);
+}
+
+#[test]
+fn many_sessions_go_on_and_programs_keep_the_usual_limit() {
+    let sandbox = Sandbox::new();
+    let _engine = start_limited(&sandbox, 256, HARD);
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    let ids: Vec<u32> = (0..60).map(|_| client.create(&project, "shell")).collect();
+    let limits = "ulimit -Sn; ulimit -Hn";
+    let expected = format!("256\n{HARD}\n");
+    assert_eq!(capture(&sandbox, &mut client, ids[0], limits), expected);
+    for _ in 0..2 {
+        client = replace(&sandbox, client, Path::new(TERMOD));
+    }
+    for id in &ids {
+        assert_eq!(session_state(&mut client, *id)["status"], "running");
+    }
+    let new = client.create(&project, "shell");
+    for id in [ids[0], ids[59], new] {
+        assert_eq!(capture(&sandbox, &mut client, id, limits), expected);
+    }
+}
+
+#[test]
+fn too_many_sessions_for_the_limit_are_not_risked() {
+    let sandbox = Sandbox::new();
+    let mut engine = start_limited(&sandbox, 256, 256);
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    let mut ids: Vec<u32> = (0..30).map(|_| client.create(&project, "shell")).collect();
+    let request = client.send_request("engine.replace", json!({"binary": TERMOD}));
+    let error = client.response(request)["error"].take();
+    assert_eq!(error["code"], "update_failed");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("terminais demais"), "{message}");
+    let pid = shell_pid(&sandbox, &mut client, ids[29]);
+
+    for id in ids.drain(..8) {
+        client.ok("session.close", json!({"id": id}));
+    }
+    // Those that were closed count until they end.
+    eventually("the replacement", || {
+        let request = ask_replace(&mut client, Path::new(TERMOD));
+        loop {
+            match client.receive(DEADLINE) {
+                Ok(received) => assert!(received),
+                Err(_) => return true,
+            }
+            if client.responses.remove(&request).is_some() {
+                return false;
+            }
+        }
+    });
+    let mut client = sandbox.client();
+    for id in &ids {
+        assert_eq!(session_state(&mut client, *id)["status"], "running");
+    }
+    assert_eq!(shell_pid(&sandbox, &mut client, ids[21]), pid);
+    assert!(engine.is_running());
+}
+
+#[test]
+fn an_engine_that_returns_keeps_the_sessions_that_it_can() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let ids: Vec<u32> = (0..12).map(|_| client.create(&project, "shell")).collect();
+    let pids: Vec<i32> = ids
+        .iter()
+        .map(|id| shell_pid(&sandbox, &mut client, *id))
+        .collect();
+    let mut paused = Paused::in_start(&sandbox);
+    let request = paused.begin(&mut client);
+    // Not enough for all of them, and no way to have more.
+    limit_files(engine.0.id(), 45, 45);
+    paused.go_on();
+    assert_replaced(client, request);
+    let mut client = sandbox.client();
+    let state = client.ok("state", json!({}));
+    let kept: Vec<_> = state["sessions"].as_array().unwrap().iter().collect();
+    assert!((1..12).contains(&kept.len()), "{}", kept.len());
+    for (id, pid) in ids.iter().zip(pids) {
+        if kept.iter().any(|session| session["id"] == *id) {
+            assert_eq!(shell_pid(&sandbox, &mut client, *id), pid);
+        } else {
+            eventually("the end of a lost one", || !is_running(pid));
+        }
+    }
+    assert!(engine.is_running());
+}
+
 #[test]
 fn a_program_that_cannot_go_on_gives_the_place_back() {
-    let (sandbox, engine, mut client, project) = setup();
+    let sandbox = Sandbox::new();
+    let engine = start_limited(&sandbox, 1024, HARD);
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
     let id = client.create(&project, "shell");
     let pid = shell_pid(&sandbox, &mut client, id);
     let state = client.ok("state", json!({}));
@@ -642,24 +828,30 @@ fn a_program_that_cannot_go_on_gives_the_place_back() {
     let other = sandbox.path("other/termod");
     other_build(&other);
 
-    // It waits for the projects, and gets something that it can neither read nor
-    // put aside.
-    let data = sandbox.path("data");
-    let file = data.join("projects.json");
-    let projects = fs::read(&file).unwrap();
-    fs::remove_file(&file).unwrap();
-    make_fifo(&file);
-    fs::set_permissions(&data, PermissionsExt::from_mode(0o500)).unwrap();
-    let request = ask_replace(&mut client, &other);
-    fs::write(&file, "broken").unwrap();
-    eventually("the failure", || log(&sandbox).contains("cannot go on"));
-    // This is for the engine that comes back.
-    fs::write(&file, &projects).unwrap();
+    // Too few for it. The one that comes back takes more.
+    let mut paused = Paused::in_start(&sandbox);
+    let request = paused.begin_with(&mut client, &other);
+    limit_files(engine.0.id(), 10, HARD);
+    // Neither of them needs what it cannot have either.
+    unusable(&sandbox);
+    paused.go_on();
+    let Paused::InStart { written, .. } = &mut paused else {
+        unreachable!()
+    };
+    let mut log = String::new();
+    eventually("the return", || {
+        let mut chunk = [0; 4096];
+        if let Ok(len) = written.as_mut().unwrap().read(&mut chunk) {
+            log.push_str(&String::from_utf8_lossy(&chunk[..len]));
+        }
+        log.contains("back after")
+    });
+    assert!(log.contains("cannot go on"), "{log}");
     assert_replaced(client, request);
     let (mut client, hello) = hello(&sandbox);
-    fs::set_permissions(&data, PermissionsExt::from_mode(0o700)).unwrap();
-    fs::remove_file(&file).unwrap();
-    fs::write(&file, &projects).unwrap();
+    fs::set_permissions(sandbox.path("data"), PermissionsExt::from_mode(0o700)).unwrap();
+    drop(paused);
+    fs::remove_file(sandbox.path("data/termod.log")).unwrap();
 
     assert_eq!(hello["build"], build);
     assert_eq!(hello["pid"], engine.0.id());
@@ -743,6 +935,21 @@ fn a_stop_goes_on_in_the_next_engine() {
         );
         assert!(!is_running(leader));
     }
+}
+
+#[test]
+fn what_left_the_terminal_is_still_known_by_the_next_engine() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let (service, id) = services::run(&mut client, &project, services::ORPHANING);
+    let child = services::orphan(&sandbox, &mut client, id);
+    let start = Instant::now();
+    client.ok("service.stop", json!({"id": service}));
+    let mut client = replace(&sandbox, client, Path::new(TERMOD));
+    assert!(is_running(child));
+    services::wait_end(&mut client, id);
+    let took = start.elapsed();
+    assert!(took > Duration::from_millis(9500), "{took:?}");
+    assert!(!is_running(child));
 }
 
 #[test]

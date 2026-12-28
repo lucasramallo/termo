@@ -79,19 +79,46 @@ impl ServiceStore {
     }
 }
 
+/// Whether an engine that needs the projects and the services will get them.
+/// Changes nothing.
+#[cfg(unix)]
+pub fn check(projects: &Path, services: &Path) -> io::Result<()> {
+    let projects = read(projects, |contents: Contents| {
+        (contents.version, contents.projects)
+    })?;
+    let services = read(services, |contents: ServiceContents| {
+        (contents.version, contents.services)
+    })?;
+    if projects.is_none() || services.is_none() {
+        return Err(io::Error::new(ErrorKind::InvalidData, "invalid file"));
+    }
+    Ok(())
+}
+
+/// Nothing if there is no file, and `None` if it cannot be understood.
+fn read<C: DeserializeOwned, T>(
+    file: &Path,
+    parts: impl FnOnce(C) -> (u32, Vec<T>),
+) -> io::Result<Option<Vec<T>>> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(Vec::new())),
+        Err(error) => return Err(error),
+    };
+    Ok(match serde_json::from_slice(&bytes).map(parts) {
+        Ok((FORMAT, items)) => Some(items),
+        _ => None,
+    })
+}
+
 /// Nothing if there is no file, or if it had to be put aside.
 fn load_or_keep<C: DeserializeOwned, T>(
     file: &Path,
     parts: impl FnOnce(C) -> (u32, Vec<T>),
 ) -> io::Result<Vec<T>> {
-    let bytes = match fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    match serde_json::from_slice(&bytes).map(parts) {
-        Ok((FORMAT, items)) => Ok(items),
-        _ => {
+    match read(file, parts)? {
+        Some(items) => Ok(items),
+        None => {
             let mut name = file.to_owned().into_os_string();
             name.push(format!(".corrupt-{}", crate::now_ms()));
             fs::rename(file, &name)?;

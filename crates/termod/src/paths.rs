@@ -63,6 +63,14 @@ pub fn data_dir() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no data directory for this user"))
 }
 
+pub fn projects_file() -> io::Result<PathBuf> {
+    Ok(data_dir()?.join("projects.json"))
+}
+
+pub fn services_file() -> io::Result<PathBuf> {
+    Ok(data_dir()?.join("services.json"))
+}
+
 #[cfg(windows)]
 fn user_name() -> String {
     var("USERNAME").map_or_else(

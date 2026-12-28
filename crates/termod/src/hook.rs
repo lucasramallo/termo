@@ -17,8 +17,8 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::agent::{AgentEvent, one_line};
-use crate::limits;
 use crate::protocol::{AgentName, LimitWindow};
+use crate::{limits, now_ms};
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 
@@ -51,7 +51,8 @@ pub fn limits(agent: Option<&str>) {
         return;
     }
     let read = within(READ_LIMIT, move || {
-        read_json(std::io::stdin().lock(), MAX_LIMITS).map(|list| limits::from_claude(&list))
+        read_json(std::io::stdin().lock(), MAX_LIMITS)
+            .map(|list| limits::from_claude(&list, now_ms()))
     });
     if let Some(windows) = read.flatten().filter(|windows| !windows.is_empty()) {
         within(SEND_LIMIT, move || send_limits(windows));

@@ -28,16 +28,16 @@ impl Program {
         })
     }
 
-    /// Starts working out the [`build`](Self::build), so that nobody waits.
-    pub fn prepare(&self) -> io::Result<()> {
-        let file = self.file.try_clone()?;
-        let build = self.build.clone();
-        std::thread::Builder::new()
-            .name("build".into())
-            .spawn(move || {
+    /// Starts working out the [`build`](Self::build), so that nobody waits. If
+    /// it cannot, the first one to ask does.
+    pub fn prepare(&self) {
+        if let Ok(file) = self.file.try_clone() {
+            let build = self.build.clone();
+            let thread = std::thread::Builder::new().name("build".into());
+            let _ = thread.spawn(move || {
                 build.get_or_init(|| identify(file));
-            })?;
-        Ok(())
+            });
+        }
     }
 
     /// The same for two files only if they have the same content. Empty if the

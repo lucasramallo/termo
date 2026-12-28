@@ -7,7 +7,7 @@ use std::time::Instant;
 use rustix::process::Pid;
 use serde::Serialize;
 
-use crate::members;
+use crate::members::Member;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Sample {
@@ -59,16 +59,19 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// `sessions` are the id of each one and the process that leads it. Takes a
-    /// while, and must not run twice at a time. `None` if there is nothing to
-    /// compare with, or if the system does not tell.
-    pub fn read(&mut self, sessions: &[(u32, Pid)]) -> Option<Sample> {
+    /// `sessions` are the id of each one and its processes. Takes a while, and
+    /// must not run twice at a time. `None` if there is nothing to compare with,
+    /// or if the system does not tell.
+    pub fn read(&mut self, sessions: &[(u32, Vec<Member>)]) -> Option<Sample> {
         let machine = self.system.machine();
         let at = Instant::now();
-        let read = sessions.iter().map(|(id, leader)| {
-            let members = members::of(*leader);
-            let processes = members.iter().filter_map(|pid| self.system.process(*pid));
-            (*id, processes.collect::<Vec<_>>(), members)
+        let read = sessions.iter().map(|(id, members)| {
+            let processes = members.iter().filter_map(|(pid, started)| {
+                let process = self.system.process(*pid)?;
+                (process.key.1 == *started).then_some(process)
+            });
+            let pids: Vec<Pid> = members.iter().map(|(pid, _)| *pid).collect();
+            (*id, processes.collect::<Vec<_>>(), pids)
         });
         let read: Vec<_> = read.collect();
         let processes = read.iter().flat_map(|(_, processes, _)| processes);
@@ -238,6 +241,7 @@ mod system {
     use rustix::process::Pid;
 
     use super::{Machine, Process};
+    use crate::members::info;
 
     /// `lsof` normally takes much less.
     const LSOF_LIMIT: Duration = Duration::from_secs(5);
@@ -269,8 +273,13 @@ mod system {
 
         pub fn process(&self, pid: Pid) -> Option<Process> {
             let pid = pid.as_raw_nonzero().get();
-            let task: libc::proc_taskinfo = info(pid, libc::PROC_PIDTASKINFO)?;
-            let process: libc::proc_bsdinfo = info(pid, libc::PROC_PIDTBSDINFO)?;
+            // SAFETY: the types are the ones of the flavors, and have only numbers.
+            let (task, process): (libc::proc_taskinfo, libc::proc_bsdinfo) = unsafe {
+                (
+                    info(pid, libc::PROC_PIDTASKINFO)?,
+                    info(pid, libc::PROC_PIDTBSDINFO)?,
+                )
+            };
             let started = process.pbi_start_tvsec * 1_000_000 + process.pbi_start_tvusec;
             let ticks = task.pti_total_user + task.pti_total_system;
             Some(Process {
@@ -278,18 +287,6 @@ mod system {
                 cpu: ticks as f64 * seconds_per_tick()?,
                 memory: task.pti_resident_size,
             })
-        }
-    }
-
-    /// `T` has to be what `flavor` fills in: numbers only, so that zeros are
-    /// valid too.
-    fn info<T>(pid: i32, flavor: libc::c_int) -> Option<T> {
-        // SAFETY: as above, and the size given is that of the value.
-        unsafe {
-            let mut value: T = std::mem::zeroed();
-            let size = size_of::<T>() as libc::c_int;
-            let read = libc::proc_pidinfo(pid, flavor, 0, (&raw mut value).cast(), size);
-            (read == size).then_some(value)
         }
     }
 

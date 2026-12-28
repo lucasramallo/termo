@@ -32,6 +32,15 @@ fn server_command() -> String {
     )
 }
 
+/// One that leaves the terminal, as what Node calls `detached` does. The shell
+/// around it keeps `setsid` from starting it with no parent.
+fn detached_server_command() -> String {
+    format!(
+        "{PORT_FILE}=detached sh -c 'setsid \"{}\" --exact monitor::listen --ignored & wait'",
+        std::env::current_exe().unwrap().display()
+    )
+}
+
 /// What a sample says about a session.
 fn usage(sample: &Value, session: u32) -> Option<&Value> {
     let mut sessions = sample["sessions"].as_array().unwrap().iter();
@@ -43,10 +52,14 @@ fn services_and_the_machine_are_measured() {
     let (sandbox, _engine, mut client, project) = setup();
     let shell = client.create(&project, "shell");
     let (_, server) = run(&mut client, &project, &server_command());
+    let (_, detached) = run(&mut client, &project, &detached_server_command());
     let (_, busy) = run(&mut client, &project, "while :; do :; done");
-    let ports = wait_line(&sandbox, "ports");
-    let mut ports: Vec<u16> = ports.split(' ').map(|port| port.parse().unwrap()).collect();
-    ports.sort_unstable();
+    let [ports, detached_ports] = ["ports", "detached"].map(|name| {
+        let ports = wait_line(&sandbox, name);
+        let mut ports: Vec<u16> = ports.split(' ').map(|port| port.parse().unwrap()).collect();
+        ports.sort_unstable();
+        ports
+    });
 
     assert_eq!(client.ok("monitor.watch", json!({"on": true})), json!({}));
     let first = client.event("monitor.sample");
@@ -63,6 +76,7 @@ fn services_and_the_machine_are_measured() {
     assert!(cpu > 5.0 && cpu < 130.0, "{cpu}");
     assert_eq!(usage_of(busy)["ports"], json!([]));
     assert_eq!(usage_of(server)["ports"], json!(ports));
+    assert_eq!(usage_of(detached)["ports"], json!(detached_ports));
     assert!(usage_of(server)["memory"].as_u64().unwrap() > 1024 * 1024);
 
     // One that starts later comes with its numbers too, and one that ends goes.
@@ -98,8 +112,8 @@ const PAUSE: Duration = Duration::from_millis(2600);
 #[cfg(target_os = "linux")]
 #[test]
 fn nothing_is_measured_without_somebody_to_see_it() {
-    let (sandbox, engine, mut client, project) = setup();
-    run(&mut client, &project, "sleep 1000");
+    // What services start is looked at anyway, so there are none here.
+    let (sandbox, engine, mut client, _) = setup();
     let mut other = sandbox.client();
     let mut assert_quiet = |engine: &Engine| {
         // One that was already going on may still end.

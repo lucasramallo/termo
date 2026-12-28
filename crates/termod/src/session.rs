@@ -5,9 +5,11 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+#[cfg(unix)]
+use std::time::Instant;
 
 use bytes::Bytes;
-use portable_pty::{CommandBuilder, PtySize};
+use portable_pty::PtySize;
 #[cfg(unix)]
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -16,6 +18,8 @@ use tokio::sync::watch;
 use crate::handoff::{Blob, Snapshot, Writer};
 use crate::history::{History, Replay};
 use crate::lock;
+#[cfg(unix)]
+use crate::members;
 #[cfg(unix)]
 use crate::modes::ModeTracker;
 use crate::protocol::{SessionKind, SessionStatus};
@@ -333,10 +337,10 @@ pub struct Saved {
 
 /// The contents of a session, which may still turn out to be of no use.
 #[cfg(unix)]
-pub struct Restored {
+pub struct Restored<'a> {
     history: History,
     input: VecDeque<u8>,
-    saved: Saved,
+    saved: &'a Saved,
 }
 
 /// A session ready to go on. Unlike a [`PtySession`], dropping it does nothing
@@ -350,7 +354,7 @@ pub struct Adopted {
 
 #[cfg(unix)]
 impl Saved {
-    pub fn restore(self, snapshot: &Snapshot) -> anyhow::Result<Restored> {
+    pub fn restore(&self, snapshot: &Snapshot) -> anyhow::Result<Restored<'_>> {
         let data = snapshot.blob(&self.history)?;
         let history = History::from_parts(HISTORY_CAP, self.modes.clone(), data, self.end);
         Ok(Restored {
@@ -359,11 +363,16 @@ impl Saved {
             saved: self,
         })
     }
+
+    /// For one that could not be [adopted](Restored::adopt), and will not be.
+    pub fn give_up(&self) {
+        self.process.hang_up();
+    }
 }
 
 #[cfg(unix)]
-impl Restored {
-    /// Leaves the descriptors received as they are, and uses copies.
+impl Restored<'_> {
+    /// Takes nothing yet: until the start another engine can still go on.
     pub fn adopt(self) -> anyhow::Result<Adopted> {
         let Saved {
             finished,
@@ -371,6 +380,7 @@ impl Restored {
             process,
             ..
         } = self.saved;
+        let (finished, exit_code) = (*finished, *exit_code);
         let status = if finished {
             SessionStatus::Exited
         } else {
@@ -388,7 +398,7 @@ impl Restored {
         });
         let input = Arc::new(InputQueue::default());
         lock(&input.state).data = self.input;
-        let threads = sys::Threads::adopt(&process, exit_code, output.clone(), input.clone())?;
+        let threads = sys::Threads::adopt(process, exit_code, output.clone(), input.clone())?;
         Ok(Adopted {
             output,
             input,
@@ -399,8 +409,9 @@ impl Restored {
 
 #[cfg(unix)]
 impl Adopted {
-    pub fn start(self) -> Arc<PtySession> {
-        let (pty, started) = self.threads.start();
+    /// Until `patience` it waits for the system to have what it needs.
+    pub fn start(self, patience: Instant) -> Arc<PtySession> {
+        let (pty, started) = self.threads.start(None, Some(patience));
         if let Err(error) = started {
             crate::log::write(format_args!("session lost: {error}"));
             pty.kill();
@@ -427,34 +438,19 @@ impl PtySession {
         Self::spawn_with(spec, false)
     }
 
-    /// One that lasts as long as its program: what that leaves running in the
-    /// terminal is ended before the end is told.
+    /// One that lasts as long as its program: what that leaves running is ended
+    /// before the end is told.
     pub fn spawn_service(spec: SpawnSpec) -> Result<Arc<Self>> {
         Self::spawn_with(spec, true)
     }
 
     fn spawn_with(spec: SpawnSpec, whole: bool) -> Result<Arc<Self>> {
-        // portable-pty would silently use the home directory instead.
         if !spec.cwd.is_dir() {
             return Err(SessionError::CwdMissing(spec.cwd));
         }
-        let mut command = CommandBuilder::new(&spec.command.program);
-        command.args(&spec.command.args);
-        command.cwd(&spec.cwd);
-        command.env_clear();
-        for (name, value) in &spec.command.env {
-            command.env(name, value);
-        }
-
         let output = Arc::new(Output::new());
         let input = Arc::new(InputQueue::default());
-        let pty = sys::Pty::spawn(
-            command,
-            pty_size(spec.cols, spec.rows),
-            whole,
-            output.clone(),
-            input.clone(),
-        )?;
+        let pty = sys::Pty::spawn(&spec, whole, output.clone(), input.clone())?;
         Ok(Arc::new(Self { output, input, pty }))
     }
 
@@ -499,10 +495,18 @@ impl PtySession {
         self.pty.stop();
     }
 
-    /// The program, whose pid is also the id of the terminal session.
+    /// Remembers what a service started, to find it even after it loses its
+    /// parent. Returns `false` for other sessions, or once the program ended.
     #[cfg(unix)]
-    pub fn leader(&self) -> rustix::process::Pid {
-        self.pty.leader()
+    pub fn track(&self, table: &mut members::Table) -> bool {
+        self.pty.track(table)
+    }
+
+    /// All that a service started and is running. `None` for other sessions, or
+    /// once its program ended.
+    #[cfg(unix)]
+    pub fn members(&self, table: &mut members::Table) -> Option<Vec<members::Member>> {
+        self.pty.members(table)
     }
 
     /// Whether the process `pid` runs in this terminal.

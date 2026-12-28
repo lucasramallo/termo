@@ -14,30 +14,41 @@
 //! twice in a thread. It comes after the registry and before every lock here.
 //!
 //! A session is [whole](Whole) if nothing that it started may outlive its
-//! program. Then all its processes are ended, and not just a group: a shell with
+//! program. Then all its [`Family`] is ended, and not just a group: a shell with
 //! job control gives each job a group of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
 use std::time::{Duration, Instant};
 
+use anyhow::{Context, ensure};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
-use rustix::termios::{Winsize, tcsetwinsize};
+use rustix::io::{Errno, FdFlags, fcntl_setfd};
+use rustix::process::{
+    Pid, Resource, Rlimit, Signal, WaitId, WaitIdOptions, getrlimit, kill_process_group, setrlimit,
+    waitid,
+};
+use rustix::termios::{Winsize, isatty, tcsetwinsize};
 use serde::{Deserialize, Serialize};
 
-use crate::{handoff, log, members};
+use crate::members::{self, Family, Member, Table};
+use crate::{descriptors, log};
 
-use super::{IO_CHUNK, InputQueue, Output, Result, SessionError, lock, spawn_thread};
+use super::{
+    CommandSpec, IO_CHUNK, InputQueue, Output, Result, SessionError, SpawnSpec, lock, pty_size,
+    spawn_thread,
+};
 
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
@@ -50,8 +61,12 @@ const KILL_LIMIT: Duration = Duration::from_secs(5);
 /// Between two looks at what is left of a whole session.
 const LEFT_CHECK: Duration = Duration::from_millis(20);
 
-/// Between two looks at a program that is taking long to end.
+/// Between two looks at a program that is taking long to end, and at what it
+/// starts meanwhile.
 const LEADER_CHECK: Duration = Duration::from_millis(100);
+
+/// Between two times that a thread is started, if there are too many.
+const THREAD_RETRY: Duration = Duration::from_millis(50);
 
 /// Between two times that a process is resumed, for one that keeps stopping.
 const RESUME_INTERVAL: Duration = Duration::from_millis(100);
@@ -92,6 +107,9 @@ pub struct Saved {
 #[derive(Serialize, Deserialize)]
 struct SavedWhole {
     ending: Option<SavedEnding>,
+    /// See [`Family::known`].
+    #[serde(default)]
+    known: BTreeMap<i32, u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -104,10 +122,9 @@ struct SavedEnding {
 /// The three threads of a session, before they start.
 pub struct Threads {
     shared: Arc<Shared>,
-    /// The terminal as another engine left it, open until the threads start.
+    /// The terminal that another engine left. Not owned before the start, so
+    /// that the other one can still have it.
     left: Option<RawFd>,
-    /// For the reader and the writer. `None` once all the output was read.
-    master: Option<(File, File)>,
     reader_woken: UnixStream,
     /// Tells `exited` when it is dropped.
     exit_guard: UnixStream,
@@ -118,8 +135,8 @@ pub struct Threads {
 
 struct Shared {
     pid: Pid,
-    /// Only for resizing; `None` once the process has exited.
-    master: Mutex<Option<OwnedFd>>,
+    /// `None` once the process has exited and all the output was read.
+    master: Mutex<Option<Arc<File>>>,
     paused: AtomicBool,
     /// Set when the process ends, with its exit code if known.
     exit: OnceLock<Option<i32>>,
@@ -141,8 +158,8 @@ struct Group {
     whole: Option<Whole>,
 }
 
-#[derive(Default)]
 struct Whole {
+    family: Family,
     ending: Option<Ending>,
     /// The program ended: what is left is up to the wait thread.
     exited: bool,
@@ -156,71 +173,129 @@ struct Ending {
     asked: BTreeSet<i32>,
 }
 
-impl Group {
-    /// How the program of a whole session is being ended, until it does.
-    fn leader_ending(&mut self) -> Option<&mut Ending> {
-        let whole = self.whole.as_mut().filter(|whole| !whole.exited)?;
-        whole.ending.as_mut()
-    }
-}
-
-impl Ending {
-    fn within(grace: Duration) -> Self {
+impl Whole {
+    fn new(leader: Pid, known: BTreeMap<i32, u64>, ending: Option<Ending>) -> Self {
         Self {
+            family: Family::new(leader, known),
+            ending,
+            exited: false,
+        }
+    }
+
+    fn look(&mut self) {
+        self.family.look(&mut Table::read());
+    }
+
+    fn is_empty(&self) -> bool {
+        self.family.known().is_empty()
+    }
+
+    /// Sends SIGTERM to all that did not get it yet, with this long to end if
+    /// nobody was asked before.
+    fn ask(&mut self, leader: Pid, grace: Duration) {
+        let ending = self.ending.get_or_insert_with(|| Ending {
             deadline: Instant::now() + grace,
             asked: BTreeSet::new(),
-        }
-    }
-
-    /// Sends SIGTERM to all that did not get it yet.
-    fn ask(&mut self, session: Pid) {
-        let mut members = members::of(session);
+        });
+        let mut members: Vec<Member> = self.family.members().collect();
         // First the shell, or it could go on to its next command.
-        members.sort_by_key(|pid| *pid != session);
-        for pid in members {
+        members.sort_by_key(|(pid, _)| *pid != leader);
+        for member in members {
+            let (pid, _) = member;
             // A shell ignores it until it is about to run the command, and is
             // asked again later.
-            if pid == session && members::ignores_term(pid) {
+            if pid == leader && members::ignores_term(pid) {
                 continue;
             }
-            if self.asked.insert(pid.as_raw_nonzero().get()) {
-                let _ = members::signal(pid, session, Signal::TERM);
+            if ending.asked.insert(pid.as_raw_nonzero().get()) {
+                let _ = members::signal(member, Signal::TERM);
                 // One that is stopped would not notice.
-                let _ = members::signal(pid, session, Signal::CONT);
+                let _ = members::signal(member, Signal::CONT);
             }
         }
+        // Those that were being started. They end with the others, or are forced.
+        self.look();
+    }
+
+    /// Returns whether there was anyone to signal. Only before the program is
+    /// reaped.
+    fn kill(&self, leader: Pid) -> bool {
+        // Even if the system told nothing about the processes.
+        let _ = kill_process_group(leader, Signal::KILL);
+        let members = self.family.members();
+        // Not `any`, which would stop at the first one.
+        let killed = members.filter(|member| members::signal(*member, Signal::KILL).is_ok());
+        killed.count() > 0
     }
 }
 
-/// Returns whether there was anyone to signal.
-fn kill_all(session: Pid) -> bool {
-    let members = members::of(session).into_iter();
-    // Not `any`, which would stop at the first one.
-    let killed = members.filter(|pid| members::signal(*pid, session, Signal::KILL).is_ok());
-    killed.count() > 0
+/// `Err` too if it is not one, because its number was used again.
+fn check_terminal(descriptor: RawFd) -> anyhow::Result<()> {
+    ensure!(descriptor > 2, "invalid descriptor");
+    // SAFETY: only asks, which fails if it is not open.
+    let is_terminal = isatty(unsafe { BorrowedFd::borrow_raw(descriptor) });
+    ensure!(is_terminal, "the terminal is missing");
+    Ok(())
 }
 
-impl Threads {
-    fn new(
-        pid: Pid,
-        master: Option<(OwnedFd, File, File)>,
-        group: Group,
-        output: Arc<Output>,
-        input: Arc<InputQueue>,
-    ) -> std::io::Result<Self> {
+/// The descriptors of a session, other than its terminal.
+struct Wakers {
+    reader_wake: UnixStream,
+    reader_woken: UnixStream,
+    exit_guard: UnixStream,
+    exited: UnixStream,
+}
+
+impl Wakers {
+    fn new() -> std::io::Result<Self> {
         let (reader_wake, reader_woken) = UnixStream::pair()?;
         reader_wake.set_nonblocking(true)?;
         reader_woken.set_nonblocking(true)?;
         // Becomes readable forever once the wait thread drops its end.
         let (exit_guard, exited) = UnixStream::pair()?;
-        let (master, files) = match master {
-            Some((master, reader, writer)) => (Some(master), Some((reader, writer))),
-            None => (None, None),
-        };
+        Ok(Self {
+            reader_wake,
+            reader_woken,
+            exit_guard,
+            exited,
+        })
+    }
+}
+
+impl Saved {
+    /// For a session that cannot go on: its processes are told that the terminal
+    /// is gone. Only if no engine is to have it anymore.
+    pub fn hang_up(&self) {
+        if let Some(pid) = Pid::from_raw(self.pid).filter(|_| !self.reaped && self.pid > 0) {
+            let _ = kill_process_group(pid, Signal::HUP);
+            let _ = spawn_thread(format!("pty-x-{}", self.pid), move || {
+                while let Err(Errno::INTR) = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED) {}
+            });
+        }
+        if let Some(master) = self.master.filter(|master| check_terminal(*master).is_ok()) {
+            // SAFETY: nothing else in this process owns it.
+            drop(unsafe { File::from_raw_fd(master) });
+        }
+    }
+}
+
+impl Threads {
+    fn new(
+        pid: Pid,
+        group: Group,
+        output: Arc<Output>,
+        input: Arc<InputQueue>,
+    ) -> std::io::Result<Self> {
+        let Wakers {
+            reader_wake,
+            reader_woken,
+            exit_guard,
+            exited,
+        } = Wakers::new()?;
         Ok(Self {
             shared: Arc::new(Shared {
                 pid,
-                master: Mutex::new(master),
+                master: Mutex::default(),
                 paused: AtomicBool::new(false),
                 exit: OnceLock::new(),
                 reader_wake,
@@ -228,7 +303,6 @@ impl Threads {
                 group_changed: Condvar::new(),
             }),
             left: None,
-            master: files,
             reader_woken,
             exit_guard,
             exited,
@@ -246,24 +320,26 @@ impl Threads {
         input: Arc<InputQueue>,
     ) -> anyhow::Result<Self> {
         let pid = Pid::from_raw(saved.pid).filter(|pid| pid.as_raw_nonzero().get() > 0);
-        let pid = pid.ok_or_else(|| anyhow::anyhow!("invalid process"))?;
-        let master = match saved.master {
-            Some(master) => Some(copies(handoff::copy(master)?.as_fd())?),
-            None => None,
-        };
+        let pid = pid.context("invalid process")?;
+        if let Some(master) = saved.master {
+            check_terminal(master)?;
+        }
         let group = Group {
             kill_requested: saved.kill_requested,
             kill_pending: saved.kill_pending,
             reaped: saved.reaped,
-            whole: saved.whole.as_ref().map(|whole| Whole {
-                ending: whole.ending.as_ref().map(|ending| Ending {
+            whole: saved.whole.as_ref().map(|whole| {
+                let ending = whole.ending.as_ref().map(|ending| Ending {
                     deadline: Instant::now() + Duration::from_millis(ending.left).min(STOP_GRACE),
                     asked: ending.asked.clone(),
-                }),
-                exited: false,
+                });
+                Whole {
+                    exited: saved.reaped,
+                    ..Whole::new(pid, whole.known.clone(), ending)
+                }
             }),
         };
-        let mut threads = Self::new(pid, master, group, output, input)?;
+        let mut threads = Self::new(pid, group, output, input)?;
         threads.left = saved.master;
         if saved.reaped {
             let _ = threads.shared.exit.set(exit_code);
@@ -273,20 +349,32 @@ impl Threads {
         Ok(threads)
     }
 
-    /// Dropping the terminal does not end the process: that is up to the caller.
-    pub fn start(self) -> (Pty, std::io::Result<()>) {
+    /// `master` is the terminal, unless another engine left one. Dropping it does
+    /// not end the process: that is up to the caller. Until `patience`, a thread
+    /// that cannot start is tried again.
+    pub fn start(
+        self,
+        master: Option<File>,
+        patience: Option<Instant>,
+    ) -> (Pty, std::io::Result<()>) {
         let Self {
             shared,
             left,
-            master,
             reader_woken,
             exit_guard,
             exited,
             output,
             input,
         } = self;
-        // SAFETY: nothing else in this process owns it.
-        drop(left.map(|left| unsafe { OwnedFd::from_raw_fd(left) }));
+        let left = left.map(|left| {
+            // SAFETY: open, as `adopt` checked, and nothing else owns it.
+            let left = unsafe { File::from_raw_fd(left) };
+            // The programs started from here on must not get it.
+            let _ = fcntl_setfd(&left, FdFlags::CLOEXEC);
+            left
+        });
+        let master = master.or(left).map(Arc::new);
+        lock(&shared.master).clone_from(&master);
         let pty = Pty {
             shared: shared.clone(),
         };
@@ -309,73 +397,156 @@ impl Threads {
             let shared = shared.clone();
             let queue = input.clone();
             let result = output.clone();
-            started = spawn_thread(name("x"), move || {
+            started = start_thread(name("x"), patience, move || {
                 wait_loop(&shared, &queue, exit_guard, &result);
                 result.gone.send_replace(true);
             });
         }
-        if let Some((reader, writer)) = master {
+        if let Some(master) = master {
             let read = name("r");
             let write = name("w");
+            let writer = master.clone();
             started = started
                 .and_then(|()| {
-                    spawn_thread(read, move || {
-                        read_loop(&shared, &reader, &reader_woken, &output)
+                    start_thread(read, patience, move || {
+                        read_loop(&shared, &master, &reader_woken, &output)
                     })
                 })
-                .and_then(|()| spawn_thread(write, move || write_loop(&input, &writer, &exited)));
+                .and_then(|()| {
+                    start_thread(write, patience, move || {
+                        write_loop(&input, &writer, &exited)
+                    })
+                });
         }
         (pty, started)
     }
 }
 
-/// One descriptor to resize, one to read and one to write.
-fn copies(master: BorrowedFd) -> std::io::Result<(OwnedFd, File, File)> {
-    let copy = || master.try_clone_to_owned();
-    Ok((copy()?, copy()?.into(), copy()?.into()))
+fn start_thread(
+    name: String,
+    patience: Option<Instant>,
+    body: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let body = Arc::new(Mutex::new(Some(body)));
+    loop {
+        let body = body.clone();
+        let started = spawn_thread(name.clone(), move || {
+            let body = lock(&body).take();
+            if let Some(body) = body {
+                body();
+            }
+        });
+        if started.is_ok() || patience.is_none_or(|until| until <= Instant::now()) {
+            return started;
+        }
+        std::thread::sleep(THREAD_RETRY);
+    }
+}
+
+/// Starts the program as the leader of a session of its own, in the terminal
+/// `path`. Not with portable-pty, which would pass on the limit of open files of
+/// the engine.
+fn start_program(
+    CommandSpec { program, args, env }: &CommandSpec,
+    cwd: &std::path::Path,
+    path: &std::path::Path,
+) -> anyhow::Result<Pid> {
+    let path = CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))?;
+    // Otherwise the engine could get it as its own terminal.
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: `path` ends with a NUL, and a new descriptor has no owner.
+    let slave = unsafe {
+        let slave = libc::open(path.as_ptr(), flags);
+        if slave < 0 {
+            return Err(std::io::Error::last_os_error()).context("cannot open the terminal");
+        }
+        File::from_raw_fd(slave)
+    };
+    let mut command = Command::new(program);
+    command.args(args).current_dir(cwd).env_clear();
+    // Programs expect it, and it may be missing in the environment.
+    let mut shell = CommandBuilder::new(program);
+    shell.env_clear();
+    for (name, value) in env {
+        shell.env(name, value);
+    }
+    command.env("SHELL", shell.get_shell()).envs(env);
+    command
+        .stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+    // Only the engine needs more.
+    let limit = descriptors::original().map(|original| Rlimit {
+        current: Some(original),
+        ..getrlimit(Resource::Nofile)
+    });
+    let prepare = move || {
+        // SAFETY: only calls that are allowed between `fork` and `exec`, with
+        // values that outlive them.
+        unsafe {
+            for signal in [
+                libc::SIGCHLD,
+                libc::SIGHUP,
+                libc::SIGINT,
+                libc::SIGQUIT,
+                libc::SIGTERM,
+                libc::SIGALRM,
+            ] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            let mut none = std::mem::zeroed();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        if let Some(limit) = &limit {
+            let _ = setrlimit(Resource::Nofile, *limit);
+        }
+        Ok(())
+    };
+    // SAFETY: see `prepare`.
+    unsafe { command.pre_exec(prepare) };
+    let child = command.spawn();
+    let child = child.with_context(|| format!("cannot run {}", program.display()))?;
+    // Dropping it does nothing. From here on only the pid is used, which is all
+    // that is left after another engine took over.
+    Pid::from_raw(child.id() as i32).context("a program without a pid")
 }
 
 impl Pty {
     pub fn spawn(
-        command: CommandBuilder,
-        size: PtySize,
+        spec: &SpawnSpec,
         whole: bool,
         output: Arc<Output>,
         input: Arc<InputQueue>,
     ) -> Result<Self> {
         let pair = native_pty_system()
-            .openpty(size)
+            .openpty(pty_size(spec.cols, spec.rows))
             .map_err(SessionError::Pty)?;
         let fd = pair
             .master
             .as_raw_fd()
             .expect("a Unix PTY has a descriptor");
         // SAFETY: `pair.master` owns `fd` and outlives this borrow.
-        let master = copies(unsafe { BorrowedFd::borrow_raw(fd) })?;
+        let master = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?;
         // Shared by every duplicate of the descriptor.
-        rustix::io::ioctl_fionbio(&master.0, true).map_err(std::io::Error::from)?;
+        rustix::io::ioctl_fionbio(&master, true).map_err(std::io::Error::from)?;
 
-        let child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(SessionError::Pty)?;
+        let pid = pair.master.tty_name().context("a terminal without a name");
+        let pid = pid.and_then(|path| start_program(&spec.command, &spec.cwd, &path));
+        let pid = pid.map_err(SessionError::Pty)?;
         // The terminal only reports its end if we do not hold it open.
         drop(pair);
-        let pid = child
-            .process_id()
-            .and_then(|pid| Pid::from_raw(pid as i32))
-            .expect("a running child has a pid");
-        // Dropping it does nothing. From here on only the pid is used, which is
-        // all that is left after another engine took over.
-        drop(child);
 
         let group = Group {
-            whole: whole.then(Whole::default),
+            whole: whole.then(|| Whole::new(pid, BTreeMap::new(), None)),
             ..Group::default()
         };
-        let threads = Threads::new(pid, Some(master), group, output, input);
+        let threads = Threads::new(pid, group, output, input);
         let (pty, started) = match threads {
-            Ok(threads) => threads.start(),
+            Ok(threads) => threads.start(Some(master.into()), None),
             Err(error) => {
                 let _ = kill_process_group(pid, Signal::KILL);
                 let _ = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED);
@@ -399,6 +570,7 @@ impl Pty {
             kill_requested: group.kill_requested,
             kill_pending: group.kill_pending,
             whole: group.whole.as_ref().map(|whole| SavedWhole {
+                known: whole.family.known().clone(),
                 ending: whole.ending.as_ref().map(|ending| {
                     let left = ending.deadline.saturating_duration_since(Instant::now());
                     SavedEnding {
@@ -446,18 +618,33 @@ impl Pty {
         self.shared.end(STOP_GRACE);
     }
 
-    /// The program, which leads the session.
-    pub fn leader(&self) -> Pid {
-        self.shared.pid
+    /// Of a whole session, all that the program started and is running. `None`
+    /// for others, or once the program ended.
+    pub fn members(&self, table: &mut Table) -> Option<Vec<Member>> {
+        let mut group = lock(&self.shared.group);
+        let whole = group.whole.as_mut().filter(|whole| !whole.exited)?;
+        whole.family.look(table);
+        Some(whole.family.members().collect())
     }
 
-    /// Whether `pid` runs in this terminal. portable-pty makes the process the
+    /// Remembers what the program of a whole session started. Returns `false` for
+    /// others, or once the program ended.
+    pub fn track(&self, table: &mut Table) -> bool {
+        let mut group = lock(&self.shared.group);
+        let whole = group.whole.as_mut().filter(|whole| !whole.exited);
+        whole.is_some_and(|whole| {
+            whole.family.track(table);
+            true
+        })
+    }
+
+    /// Whether `pid` runs in this terminal. The process of the session is the
     /// leader of a session of its own, so its pid is the id of that session and
     /// all that it starts has it, except for what leaves the terminal.
     pub fn has_process(&self, pid: u32) -> bool {
         // Without a pid the system would answer about this very process.
         let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
-        pid.is_some_and(|pid| members::is_member(pid, self.shared.pid))
+        pid.is_some_and(|pid| members::is_in_session(pid, self.shared.pid))
     }
 }
 
@@ -508,14 +695,13 @@ impl Shared {
         let Some(whole) = &mut group.whole else {
             return;
         };
-        let mut new = Ending::within(grace);
         if let Some(ending) = &mut whole.ending {
-            ending.deadline = ending.deadline.min(new.deadline);
+            ending.deadline = ending.deadline.min(Instant::now() + grace);
             self.group_changed.notify_all();
             return;
         }
-        new.ask(self.pid);
-        whole.ending = Some(new);
+        whole.look();
+        whole.ask(self.pid, grace);
         self.enforce_later(&mut group);
     }
 
@@ -527,35 +713,47 @@ impl Shared {
             return;
         }
         // Without a thread to wait for the deadline, force it now.
-        if let Some(ending) = group.whole.as_mut().and_then(|whole| whole.ending.as_mut()) {
-            ending.deadline = Instant::now();
+        if let Some(whole) = &mut group.whole {
+            if let Some(ending) = &mut whole.ending {
+                ending.deadline = Instant::now();
+            }
+            whole.look();
+            whole.kill(self.pid);
         }
-        kill_all(self.pid);
     }
 
     fn enforce(&self) {
         let leader = self.pid.as_raw_nonzero().get();
-        let mut group = lock(&self.group);
-        while let Some(ending) = group.leader_ending() {
-            let late = ending.deadline <= Instant::now();
-            let mut wait = ending.deadline.saturating_duration_since(Instant::now());
-            if late || !ending.asked.contains(&leader) {
-                wait = LEADER_CHECK;
-                // The gate comes first.
-                drop(group);
-                {
-                    let _gate = pass();
-                    let mut group = lock(&self.group);
-                    match group.leader_ending() {
-                        Some(_) if late => drop(kill_all(self.pid)),
-                        Some(ending) if !members::ignores_term(self.pid) => ending.ask(self.pid),
-                        _ => {}
-                    }
+        loop {
+            let deadline = {
+                let _gate = pass();
+                let mut group = lock(&self.group);
+                let Some(whole) = group.whole.as_mut().filter(|whole| !whole.exited) else {
+                    return;
+                };
+                // Also to know those that lose their parents meanwhile.
+                whole.look();
+                let Some(ending) = &whole.ending else {
+                    return;
+                };
+                let deadline = ending.deadline;
+                if deadline <= Instant::now() {
+                    whole.kill(self.pid);
+                } else if !ending.asked.contains(&leader) && !members::ignores_term(self.pid) {
+                    whole.ask(self.pid, STOP_GRACE);
                 }
-                group = lock(&self.group);
+                deadline
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            let wait = if left.is_zero() {
+                LEADER_CHECK
+            } else {
+                left.min(LEADER_CHECK)
+            };
+            let group = lock(&self.group);
+            if group.whole.as_ref().is_some_and(|whole| !whole.exited) {
+                drop(self.group_changed.wait_timeout(group, wait));
             }
-            let waited = self.group_changed.wait_timeout(group, wait);
-            group = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
@@ -563,32 +761,32 @@ impl Shared {
     /// reaped, no other session can have the same id.
     fn clear(&self, output: &Output) {
         let start = Instant::now();
-        {
-            let _gate = pass();
-            let mut group = lock(&self.group);
-            let Some(whole) = &mut group.whole else {
-                return;
-            };
-            whole.exited = true;
-            if !members::of(self.pid).is_empty() {
-                let ending = whole
-                    .ending
-                    .get_or_insert_with(|| Ending::within(STOP_GRACE));
-                ending.ask(self.pid);
-            }
-            self.group_changed.notify_all();
-        }
         let mut forced = None;
-        while !members::of(self.pid).is_empty() {
+        loop {
             {
                 let _gate = pass();
-                let group = lock(&self.group);
-                let ending = group.whole.as_ref().and_then(|whole| whole.ending.as_ref());
+                let mut group = lock(&self.group);
+                let Some(whole) = &mut group.whole else {
+                    return;
+                };
+                whole.look();
+                if !std::mem::replace(&mut whole.exited, true) {
+                    if !whole.is_empty() {
+                        whole.ask(self.pid, STOP_GRACE);
+                    }
+                    self.group_changed.notify_all();
+                }
+                if whole.is_empty() {
+                    return;
+                }
+                let ending = whole.ending.as_ref();
                 if ending.is_none_or(|ending| ending.deadline <= Instant::now()) {
                     let forced = forced.get_or_insert_with(Instant::now);
-                    let killed = kill_all(self.pid);
-                    if forced.elapsed() > KILL_LIMIT || !killed && !members::of(self.pid).is_empty()
-                    {
+                    let before = whole.family.known().clone();
+                    let killed = whole.kill(self.pid);
+                    whole.look();
+                    let refused = !killed && *whole.family.known() == before;
+                    if !whole.is_empty() && (forced.elapsed() > KILL_LIMIT || refused) {
                         // Stuck in the system, or of another user.
                         log::write("some processes of a service could not be ended");
                         return;

@@ -90,6 +90,45 @@ pub const STUBBORN: &str = "trap '' TERM; echo $$ >leader; while :; do sleep 1; 
 pub const COUNTING: &str =
     "exec sh -c 'trap \"echo asked >>asked\" TERM; echo $$ >leader; while :; do sleep 0.2; done'";
 
+/// Leaves a process that is in another session, whose parent ended, and that
+/// ignores SIGTERM.
+pub const ORPHANING: &str = "sh -c 'setsid sh -c \"trap : TERM; echo \\$\\$ >child; \
+     while :; do :; done\" & while [ ! -e go ]; do sleep 0.1; done'; echo $$ >leader; sleep 1005";
+
+/// Waits until the engine found it, and then takes its parent away.
+pub fn orphan(sandbox: &Sandbox, client: &mut Client, session: u32) -> i32 {
+    let child = wait_pid(sandbox, "child");
+    wait_busy(client, session);
+    fs::write(sandbox.path("work/go"), "").unwrap();
+    wait_pid(sandbox, "leader");
+    let parent = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &child.to_string()])
+        .output()
+        .unwrap();
+    let parent = String::from_utf8(parent.stdout).unwrap();
+    assert!(
+        !members(wait_pid(sandbox, "leader"))
+            .iter()
+            .any(|line| { line.split_whitespace().nth(1) == Some(parent.trim()) })
+    );
+    child
+}
+
+/// Waits for a sample that has what a busy process uses.
+pub fn wait_busy(client: &mut Client, session: u32) {
+    client.ok("monitor.watch", json!({"on": true}));
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < DEADLINE, "nothing is busy");
+        let sample = client.event("monitor.sample");
+        let mut sessions = sample["sessions"].as_array().unwrap().iter();
+        let usage = sessions.find(|usage| usage["id"] == session);
+        if usage.is_some_and(|usage| usage["cpu"].as_f64().unwrap() > 1.0) {
+            return;
+        }
+    }
+}
+
 // The file
 
 #[test]
@@ -330,18 +369,24 @@ fn a_service_and_its_session_have_the_same_name() {
 fn a_stop_ends_all_that_the_service_started_and_nothing_else() {
     let (sandbox, _engine, mut client, project) = setup();
     // An interactive shell gives each job a group of its own. The last one leaves
-    // the session, as a daemon does.
+    // the session, and one that it starts does it again.
     let command = "echo $$ >leader; \
          sleep 1001 & \
          sh -c 'sleep 1002 & sh -c \"set -m; sleep 1003 & wait\" & wait' & \
-         setsid sh -c 'echo $$ >daemon; exec sleep 1004' & \
+         sh -c 'setsid sh -c \"setsid sleep 1008 & echo \\$! >far; \
+         echo \\$\\$ >daemon; exec sleep 1004\" & wait' & \
          sleep 1005; echo next >next";
     let stranger = Engine(Command::new("sleep").arg("1006").spawn().unwrap());
     let other = client.create(&project, "shell");
     client.input(other, "sleep 1007 & echo $! >job\n");
     let (service, id) = run(&mut client, &project, command);
     let leader = wait_pid(&sandbox, "leader");
-    let daemon = wait_pid(&sandbox, "daemon");
+    let daemons = ["far", "daemon"].map(|name| wait_pid(&sandbox, name));
+    // Another service, which did the same.
+    let theirs =
+        "sh -c 'setsid sh -c \"echo \\$\\$ >theirs; exec sleep 1009\" & wait' & sleep 1010";
+    run(&mut client, &project, theirs);
+    let theirs = wait_pid(&sandbox, "theirs");
     let job = wait_pid(&sandbox, "job");
     eventually("all of them", || {
         let members = members(leader).join("\n");
@@ -366,14 +411,38 @@ fn a_stop_ends_all_that_the_service_started_and_nothing_else() {
     // The shell did not go on.
     assert!(!sandbox.path("work/next").exists());
 
-    for pid in [daemon, job, stranger.0.id() as i32] {
+    for pid in daemons {
+        assert!(!is_running(pid));
+    }
+    for pid in [theirs, job, stranger.0.id() as i32] {
         assert!(is_running(pid));
     }
-    let kill = Command::new("kill").arg(daemon.to_string()).status();
-    assert!(kill.unwrap().success());
     // Again, with nothing to stop.
     client.ok("service.stop", json!({"id": service}));
-    assert_eq!(sessions(&mut client).len(), 2);
+    assert_eq!(sessions(&mut client).len(), 3);
+}
+
+#[test]
+fn what_left_the_terminal_ends_with_a_service_that_ends_by_itself() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let command = "sh -c 'setsid sh -c \"echo \\$\\$ >child; while :; do :; done\" & wait' & \
+         while [ ! -e go ]; do sleep 0.1; done; exit 7";
+    let (_, id) = run(&mut client, &project, command);
+    let child = wait_pid(&sandbox, "child");
+    wait_busy(&mut client, id);
+    fs::write(sandbox.path("work/go"), "").unwrap();
+    assert_eq!(wait_end(&mut client, id)["exitCode"], 7);
+    assert!(!is_running(child));
+}
+
+#[test]
+fn what_left_the_terminal_ends_with_the_engine() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let (_, id) = run(&mut client, &project, ORPHANING);
+    let child = orphan(&sandbox, &mut client, id);
+    engine.signal("-TERM");
+    assert!(engine.wait().success());
+    assert!(!is_running(child));
 }
 
 #[test]

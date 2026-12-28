@@ -18,7 +18,7 @@ use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 #[cfg(unix)]
@@ -46,7 +46,7 @@ use crate::session::{
 };
 use crate::store::{ServiceStore, SettingsStore, Store};
 #[cfg(unix)]
-use crate::{limits, monitor::Meter, protocol::LimitWindow};
+use crate::{descriptors, limits, members::Table, monitor::Meter, protocol::LimitWindow};
 use crate::{lock, log, now_ms, paths};
 
 const PROTOCOL: u32 = 1;
@@ -77,6 +77,22 @@ const SHORTEST_READING: Duration = Duration::from_millis(250);
 /// For what was already being done when this engine is to be replaced.
 #[cfg(unix)]
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
+
+/// For the system to have threads for all the sessions of another engine.
+#[cfg(unix)]
+const START_LIMIT: Duration = Duration::from_secs(10);
+
+/// Between two looks at what a service started. What it starts and loses its
+/// parent in between is only found if it stayed in the terminal. Most of it comes
+/// at the beginning.
+#[cfg(unix)]
+const TRACK_INTERVAL: Duration = Duration::from_secs(2);
+
+#[cfg(unix)]
+const FIRST_TRACK_INTERVAL: Duration = Duration::from_millis(250);
+
+#[cfg(unix)]
+const FIRST_TRACK_TIME: Duration = Duration::from_secs(10);
 
 /// Ways of ending that are not a failure: success, SIGHUP, Ctrl+C and SIGTERM.
 const CLEAN_EXITS: [i32; 4] = [0, 129, 130, 143];
@@ -204,6 +220,32 @@ pub struct Registry {
     pub processes: Counter,
 }
 
+/// What is also on the disk.
+#[derive(Clone, Default)]
+#[cfg_attr(unix, derive(Serialize, Deserialize))]
+pub struct Contents {
+    projects: Vec<Project>,
+    services: Vec<Service>,
+    settings: Settings,
+}
+
+/// Where the engine keeps its [`Contents`].
+pub struct Stores {
+    pub projects: Store,
+    pub services: ServiceStore,
+    pub settings: SettingsStore,
+}
+
+impl Stores {
+    pub fn load(&self) -> std::io::Result<Contents> {
+        Ok(Contents {
+            projects: self.projects.load()?,
+            services: self.services.load()?,
+            settings: self.settings.load(),
+        })
+    }
+}
+
 struct State {
     projects: Vec<Project>,
     /// May have some of projects that are gone, if a file was lost. Those are
@@ -284,9 +326,10 @@ struct Owner {
     activity: Activity,
 }
 
-/// All that the next engine needs to know. The projects and the settings are on
-/// the disk, and the clients connect again. `P` starts as what was written about
-/// a terminal, and gets closer to one that works.
+/// All that the next engine needs to know. It reads no file: at that point there
+/// is nobody to tell that one cannot be read. The clients connect again. `P`
+/// starts as what was written about a terminal, and gets closer to one that
+/// works.
 #[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 pub struct Saved<P> {
@@ -297,6 +340,9 @@ pub struct Saved<P> {
     starts: Vec<SavedStart>,
     #[serde(default)]
     limits: Vec<AgentLimits>,
+    /// Older engines leave it out, and then the files are read.
+    #[serde(default)]
+    pub contents: Option<Contents>,
 }
 
 /// Those who wait for it lose the connection, but it still happens.
@@ -333,24 +379,39 @@ impl<P> Default for Saved<P> {
             closing: Vec::new(),
             starts: Vec::new(),
             limits: Vec::new(),
+            contents: Some(Contents::default()),
         }
     }
 }
 
 #[cfg(unix)]
 impl<P> Saved<P> {
-    /// Stops at the first terminal that `change` fails for.
+    pub fn has_contents(&self) -> bool {
+        self.contents.is_some()
+    }
+
+    pub fn terminals(&self) -> impl Iterator<Item = &P> {
+        let sessions = self.sessions.iter().map(|session| &session.pty);
+        sessions.chain(self.closing.iter().map(|(_, pty)| pty))
+    }
+
+    /// Stops at the first terminal that `change` fails for, and leaves out the
+    /// sessions of those that it returns `None` for.
     pub fn try_map<Q>(
         self,
-        mut change: impl FnMut(P) -> anyhow::Result<Q>,
+        mut change: impl FnMut(P) -> anyhow::Result<Option<Q>>,
     ) -> anyhow::Result<Saved<Q>> {
         let mut changed = Saved {
             next_session: self.next_session,
             starts: self.starts,
             limits: self.limits,
+            contents: self.contents,
             ..Saved::default()
         };
         for saved in self.sessions {
+            let Some(pty) = change(saved.pty)? else {
+                continue;
+            };
             changed.sessions.push(SavedSession {
                 info: saved.info,
                 key: saved.key,
@@ -358,11 +419,13 @@ impl<P> Saved<P> {
                 watched: saved.watched,
                 asked_to_stop: saved.asked_to_stop,
                 closes: saved.closes,
-                pty: change(saved.pty)?,
+                pty,
             });
         }
         for (id, pty) in self.closing {
-            changed.closing.push((id, change(pty)?));
+            if let Some(pty) = change(pty)? {
+                changed.closing.push((id, pty));
+            }
         }
         Ok(changed)
     }
@@ -703,18 +766,17 @@ impl Registry {
     /// `hook` is the path of this program, if known. The replacements asked for
     /// go to `replacements`.
     pub fn new(
-        store: Store,
-        service_store: ServiceStore,
-        settings_store: SettingsStore,
+        stores: Stores,
+        contents: Contents,
         program: Program,
         hook: Option<PathBuf>,
         replacements: mpsc::Sender<Replacement>,
-    ) -> std::io::Result<Self> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             state: Mutex::new(State {
-                projects: store.load()?,
-                services: service_store.load()?,
-                settings: settings_store.load(),
+                projects: contents.projects,
+                services: contents.services,
+                settings: contents.settings,
                 limits: Vec::new(),
                 starts: BTreeMap::new(),
                 sessions: BTreeMap::new(),
@@ -730,9 +792,9 @@ impl Registry {
                 sampling: false,
                 shutting_down: false,
             }),
-            store,
-            service_store,
-            settings_store,
+            store: stores.projects,
+            service_store: stores.services,
+            settings_store: stores.settings,
             hook,
             program,
             replacements,
@@ -743,7 +805,7 @@ impl Registry {
             saving: tokio::sync::Mutex::default(),
             spawning: tokio::sync::RwLock::default(),
             processes: Counter::default(),
-        })
+        }
     }
 
     /// Carries out a request and queues its reply, except for the start of a
@@ -1337,11 +1399,14 @@ impl Registry {
                     .sessions
                     .values()
                     .filter(|entry| entry.is_live_service());
-                entries
-                    .map(|entry| (entry.info.id, entry.terminal.pty.leader()))
-                    .collect()
+                entries.map(|entry| entry.terminal.clone()).collect()
             };
             let read = blocking(move || {
+                let mut table = Table::read();
+                let services = services.iter().filter_map(|terminal: &Arc<Terminal>| {
+                    Some((terminal.id, terminal.pty.members(&mut table)?))
+                });
+                let services: Vec<_> = services.collect();
                 let sample = meter.read(&services);
                 (meter, sample)
             });
@@ -1525,6 +1590,8 @@ impl Registry {
     /// Announces the output and the end of a session. `process` is released
     /// when the process is gone, even if the session was closed long before.
     async fn follow(self: Arc<Self>, terminal: Arc<Terminal>, process: CounterGuard) {
+        #[cfg(unix)]
+        tokio::spawn(keep_track(terminal.clone()));
         let mut ticks = terminal.pty.subscribe();
         let tick = loop {
             let tick = *ticks.borrow_and_update();
@@ -1736,6 +1803,13 @@ impl Registry {
             return update_failed("O motor está ocupado. Tente de novo.");
         };
         let state = lock(&self.state);
+        if !descriptors::are_enough_for(state.sessions.len() + state.closing.len()) {
+            log::write("replacement refused: too many sessions for the limit of open files");
+            return update_failed(
+                "Há terminais demais abertos para o limite de arquivos do sistema. \
+                 Feche alguns e tente de novo. O motor atual continua funcionando.",
+            );
+        }
         let _frozen = session::freeze();
         self.replace_program(&state, binary, lock_file, listener)
             .unwrap_or_else(|failure| refused(&failure))
@@ -1760,6 +1834,7 @@ impl Registry {
             hook: self.hook.clone(),
             binary: binary.into(),
             registry,
+            open_files: descriptors::original(),
         })?;
         handoff::try_program(binary, &file)?;
 
@@ -1808,23 +1883,29 @@ impl Registry {
             closing: closing.collect::<std::io::Result<_>>()?,
             starts: starts.collect(),
             limits: state.limits.clone(),
+            contents: Some(Contents {
+                projects: state.projects.clone(),
+                services: state.services.clone(),
+                settings: state.settings,
+            }),
         })
     }
 
     /// Goes on with the sessions of the engine that this one replaced.
     #[cfg(unix)]
     pub fn resume(self: &Arc<Self>, saved: Saved<session::Adopted>) {
+        let patience = Instant::now() + START_LIMIT;
         let mut state = lock(&self.state);
         state.next_session = saved.next_session;
         state.limits = saved.limits;
         for (id, pty) in saved.closing {
-            let terminal = Arc::new(Terminal::new(id, pty.start()));
+            let terminal = Arc::new(Terminal::new(id, pty.start(patience)));
             state.closing.insert(id, terminal.clone());
             tokio::spawn(self.clone().follow(terminal, self.processes.enter()));
         }
         for saved in saved.sessions {
             let id = saved.info.id;
-            let terminal = Arc::new(Terminal::new(id, saved.pty.start()));
+            let terminal = Arc::new(Terminal::new(id, saved.pty.start(patience)));
             if saved.watched {
                 // The clients that showed it are gone, as in `disconnect`.
                 terminal.pty.blur();
@@ -2007,6 +2088,26 @@ pub enum InputError {
     Write(#[from] WriteError),
 }
 
+/// Remembers what a service starts, while it runs. Returns at once for others.
+#[cfg(unix)]
+async fn keep_track(terminal: Arc<Terminal>) {
+    let start = Instant::now();
+    loop {
+        let looked = terminal.clone();
+        let look = move || looked.pty.track(&mut Table::read());
+        if !blocking(look).await.unwrap_or(true) {
+            return;
+        }
+        let first = start.elapsed() < FIRST_TRACK_TIME;
+        tokio::time::sleep(if first {
+            FIRST_TRACK_INTERVAL
+        } else {
+            TRACK_INTERVAL
+        })
+        .await;
+    }
+}
+
 #[cfg(unix)]
 fn try_empty_state(binary: &Path) -> anyhow::Result<()> {
     let state = Writer::new()?.finish(&handoff::State {
@@ -2018,6 +2119,7 @@ fn try_empty_state(binary: &Path) -> anyhow::Result<()> {
         hook: None,
         binary: binary.into(),
         registry: Saved::default(),
+        open_files: None,
     })?;
     handoff::try_program(binary, &state)
 }

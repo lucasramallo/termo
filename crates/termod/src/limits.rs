@@ -26,10 +26,17 @@ const MAX_AHEAD_MS: u64 = 400 * DAY_MS;
 /// changes from one answer to the next.
 const SAME_RENEWAL_MS: u64 = 60 * 1000;
 
-/// The windows that Claude Code tells, without those that make no sense.
-pub fn from_claude(windows: &Value) -> Vec<LimitWindow> {
-    let windows = windows.as_array().into_iter().flatten();
-    windows.filter_map(window).take(MAX_WINDOWS).collect()
+/// The windows that Claude Code tells, without those that make no sense: one of
+/// them would make the engine refuse the others too.
+pub fn from_claude(windows: &Value, now: u64) -> Vec<LimitWindow> {
+    let mut good: Vec<LimitWindow> = Vec::new();
+    for window in windows.as_array().into_iter().flatten().filter_map(window) {
+        let repeated = good.iter().any(|other| other.kind == window.kind);
+        if !repeated && has_sense(&window, now) && good.len() < MAX_WINDOWS {
+            good.push(window);
+        }
+    }
+    good
 }
 
 fn window(value: &Value) -> Option<LimitWindow> {
@@ -38,7 +45,7 @@ fn window(value: &Value) -> Option<LimitWindow> {
         Value::Null => None,
         time => Some(parse_time(time.as_str()?)?),
     };
-    let window = LimitWindow {
+    Some(LimitWindow {
         minutes: match kind {
             "five_hour" => Some(5 * 60),
             "seven_day" => Some(7 * 24 * 60),
@@ -47,23 +54,21 @@ fn window(value: &Value) -> Option<LimitWindow> {
         kind: kind.into(),
         percent_used: value["percentUsed"].as_f64()?,
         resets_at,
-    };
-    has_sense(&window).then_some(window)
+    })
 }
 
-fn has_sense(window: &LimitWindow) -> bool {
+fn has_sense(window: &LimitWindow, now: u64) -> bool {
     (1..=MAX_KIND).contains(&window.kind.len())
         && !window.kind.contains(char::is_control)
         && (0.0..=MAX_PERCENT).contains(&window.percent_used)
+        && window.resets_at.is_none_or(|at| at <= now + MAX_AHEAD_MS)
 }
 
 /// Whether a report can be used, as a whole.
 pub fn is_valid(windows: &[LimitWindow], now: u64) -> bool {
     let kinds = || windows.iter().map(|window| &window.kind);
     (1..=MAX_WINDOWS).contains(&windows.len())
-        && windows.iter().all(|window| {
-            has_sense(window) && window.resets_at.is_none_or(|at| at <= now + MAX_AHEAD_MS)
-        })
+        && windows.iter().all(|window| has_sense(window, now))
         && kinds()
             .enumerate()
             .all(|(at, kind)| kinds().take(at).all(|other| other != kind))
@@ -289,6 +294,8 @@ mod tests {
             {"kind": "bad_time", "percentUsed": 1, "resetsAt": "tomorrow"},
             {"kind": "bad_type", "percentUsed": 1, "resetsAt": 5},
             {"kind": "no_percent"},
+            {"kind": "five_hour", "percentUsed": 99, "resetsAt": "2026-12-28T18:00:00Z"},
+            {"kind": "far", "percentUsed": 1, "resetsAt": "2099-01-01T00:00:00Z"},
             {"kind": "negative", "percentUsed": -1},
             {"kind": "x".repeat(65), "percentUsed": 1},
             {"kind": "", "percentUsed": 1},
@@ -296,7 +303,7 @@ mod tests {
             7,
         ]);
         assert_eq!(
-            json!(from_claude(&list)),
+            json!(from_claude(&list, NOW)),
             json!([
                 {"minutes": 300, "kind": "five_hour", "percentUsed": 23.5, "resetsAt": NOW},
                 {"minutes": 10080, "kind": "seven_day", "percentUsed": 101.0, "resetsAt": null},
@@ -304,10 +311,12 @@ mod tests {
             ])
         );
         for other in [json!(null), json!({}), json!([]), json!("x")] {
-            assert_eq!(from_claude(&other), []);
+            assert_eq!(from_claude(&other, NOW), []);
         }
-        let many = vec![json!({"kind": "k", "percentUsed": 1}); 1000];
-        assert_eq!(from_claude(&many.into()).len(), MAX_WINDOWS);
+        let many = (0..1000).map(|at| json!({"kind": at.to_string(), "percentUsed": 1}));
+        let many = from_claude(&many.collect(), NOW);
+        assert_eq!(many.len(), MAX_WINDOWS);
+        assert!(is_valid(&many, NOW));
     }
 
     #[test]

@@ -24,7 +24,7 @@ use anyhow::{Context, ensure};
 use rustix::io::{FdFlags, fcntl_setfd};
 use serde::{Deserialize, Serialize};
 
-use crate::{registry, session};
+use crate::{descriptors, paths, registry, session, store};
 
 /// Changes when an older engine writes something that this one cannot read. What
 /// is only added needs a default instead.
@@ -48,6 +48,9 @@ pub struct State {
     /// The program that takes over, as it was asked for.
     pub binary: PathBuf,
     pub registry: registry::Saved<session::Saved>,
+    /// See [`descriptors::original`].
+    #[serde(default)]
+    pub open_files: Option<u64>,
 }
 
 /// By the engine that wrote the state.
@@ -160,7 +163,18 @@ pub fn check() -> anyhow::Result<()> {
     // SAFETY: the standard input stays open for as long as this process runs.
     let input = unsafe { BorrowedFd::borrow_raw(0) }.try_clone_to_owned()?;
     let (state, snapshot) = Snapshot::read(&input.into())?;
-    state.registry.try_map(|pty| pty.restore(&snapshot))?;
+    let registry = &state.registry;
+    // This one has the limit that the engine has now, as it will after `execve`.
+    descriptors::raise();
+    let enough = descriptors::are_enough_for(registry.terminals().count());
+    ensure!(enough, "too many sessions for the limit of open files");
+    for pty in registry.terminals() {
+        pty.restore(&snapshot)?;
+    }
+    if !registry.has_contents() {
+        store::check(&paths::projects_file()?, &paths::services_file()?)
+            .context("cannot read the projects or the services")?;
+    }
     io::stdout().write_all(CHECKED.as_bytes())?;
     Ok(())
 }
@@ -316,6 +330,7 @@ mod tests {
             hook: None,
             binary: "/b".into(),
             registry: registry::Saved::default(),
+            open_files: None,
         }
     }
 
@@ -361,7 +376,8 @@ mod tests {
                 "closing": [[1, pty]],
             },
         });
-        serde_json::from_value::<State>(old).unwrap();
+        let old = serde_json::from_value::<State>(old).unwrap();
+        assert!(!old.registry.has_contents());
     }
 
     #[test]

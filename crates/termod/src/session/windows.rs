@@ -12,7 +12,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use super::cursor_query::CursorQuery;
-use super::{IO_CHUNK, InputQueue, Output, Result, SessionError, lock, spawn_thread};
+use super::{
+    IO_CHUNK, InputQueue, Output, Result, SessionError, SpawnSpec, lock, pty_size, spawn_thread,
+};
 
 pub struct Pty {
     shared: Arc<Shared>,
@@ -36,20 +38,19 @@ struct State {
 
 impl Pty {
     pub fn spawn(
-        command: CommandBuilder,
-        size: PtySize,
+        spec: &SpawnSpec,
         _whole: bool,
         output: Arc<Output>,
         input: Arc<InputQueue>,
     ) -> Result<Self> {
         let pair = native_pty_system()
-            .openpty(size)
+            .openpty(pty_size(spec.cols, spec.rows))
             .map_err(SessionError::Pty)?;
         let reader = pair.master.try_clone_reader().map_err(SessionError::Pty)?;
         let writer = pair.master.take_writer().map_err(SessionError::Pty)?;
         let child = pair
             .slave
-            .spawn_command(command)
+            .spawn_command(command_of(spec))
             .map_err(SessionError::Pty)?;
         // The pseudo console closes only when both halves are gone.
         drop(pair.slave);
@@ -109,6 +110,17 @@ impl Pty {
     pub fn stop(&self) {
         self.kill();
     }
+}
+
+fn command_of(spec: &SpawnSpec) -> CommandBuilder {
+    let mut command = CommandBuilder::new(&spec.command.program);
+    command.args(&spec.command.args);
+    command.cwd(&spec.cwd);
+    command.env_clear();
+    for (name, value) in &spec.command.env {
+        command.env(name, value);
+    }
+    command
 }
 
 fn wait_loop(shared: &Shared, mut child: Box<dyn Child + Send + Sync>, input: &InputQueue) {
