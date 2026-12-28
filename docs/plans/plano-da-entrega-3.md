@@ -157,8 +157,8 @@ Confirma que as teclas novas não são usadas pelos agents.
 - A ação `areas` só entra na tarefa 5, com a tecla e o item da lista.
 - A busca mostra a tecla à direita das ações que têm uma, e os botões, na dica. Os textos de tecla escritos à mão saem do código.
 
-- [ ] Testes do `keymap` nos dois sistemas, com teclado ABNT2, Caps Lock, AltGr e método de entrada. As combinações sem Shift continuam indo para o programa.
-- [ ] Testes de cada ação: em Agora, com diálogo ou menu aberto, com a tecla repetindo, sem projeto, com uma só sessão e com a grade ampliada.
+- [x] Testes do `keymap` nos dois sistemas, com teclado ABNT2, Caps Lock, AltGr e método de entrada. As combinações sem Shift continuam indo para o programa.
+- [x] Testes de cada ação: em Agora, com diálogo ou menu aberto, com a tecla repetindo, sem projeto, com uma só sessão e com a grade ampliada.
 
 ## Tarefa 4: dicionário de atalhos
 

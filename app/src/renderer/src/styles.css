@@ -1201,6 +1201,12 @@ dialog[open]:has(> .search) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.search li kbd {
+  flex: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12px;
+}
 .no-results {
   color: var(--ink-3);
 }

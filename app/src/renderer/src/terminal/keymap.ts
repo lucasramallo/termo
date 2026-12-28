@@ -1,9 +1,15 @@
 // Which keys are of Termo. Everything else goes to the program in the terminal.
 
-import type { Platform } from '../../../shared/api'
+import type { Platform, SessionKind } from '../../../shared/api'
+import type { Direction } from '../state/panes'
 
 export type Action =
   | { type: 'copy' | 'paste' | 'new-session' | 'hide-pane' | 'toggle-maximized' | 'search' | 'next-waiting' }
+  | { type: 'close-session' | 'rename-session' | 'last-session' | 'toggle-now' | 'settings' }
+  | { type: 'create-session'; kind: SessionKind }
+  /** To the next one, or to the one before. */
+  | { type: 'cycle-session' | 'cycle-project'; step: 1 | -1 }
+  | { type: 'focus-toward'; direction: Direction }
   /** `position` goes from 1 to 4. */
   | { type: 'focus-pane'; position: number }
   /** A line break, for the agents that take Enter as sending. */
@@ -16,7 +22,10 @@ export type KeyInput = Pick<
   'code' | 'key' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey' | 'isComposing' | 'getModifierState'
 >
 
-const letterActions: Partial<Record<string, Action>> = {
+type Actions = Partial<Record<string, Action>>
+
+/** With Ctrl+Shift, or Cmd on macOS. */
+const letterActions: Actions = {
   c: { type: 'copy' },
   v: { type: 'paste' },
   t: { type: 'new-session' },
@@ -24,6 +33,70 @@ const letterActions: Partial<Record<string, Action>> = {
   m: { type: 'toggle-maximized' },
   k: { type: 'search' },
   j: { type: 'next-waiting' }
+}
+
+/** With Shift on macOS too, where Cmd alone already means something else. */
+const shiftedActions: Actions = {
+  r: { type: 'rename-session' },
+  o: { type: 'last-session' },
+  a: { type: 'toggle-now' }
+}
+
+/** By place, as the comma: with Shift each layout types something else. */
+const kindActions: Actions = {
+  Digit1: { type: 'create-session', kind: 'shell' },
+  Digit2: { type: 'create-session', kind: 'claude' },
+  Digit3: { type: 'create-session', kind: 'codex' }
+}
+const paneActions: Actions = {
+  Digit1: { type: 'focus-pane', position: 1 },
+  Digit2: { type: 'focus-pane', position: 2 },
+  Digit3: { type: 'focus-pane', position: 3 },
+  Digit4: { type: 'focus-pane', position: 4 }
+}
+const commaActions: Actions = { Comma: { type: 'settings' } }
+
+const arrowActions: Actions = {
+  ArrowLeft: { type: 'focus-toward', direction: 'left' },
+  ArrowRight: { type: 'focus-toward', direction: 'right' },
+  ArrowUp: { type: 'focus-toward', direction: 'up' },
+  ArrowDown: { type: 'focus-toward', direction: 'down' }
+}
+
+/** What each combination of modifiers does, by the letter typed, by `code` and by `key`. */
+interface Keys {
+  letters?: Actions
+  codes?: Actions
+  keys?: Actions
+}
+
+const next: Keys = { keys: { Tab: { type: 'cycle-session', step: 1 } } }
+const previous: Keys = { keys: { Tab: { type: 'cycle-session', step: -1 } } }
+
+const otherKeys: Partial<Record<string, Keys>> = {
+  ctrl: next,
+  alt: { codes: paneActions },
+  'ctrl+shift': {
+    letters: { ...letterActions, ...shiftedActions, q: { type: 'close-session' } },
+    codes: { ...kindActions, ...commaActions },
+    keys: {
+      ...previous.keys,
+      ...arrowActions,
+      PageUp: { type: 'cycle-project', step: -1 },
+      PageDown: { type: 'cycle-project', step: 1 }
+    }
+  }
+}
+
+const macKeys: Partial<Record<string, Keys>> = {
+  ctrl: next,
+  'ctrl+shift': previous,
+  meta: { letters: letterActions, codes: { ...paneActions, ...commaActions } },
+  'shift+meta': {
+    letters: { ...shiftedActions, w: { type: 'close-session' } },
+    keys: { ArrowUp: { type: 'cycle-project', step: -1 }, ArrowDown: { type: 'cycle-project', step: 1 } }
+  },
+  'alt+meta': { codes: kindActions, keys: arrowActions }
 }
 
 /** The letter typed or, if the layout has no Latin letters, the one in that place on a US keyboard. */
@@ -35,20 +108,13 @@ function letterOf({ code, key }: KeyInput): string {
 export function keymap(event: KeyInput, platform: Platform, hasSelection: boolean): Action | null {
   // AltGr types characters, and Windows reports it as Ctrl+Alt.
   if (event.isComposing || event.getModifierState('AltGraph')) return null
+  // An input method took the key, and only its `code` is known.
+  if (event.key === 'Process') return null
   const held = [event.ctrlKey && 'ctrl', event.altKey && 'alt', event.shiftKey && 'shift', event.metaKey && 'meta']
     .filter(Boolean)
     .join('+')
-  const mac = platform === 'darwin'
-
   if (held === 'shift' && event.key === 'Enter') return { type: 'newline' }
-  if (held === (mac ? 'meta' : 'alt')) {
-    // By place: some layouts only type digits with Shift.
-    const digit = /^Digit([1-4])$/.exec(event.code)?.[1]
-    if (digit) return { type: 'focus-pane', position: Number(digit) }
-  }
-  if (held === (mac ? 'meta' : 'ctrl+shift')) {
-    const action = letterActions[letterOf(event)]
-    if (action) return action.type === 'copy' && !hasSelection ? { type: 'none' } : action
-  }
-  return null
+  const taken = (platform === 'darwin' ? macKeys : otherKeys)[held]
+  const action = taken?.letters?.[letterOf(event)] ?? taken?.codes?.[event.code] ?? taken?.keys?.[event.key]
+  return action?.type === 'copy' && !hasSelection ? { type: 'none' } : (action ?? null)
 }

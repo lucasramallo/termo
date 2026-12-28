@@ -82,6 +82,8 @@ export function Menu({ label, anchor, items, onClose }: Props) {
   }, [])
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // Of the shortcuts, which wait for the menu to close.
+    if (event.ctrlKey || event.altKey || event.metaKey) return
     const buttons = [...menu.current!.querySelectorAll('button')]
     const at = buttons.findIndex((button) => button === document.activeElement)
     const last = buttons.length - 1

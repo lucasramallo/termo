@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Layout, Project, Session } from '../../../shared/api'
-import { clampSplit, gridAreas, hideSession, neighbour, pruneLayout, showSession, swapPanes } from './panes'
+import { clampSplit, gridAreas, hideSession, neighbour, paneToward, pruneLayout, showSession, swapPanes } from './panes'
 
 describe('showSession', () => {
   it('adds up to four panes', () => {
@@ -44,6 +44,37 @@ it('gridAreas follows the prototype', () => {
   expect(gridAreas(2)).toEqual(['1 / 1 / 2 / 2', '1 / 2 / 2 / 3'])
   expect(gridAreas(3)).toEqual(['1 / 1 / 3 / 2', '1 / 2 / 2 / 3', '2 / 2 / 3 / 3'])
   expect(gridAreas(4)).toEqual(['1 / 1 / 2 / 2', '1 / 2 / 2 / 3', '2 / 1 / 3 / 2', '2 / 2 / 3 / 3'])
+})
+
+describe('paneToward', () => {
+  /** What is to the left, above, below and to the right of each pane. */
+  const around = (panes: number[]) =>
+    panes.map((id) => (['left', 'up', 'down', 'right'] as const).map((direction) => paneToward(panes, id, direction)))
+
+  it('finds nothing around one alone, or one that is not there', () => {
+    expect(around([7])).toEqual([[null, null, null, null]])
+    expect(paneToward([7, 8], 9, 'left')).toBeNull()
+    expect(paneToward([], 9, 'left')).toBeNull()
+  })
+
+  it('goes by the places in the grid', () => {
+    expect(around([7, 8])).toEqual([
+      [null, null, null, 8],
+      [7, null, null, null]
+    ])
+    // From the tall one, to the first of the other column.
+    expect(around([7, 8, 9])).toEqual([
+      [null, null, null, 8],
+      [7, null, 9, null],
+      [7, 8, null, null]
+    ])
+    expect(around([6, 7, 8, 9])).toEqual([
+      [null, null, 8, 7],
+      [6, null, 9, null],
+      [null, 6, null, 9],
+      [8, 7, null, null]
+    ])
+  })
 })
 
 it('clampSplit stays between 0.22 and 0.78', () => {

@@ -7,6 +7,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
 import type { SessionKind, TermoApi } from '../../../shared/api'
+import { keysOf } from '../state/shortcuts'
 import { keymap } from './keymap'
 import { OutputStream } from './output-stream'
 import { PtySize } from './pty-size'
@@ -76,7 +77,7 @@ export class SessionTerminal {
       if (api.platform === 'darwin' ? event.metaKey : event.ctrlKey) api.openLink(url)
     }
     const hover = (_: MouseEvent, url: string) => {
-      options.container.title = `${url}\n${api.platform === 'darwin' ? 'Cmd' : 'Ctrl'}+clique para abrir`
+      options.container.title = `${url}\n${keysOf('open-link', api.platform)} para abrir`
     }
     const leave = () => options.container.removeAttribute('title')
 

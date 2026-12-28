@@ -80,7 +80,16 @@ const renderTerminal = (session: Session, focused: boolean): ReactNode => (
   <TerminalView session={session} focused={focused} />
 )
 
-const everywhere = new Set<Action['type']>(['new-session', 'search', 'next-waiting'])
+const everywhere = new Set<Action['type']>([
+  'new-session',
+  'create-session',
+  'search',
+  'settings',
+  'next-waiting',
+  'last-session',
+  'cycle-project',
+  'toggle-now'
+])
 
 /** The shortcuts that work wherever the focus is. Copying and pasting are of each terminal. */
 function useShortcuts({ api, actions, getState }: Store) {
@@ -89,13 +98,19 @@ function useShortcuts({ api, actions, getState }: Store) {
       const action = keymap(event, api.platform, false)
       const run = action && shortcut(action, actions)
       if (!run) return
+      // In a field, of a dialog or for a name, the arrows select the text.
+      const field = document.activeElement instanceof HTMLInputElement ? document.activeElement : undefined
+      if (field && event.key.startsWith('Arrow')) return
       event.preventDefault()
       // As a dialog does, an open menu waits for an answer.
       const inMenu = document.activeElement?.closest('[role="menu"]')
       const { dialog, view } = getState()
       // The others are for the panes, which `now` hides.
       const applies = everywhere.has(action.type) || view === 'project'
-      if (!event.repeat && !dialog && !inMenu && applies) run()
+      if (event.repeat || dialog || inMenu || !applies) return
+      // A name being typed is saved. The terminals would leave the focus in it.
+      if (action.type !== 'rename-session') field?.blur()
+      run()
     }
     // In the capture phase, which no component can stop.
     window.addEventListener('keydown', onKeyDown, true)
@@ -128,14 +143,28 @@ function shortcut(action: Action, actions: Store['actions']): (() => void) | und
   switch (action.type) {
     case 'new-session':
       return actions.openNewSession
+    case 'create-session':
+      return () => void actions.createInCurrentProject(action.kind)
+    case 'close-session':
+      return actions.closeFocusedSession
+    case 'rename-session':
+      return actions.renameFocusedSession
+    case 'cycle-session':
+      return () => actions.cycleSession(action.step)
+    case 'last-session':
+      return actions.showLastSession
     case 'search':
       return actions.openSearch
     case 'next-waiting':
-      return () => {
-        // A name being typed is saved. The terminals would leave the focus in it.
-        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
-        actions.showNextWaiting()
-      }
+      return actions.showNextWaiting
+    case 'cycle-project':
+      return () => actions.cycleProject(action.step)
+    case 'toggle-now':
+      return actions.toggleNow
+    case 'settings':
+      return actions.openSettings
+    case 'focus-toward':
+      return () => actions.focusToward(action.direction)
     case 'hide-pane':
       return actions.hideFocusedPane
     case 'toggle-maximized':

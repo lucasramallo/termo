@@ -17,12 +17,23 @@ import type {
   TermoApi
 } from '../../../shared/api'
 import { nextWaiting } from './attention'
-import { clampSplit, DEFAULT_SPLIT, hideSession, neighbour, pruneLayout, showSession, swapPanes } from './panes'
+import {
+  clampSplit,
+  DEFAULT_SPLIT,
+  type Direction,
+  hideSession,
+  neighbour,
+  paneToward,
+  pruneLayout,
+  showSession,
+  swapPanes
+} from './panes'
 
 const SAVE_DELAY_MS = 300
 const TOAST_MS = 6000
 /** Until a terminal is attached and tells its own. */
 const INITIAL_SIZE = { cols: 80, rows: 24 }
+const NO_PROJECT = 'Adicione um projeto antes de abrir uma sessão.'
 
 export type DialogState =
   | { type: 'new-session'; projectId: string }
@@ -83,6 +94,8 @@ export interface State extends EngineState {
   alerts: Alert[]
   /** Grows when the focus should go to the terminal of the focused pane. */
   focusRequest: number
+  /** Grows when the name of the focused pane should turn into a field. */
+  renameRequest: number
   /** The window has the focus and its page is visible. */
   windowActive: boolean
 }
@@ -109,6 +122,7 @@ const initial: State = {
   toast: null,
   alerts: [],
   focusRequest: 0,
+  renameRequest: 0,
   windowActive: false
 }
 
@@ -178,6 +192,9 @@ export function createStore(api: TermoApi) {
   /** Sessions created here that no terminal attached to yet. */
   const unseen = new Set<number>()
 
+  /** Sessions that had the focus, from the last one. */
+  let used: number[] = []
+
   /** Those told to the engine as seen that are still unread here. */
   const reported = new Set<number>()
   /** To be opened once there is a state. */
@@ -208,12 +225,19 @@ export function createStore(api: TermoApi) {
     const stands = ({ id, status }: Alert) =>
       id !== viewed && state.sessions.some((other) => other.id === id && other.unread && other.agent?.status === status)
     if (!state.alerts.every(stands)) state.alerts = state.alerts.filter(stands)
+    rememberUsed()
     if (layoutLoaded && state.layout !== before.layout) {
       clearTimeout(saveTimer)
       saveTimer = setTimeout(saveNow, SAVE_DELAY_MS)
     }
     for (const listener of listeners) listener()
     reportSeen()
+  }
+
+  function rememberUsed(): void {
+    const id = state.phase === 'ready' && state.view === 'project' ? focusedPane(state) : null
+    if (id === null || id === used[0]) return
+    used = [id, ...used.filter((other) => other !== id && state.sessions.some((session) => session.id === other))]
   }
 
   /** Tells the engine once for each time that a session calls for attention. */
@@ -288,6 +312,7 @@ export function createStore(api: TermoApi) {
     panesAreStale = true
     // The next engine uses the same ids.
     unseen.clear()
+    used = []
     requested = undefined
     set({
       phase: 'lost',
@@ -389,7 +414,22 @@ export function createStore(api: TermoApi) {
 
   const requestFocus = () => ({ focusRequest: state.focusRequest + 1 })
 
-  const withOpen = (open: string[], id: string) => (open.includes(id) ? open : [...open, id])
+  /** What changes for a project to be on screen. */
+  function inProject(id: string): Partial<State> & Pick<State, 'layout'> {
+    const { layout } = state
+    const open = layout.open.includes(id) ? layout.open : [...layout.open, id]
+    return {
+      view: 'project',
+      layout: { ...layout, projectId: id, open },
+      ...(id !== layout.projectId && { focusedId: null, maximized: false })
+    }
+  }
+
+  /** The one `step` places after `at`, going around. From nowhere (-1), it starts at one of the ends. */
+  function around<T>(items: T[], at: number, step: 1 | -1): T | undefined {
+    const from = at < 0 && step < 0 ? 0 : at
+    return items[(from + step + items.length) % items.length]
+  }
 
   const actions = {
     /** Starts the engine again, or retries the first connection. */
@@ -424,20 +464,29 @@ export function createStore(api: TermoApi) {
     },
 
     selectProject(id: string): void {
-      if (!state.projects.some((project) => project.id === id)) return
-      const { layout } = state
-      const changed = id !== layout.projectId
-      set({
-        view: 'project',
-        layout: { ...layout, projectId: id, open: withOpen(layout.open, id) },
-        ...(changed && { focusedId: null, maximized: false })
-      })
+      if (state.projects.some((project) => project.id === id)) set(inProject(id))
+    },
+
+    /** Goes around the projects, in the order of the side bar. */
+    cycleProject(step: 1 | -1): void {
+      if (state.phase !== 'ready') return
+      const { projects, layout } = state
+      const at = projects.findIndex(({ id }) => id === layout.projectId)
+      const next = around(projects, at, step)
+      if (next) set({ ...inProject(next.id), ...requestFocus() })
     },
 
     openNow(): void {
       if (state.phase !== 'ready') return
       set({ view: 'now' })
       actions.learnPlugins()
+    },
+
+    /** Opens Agora, or goes back from it to the project. */
+    toggleNow(): void {
+      if (state.phase !== 'ready') return
+      if (state.view === 'now') set({ view: 'project', ...requestFocus() })
+      else actions.openNow()
     },
 
     groupNow(nowGroup: State['nowGroup']): void {
@@ -503,7 +552,15 @@ export function createStore(api: TermoApi) {
       if (state.phase !== 'ready') return
       const project = currentProject(state)
       if (project) set({ dialog: { type: 'new-session', projectId: project.id } })
-      else say('Adicione um projeto antes de abrir uma sessão.')
+      else say(NO_PROJECT)
+    },
+
+    /** Without the dialog. */
+    async createInCurrentProject(kind: SessionKind): Promise<void> {
+      if (state.phase !== 'ready') return
+      const project = currentProject(state)
+      if (project) await actions.createSession(project.id, kind)
+      else say(NO_PROJECT)
     },
 
     dismissDialog(): void {
@@ -522,11 +579,21 @@ export function createStore(api: TermoApi) {
       await ask(api.renameSession(id, title))
     },
 
+    /** Its pane has the field for the name. */
+    renameFocusedSession(): void {
+      if (focusedPane(state) !== null) set({ renameRequest: state.renameRequest + 1 })
+    },
+
     /** Asks first if the session is running. */
     requestCloseSession(id: number): void {
       const session = state.sessions.find((session) => session.id === id)
       if (session?.status === 'running') set({ dialog: { type: 'close-session', id } })
       else if (session) void actions.closeSession(id)
+    },
+
+    closeFocusedSession(): void {
+      const id = focusedPane(state)
+      if (id !== null) actions.requestCloseSession(id)
     },
 
     async closeSession(id: number): Promise<void> {
@@ -538,8 +605,29 @@ export function createStore(api: TermoApi) {
     showSession(id: number): void {
       const session = state.sessions.find((session) => session.id === id)
       if (!session) return
-      actions.selectProject(session.projectId)
-      setPanes(showSession(currentPanes(state), id, focusedPane(state)), { focusedId: id, ...requestFocus() })
+      const { projectId } = session
+      const change = inProject(projectId)
+      const panes = panesOf(change.layout)
+      const focused = projectId === state.layout.projectId ? focusedPane(state) : (panes[0] ?? null)
+      const layout = { ...change.layout, panes: { ...change.layout.panes, [projectId]: showSession(panes, id, focused) } }
+      // All at once: no other session of the project has the focus on the way.
+      set({ ...change, layout, focusedId: id, ...requestFocus() })
+    },
+
+    /** Goes around the sessions of the project, in the order of the side bar. */
+    cycleSession(step: 1 | -1): void {
+      const sessions = state.sessions.filter(({ projectId }) => projectId === state.layout.projectId)
+      const focused = focusedPane(state)
+      const at = sessions.findIndex(({ id }) => id === focused)
+      const next = around(sessions, at, step)
+      if (next) actions.showSession(next.id)
+    },
+
+    /** The one used before the one on screen, in any project. From Agora, the one that was on screen. */
+    showLastSession(): void {
+      const current = state.view === 'project' ? focusedPane(state) : null
+      const last = used.find((id) => id !== current && state.sessions.some((session) => session.id === id))
+      if (last !== undefined) actions.showSession(last)
     },
 
     focusPane(id: number): void {
@@ -550,6 +638,12 @@ export function createStore(api: TermoApi) {
     focusPaneAt(position: number): void {
       const id = currentPanes(state)[position - 1]
       if (id !== undefined) set({ focusedId: id, ...requestFocus() })
+    },
+
+    focusToward(direction: Direction): void {
+      const from = focusedPane(state)
+      const id = from === null ? null : paneToward(currentPanes(state), from, direction)
+      if (id !== null) set({ focusedId: id, ...requestFocus() })
     },
 
     /** Gives the focus back to the terminal, after what was done around it. */

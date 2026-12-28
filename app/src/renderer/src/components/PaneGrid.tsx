@@ -29,7 +29,7 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
 
   if (panes.length === 0) {
     return (
-      <EmptyState action="Nova sessão" onAction={actions.openNewSession}>
+      <EmptyState action="Nova sessão" shortcut="new-session" onAction={actions.openNewSession}>
         Nenhuma sessão no painel. Clique em uma na lateral ou abra outra.
       </EmptyState>
     )
@@ -49,7 +49,8 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
   }
   const stepSplit = (event: KeyboardEvent) => {
     const step = { ArrowLeft: -SPLIT_STEP, ArrowRight: SPLIT_STEP }[event.key]
-    if (step === undefined) return
+    // With the modifiers of a shortcut, it was already taken.
+    if (step === undefined || event.defaultPrevented) return
     event.preventDefault()
     actions.setSplit(split + step)
   }

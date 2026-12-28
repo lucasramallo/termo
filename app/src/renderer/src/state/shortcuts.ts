@@ -1,0 +1,230 @@
+// All the shortcuts, for what tells the person about them. What the keys do is
+// decided in `keymap.ts`, and the tests keep the two the same.
+
+import type { Platform } from '../../../shared/api'
+import type { Action } from '../terminal/keymap'
+
+export type ShortcutGroup = 'sessions' | 'panes' | 'projects' | 'terminal' | 'general'
+
+export interface Shortcut<Id extends string = ShortcutId> {
+  id: Id
+  group: ShortcutGroup
+  label: string
+  /** One entry for each combination, as the person reads it. */
+  keys: { other: string[]; mac: string[] }
+  /** Missing in what does not go through `keymap`. */
+  action?: Action['type']
+}
+
+/** For the ids to have a type of their own. */
+const list = <const Id extends string>(items: Shortcut<Id>[]): Shortcut<Id>[] => items
+
+export const shortcuts = list([
+  {
+    id: 'new-session',
+    group: 'sessions',
+    label: 'Nova sessão',
+    keys: { other: ['Ctrl+Shift+T'], mac: ['Cmd+T'] },
+    action: 'new-session'
+  },
+  {
+    id: 'new-shell',
+    group: 'sessions',
+    label: 'Abrir Terminal',
+    keys: { other: ['Ctrl+Shift+1'], mac: ['Cmd+Option+1'] },
+    action: 'create-session'
+  },
+  {
+    id: 'new-claude',
+    group: 'sessions',
+    label: 'Abrir Claude Code',
+    keys: { other: ['Ctrl+Shift+2'], mac: ['Cmd+Option+2'] },
+    action: 'create-session'
+  },
+  {
+    id: 'new-codex',
+    group: 'sessions',
+    label: 'Abrir Codex',
+    keys: { other: ['Ctrl+Shift+3'], mac: ['Cmd+Option+3'] },
+    action: 'create-session'
+  },
+  {
+    id: 'next-waiting',
+    group: 'sessions',
+    label: 'Ir para a próxima sessão que precisa de você',
+    keys: { other: ['Ctrl+Shift+J'], mac: ['Cmd+J'] },
+    action: 'next-waiting'
+  },
+  {
+    id: 'last-session',
+    group: 'sessions',
+    label: 'Voltar à última sessão',
+    keys: { other: ['Ctrl+Shift+O'], mac: ['Cmd+Shift+O'] },
+    action: 'last-session'
+  },
+  {
+    id: 'next-session',
+    group: 'sessions',
+    label: 'Próxima sessão do projeto',
+    keys: { other: ['Ctrl+Tab'], mac: ['Ctrl+Tab'] },
+    action: 'cycle-session'
+  },
+  {
+    id: 'previous-session',
+    group: 'sessions',
+    label: 'Sessão anterior do projeto',
+    keys: { other: ['Ctrl+Shift+Tab'], mac: ['Ctrl+Shift+Tab'] },
+    action: 'cycle-session'
+  },
+  {
+    id: 'rename-session',
+    group: 'sessions',
+    label: 'Renomear a sessão em foco',
+    keys: { other: ['Ctrl+Shift+R'], mac: ['Cmd+Shift+R'] },
+    action: 'rename-session'
+  },
+  {
+    id: 'rename-selected',
+    group: 'sessions',
+    label: 'Renomear a sessão selecionada na lateral',
+    keys: { other: ['F2'], mac: ['F2'] }
+  },
+  {
+    id: 'close-session',
+    group: 'sessions',
+    label: 'Encerrar a sessão em foco',
+    keys: { other: ['Ctrl+Shift+Q'], mac: ['Cmd+Shift+W'] },
+    action: 'close-session'
+  },
+  {
+    id: 'focus-toward',
+    group: 'panes',
+    label: 'Ir para o painel ao lado',
+    keys: {
+      other: ['Ctrl+Shift+←', 'Ctrl+Shift+↑', 'Ctrl+Shift+↓', 'Ctrl+Shift+→'],
+      mac: ['Cmd+Option+←', 'Cmd+Option+↑', 'Cmd+Option+↓', 'Cmd+Option+→']
+    },
+    action: 'focus-toward'
+  },
+  {
+    id: 'focus-pane',
+    group: 'panes',
+    label: 'Ir para o painel 1 a 4',
+    keys: { other: ['Alt+1', 'Alt+2', 'Alt+3', 'Alt+4'], mac: ['Cmd+1', 'Cmd+2', 'Cmd+3', 'Cmd+4'] },
+    action: 'focus-pane'
+  },
+  {
+    id: 'toggle-maximized',
+    group: 'panes',
+    label: 'Focar em um painel ou voltar à grade',
+    keys: { other: ['Ctrl+Shift+M'], mac: ['Cmd+M'] },
+    action: 'toggle-maximized'
+  },
+  {
+    id: 'hide-pane',
+    group: 'panes',
+    label: 'Tirar do painel, sem encerrar a sessão',
+    keys: { other: ['Ctrl+Shift+W'], mac: ['Cmd+W'] },
+    action: 'hide-pane'
+  },
+  {
+    id: 'previous-project',
+    group: 'projects',
+    label: 'Projeto anterior',
+    keys: { other: ['Ctrl+Shift+PageUp'], mac: ['Cmd+Shift+↑'] },
+    action: 'cycle-project'
+  },
+  {
+    id: 'next-project',
+    group: 'projects',
+    label: 'Próximo projeto',
+    keys: { other: ['Ctrl+Shift+PageDown'], mac: ['Cmd+Shift+↓'] },
+    action: 'cycle-project'
+  },
+  {
+    id: 'toggle-now',
+    group: 'projects',
+    label: 'Abrir Agora ou voltar ao projeto',
+    keys: { other: ['Ctrl+Shift+A'], mac: ['Cmd+Shift+A'] },
+    action: 'toggle-now'
+  },
+  {
+    id: 'copy',
+    group: 'terminal',
+    label: 'Copiar a seleção',
+    keys: { other: ['Ctrl+Shift+C'], mac: ['Cmd+C'] },
+    action: 'copy'
+  },
+  {
+    id: 'paste',
+    group: 'terminal',
+    label: 'Colar',
+    keys: { other: ['Ctrl+Shift+V'], mac: ['Cmd+V'] },
+    action: 'paste'
+  },
+  {
+    id: 'newline',
+    group: 'terminal',
+    label: 'Quebra de linha no Claude Code e no Codex',
+    keys: { other: ['Shift+Enter'], mac: ['Shift+Enter'] },
+    action: 'newline'
+  },
+  {
+    id: 'open-link',
+    group: 'terminal',
+    label: 'Abrir um link do terminal',
+    keys: { other: ['Ctrl+clique'], mac: ['Cmd+clique'] }
+  },
+  {
+    id: 'search',
+    group: 'general',
+    label: 'Buscar sessão, projeto ou ação',
+    keys: { other: ['Ctrl+Shift+K'], mac: ['Cmd+K'] },
+    action: 'search'
+  },
+  {
+    id: 'settings',
+    group: 'general',
+    label: 'Abrir Configurações',
+    keys: { other: ['Ctrl+Shift+,'], mac: ['Cmd+,'] },
+    action: 'settings'
+  }
+])
+
+export type ShortcutId = (typeof shortcuts)[number]['id']
+
+const combinations = (id: ShortcutId, platform: Platform): string[] => {
+  const { keys } = shortcuts.find((shortcut) => shortcut.id === id)!
+  return platform === 'darwin' ? keys.mac : keys.other
+}
+
+/** As the person reads them. */
+export const keysOf = (id: ShortcutId, platform: Platform): string => combinations(id, platform).join(', ')
+
+/** The names of `KeyboardEvent`, where they are others. */
+const ariaNames: Partial<Record<string, string>> = {
+  Ctrl: 'Control',
+  Cmd: 'Meta',
+  Option: 'Alt',
+  '←': 'ArrowLeft',
+  '↑': 'ArrowUp',
+  '↓': 'ArrowDown',
+  '→': 'ArrowRight'
+}
+
+/** The value of `aria-keyshortcuts`. */
+export const ariaKeysOf = (id: ShortcutId, platform: Platform): string =>
+  combinations(id, platform)
+    .map((combination) =>
+      combination
+        .split('+')
+        .map((key) => ariaNames[key] ?? key)
+        .join('+')
+    )
+    .join(' ')
+
+/** For a button that does what a shortcut does. Without an id, the shortcut would not do the same as the button now. */
+export const hintProps = (text: string, id: ShortcutId | undefined, platform: Platform) =>
+  id === undefined
+    ? { title: text }
+    : { title: `${text} (${keysOf(id, platform)})`, 'aria-keyshortcuts': ariaKeysOf(id, platform) }

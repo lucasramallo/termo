@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import { useStoreContext } from '../state/store'
 
 interface Props {
   className: string
@@ -11,6 +12,7 @@ interface Props {
 
 /** Open while mounted. What has `data-autofocus` gets the focus. */
 export function Modal({ className, labelledBy, onDismiss, children }: Props) {
+  const { actions } = useStoreContext()
   const dialog = useRef<HTMLDialogElement>(null)
 
   useLayoutEffect(() => {
@@ -18,8 +20,14 @@ export function Modal({ className, labelledBy, onDismiss, children }: Props) {
     element.showModal()
     element.querySelector<HTMLElement>('[data-autofocus]')?.focus()
     // Only closing it gives the focus back to where it was.
-    return () => element.close()
-  }, [])
+    return () => {
+      element.close()
+      // Unless that is gone, as the terminal of a session that ended.
+      queueMicrotask(() => {
+        if (document.activeElement === document.body) actions.focusTerminal()
+      })
+    }
+  }, [actions])
 
   return (
     <dialog

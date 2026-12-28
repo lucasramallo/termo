@@ -28,11 +28,32 @@ const letters: [string, Action][] = [
   ['J', { type: 'next-waiting' }]
 ]
 
+/** With Shift also on macOS. */
+const shiftedLetters: [string, Action][] = [
+  ['R', { type: 'rename-session' }],
+  ['O', { type: 'last-session' }],
+  ['A', { type: 'toggle-now' }]
+]
+
+/** What the first digits type with Shift on ABNT2. */
+const digits: [number, string, Action][] = [
+  [1, '!', { type: 'create-session', kind: 'shell' }],
+  [2, '@', { type: 'create-session', kind: 'claude' }],
+  [3, '#', { type: 'create-session', kind: 'codex' }]
+]
+
+const arrows: [string, Action][] = [
+  ['ArrowLeft', { type: 'focus-toward', direction: 'left' }],
+  ['ArrowRight', { type: 'focus-toward', direction: 'right' }],
+  ['ArrowUp', { type: 'focus-toward', direction: 'up' }],
+  ['ArrowDown', { type: 'focus-toward', direction: 'down' }]
+]
+
 describe('keymap', () => {
   describe.each<Platform>(['linux', 'win32'])('on %s', (platform) => {
     const on = (input: KeyInput, hasSelection = true) => keymap(input, platform, hasSelection)
 
-    it.each(letters)('takes Ctrl+Shift+%s', (letter, action) => {
+    it.each([...letters, ...shiftedLetters, ['Q', { type: 'close-session' }] as [string, Action]])('takes Ctrl+Shift+%s', (letter, action) => {
       expect(on(press(`Key${letter}`, letter, 'ctrl', 'shift'))).toEqual(action)
       // With Caps Lock.
       expect(on(press(`Key${letter}`, letter.toLowerCase(), 'ctrl', 'shift'))).toEqual(action)
@@ -42,17 +63,49 @@ describe('keymap', () => {
       expect(on(press(`Digit${position}`, String(position), 'alt'))).toEqual({ type: 'focus-pane', position })
     })
 
+    it('takes the digits, the comma, the arrows and the pages with Ctrl+Shift', () => {
+      for (const [digit, key, action] of digits) {
+        expect(on(press(`Digit${digit}`, key, 'ctrl', 'shift'))).toEqual(action)
+      }
+      expect(on(press('Comma', '<', 'ctrl', 'shift'))).toEqual({ type: 'settings' })
+      for (const [key, action] of arrows) expect(on(press(key, key, 'ctrl', 'shift'))).toEqual(action)
+      expect(on(press('PageUp', 'PageUp', 'ctrl', 'shift'))).toEqual({ type: 'cycle-project', step: -1 })
+      expect(on(press('PageDown', 'PageDown', 'ctrl', 'shift'))).toEqual({ type: 'cycle-project', step: 1 })
+    })
+
     it('leaves to the program what is not a shortcut', () => {
       for (const input of [
         press('KeyC', 'c', 'ctrl'),
         press('KeyW', 'w', 'ctrl'),
         press('KeyR', 'r', 'ctrl'),
+        press('KeyQ', 'q', 'ctrl'),
+        press('KeyO', 'o', 'ctrl'),
+        press('KeyA', 'a', 'ctrl'),
+        press('KeyS', 's', 'ctrl'),
+        // With Caps Lock.
+        press('KeyQ', 'Q', 'ctrl'),
+        press('KeyA', 'A', 'ctrl'),
+        press('Comma', ',', 'ctrl'),
+        press('Slash', '/', 'ctrl'),
+        press('ArrowLeft', 'ArrowLeft', 'ctrl'),
+        press('ArrowLeft', 'ArrowLeft', 'shift'),
+        press('ArrowLeft', 'ArrowLeft', 'alt'),
+        press('PageUp', 'PageUp'),
+        press('PageUp', 'PageUp', 'ctrl'),
+        press('PageUp', 'PageUp', 'shift'),
+        press('Tab', 'Tab'),
+        press('Tab', 'Tab', 'shift'),
+        press('Tab', 'Tab', 'ctrl', 'alt'),
         // They cut to the end of the line and break it.
         press('KeyK', 'k', 'ctrl'),
         press('KeyJ', 'j', 'ctrl'),
         press('KeyV', 'v', 'ctrl'),
         press('KeyB', 'b', 'alt'),
-        press('KeyR', 'R', 'ctrl', 'shift'),
+        // Undoes the edit in Claude Code.
+        press('Minus', '_', 'ctrl', 'shift'),
+        press('KeyE', 'E', 'ctrl', 'shift'),
+        press('KeyU', 'U', 'ctrl', 'shift'),
+        press('Digit4', '$', 'ctrl', 'shift'),
         press('KeyC', 'C', 'shift'),
         press('KeyC', 'C', 'ctrl', 'shift', 'alt'),
         press('KeyC', 'c', 'meta'),
@@ -78,11 +131,44 @@ describe('keymap', () => {
       expect(on(press(`Digit${position}`, String(position), 'meta'))).toEqual({ type: 'focus-pane', position })
     })
 
+    it.each([...shiftedLetters, ['W', { type: 'close-session' }] as [string, Action]])(
+      'takes Cmd+Shift+%s',
+      (letter, action) => {
+        expect(on(press(`Key${letter}`, letter, 'meta', 'shift'))).toEqual(action)
+        // With Caps Lock, or as macOS tells it.
+        expect(on(press(`Key${letter}`, letter.toLowerCase(), 'meta', 'shift'))).toEqual(action)
+      }
+    )
+
+    it('takes the digits and the arrows with Cmd+Option, whatever Option types', () => {
+      for (const [index, key] of ['¡', '™', '£'].entries()) {
+        expect(on(press(`Digit${index + 1}`, key, 'meta', 'alt'))).toEqual(digits[index]![2])
+      }
+      for (const [key, action] of arrows) expect(on(press(key, key, 'meta', 'alt'))).toEqual(action)
+    })
+
+    it('takes Cmd+comma, and Cmd+Shift with up and down', () => {
+      expect(on(press('Comma', ',', 'meta'))).toEqual({ type: 'settings' })
+      expect(on(press('ArrowUp', 'ArrowUp', 'meta', 'shift'))).toEqual({ type: 'cycle-project', step: -1 })
+      expect(on(press('ArrowDown', 'ArrowDown', 'meta', 'shift'))).toEqual({ type: 'cycle-project', step: 1 })
+    })
+
     it('leaves to the program what is not a shortcut', () => {
       for (const input of [
         press('KeyC', 'c', 'ctrl'),
         press('KeyW', 'w', 'ctrl'),
         press('KeyR', 'r', 'ctrl'),
+        press('KeyR', 'r', 'meta'),
+        press('KeyO', 'o', 'meta'),
+        press('KeyA', 'a', 'meta'),
+        press('KeyQ', 'Q', 'meta', 'shift'),
+        press('KeyQ', 'Q', 'ctrl', 'shift'),
+        press('Digit1', '!', 'ctrl', 'shift'),
+        press('Digit3', '#', 'meta', 'shift'),
+        press('ArrowLeft', 'ArrowLeft', 'meta', 'shift'),
+        press('ArrowLeft', 'ArrowLeft', 'ctrl', 'shift'),
+        press('PageUp', 'PageUp', 'ctrl', 'shift'),
+        press('Tab', 'Tab', 'meta'),
         // They cut to the end of the line and break it.
         press('KeyK', 'k', 'ctrl'),
         press('KeyJ', 'j', 'ctrl'),
@@ -108,8 +194,19 @@ describe('keymap', () => {
       expect(keymap(press('KeyC', 'c', ...held), platform, false)).toEqual({ type: 'none' })
     })
 
-    it('leaves alone what an input method is composing', () => {
+    it('takes Ctrl+Tab and Ctrl+Shift+Tab', () => {
+      expect(keymap(press('Tab', 'Tab', 'ctrl'), platform, false)).toEqual({ type: 'cycle-session', step: 1 })
+      expect(keymap(press('Tab', 'Tab', 'ctrl', 'shift'), platform, false)).toEqual({ type: 'cycle-session', step: -1 })
+    })
+
+    it('leaves alone what an input method is composing, or takes for itself', () => {
       expect(keymap({ ...press('Enter', 'Enter', 'shift'), isComposing: true }, platform, false)).toBeNull()
+      const held: Modifier[] = platform === 'darwin' ? ['meta', 'alt'] : ['ctrl', 'shift']
+      for (const code of ['Digit1', 'ArrowLeft', 'KeyQ', 'Comma']) {
+        expect(keymap({ ...press(code, code, ...held), isComposing: true }, platform, false)).toBeNull()
+        // The first key, before the composition starts.
+        expect(keymap(press(code, 'Process', ...held), platform, false)).toBeNull()
+      }
     })
   })
 
@@ -122,6 +219,8 @@ describe('keymap', () => {
       }
       expect(keymap(press('KeyC', '₢', 'altgr'), 'linux', true)).toBeNull()
       expect(keymap(press('KeyC', 'C', 'ctrl', 'shift', 'altgr'), 'linux', true)).toBeNull()
+      expect(keymap(press('Digit1', '¡', 'ctrl', 'shift', 'altgr'), 'linux', false)).toBeNull()
+      expect(keymap(press('KeyQ', '/', 'ctrl', 'alt', 'shift', 'altgr'), 'win32', false)).toBeNull()
     })
 
     it('leaves dead keys to the program', () => {

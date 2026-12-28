@@ -7,6 +7,7 @@ import { createAgentPlugins } from './agent-plugins'
 import { DaemonLink } from './daemon-link'
 import { daemonPath, ensureDaemon } from './daemon-process'
 import { registerIpc } from './ipc'
+import { macMenu } from './menu'
 import { Notifications } from './notifications'
 import { isAllowedNavigation, windowOptions } from './window'
 
@@ -99,8 +100,8 @@ function start(): void {
 
   void app.whenReady().then(() => {
     // The default menu is in English and would steal terminal shortcuts such as Ctrl+W.
-    // macOS keeps it, since copy, paste and quit depend on it there.
-    if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
+    // macOS has one of ours, since copy, paste and quit depend on it there.
+    Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate(macMenu()) : null)
 
     activation = new AgentActivation({
       plugins: createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env }),

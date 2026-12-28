@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AgentStatus, Project, Session } from '../../../shared/api'
 import { activity, elapsed, exitDescription, folderHint, headline, kindNames, shownKind, statusNames } from '../labels'
 import { agentSessions } from '../state/attention'
-import { useStore } from '../state/store'
+import { hintProps } from '../state/shortcuts'
+import { useStore, useStoreContext } from '../state/store'
 import { AgentSetup } from './AgentSetup'
 import { Ribs } from './Ribs'
 import { StatusGlyph } from './StatusGlyph'
@@ -72,6 +73,7 @@ function useClock(): number {
 
 function NoAgents() {
   const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
   return state.projects.length === 0 ? (
     <div className="no-agents">
       <p>Adicione um projeto para abrir o Claude Code ou o Codex nele.</p>
@@ -82,7 +84,11 @@ function NoAgents() {
   ) : (
     <div className="no-agents">
       <p>Abra uma sessão do Claude Code ou do Codex para acompanhar por aqui.</p>
-      <button className="primary" onClick={actions.openNewSession}>
+      <button
+        className="primary"
+        {...hintProps('Nova sessão', 'new-session', platform)}
+        onClick={actions.openNewSession}
+      >
         Nova sessão
       </button>
     </div>

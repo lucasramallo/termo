@@ -37,6 +37,33 @@ export function gridAreas(n: number): string[] {
   return ['1 / 1 / 2 / 2', '1 / 2 / 2 / 3', '2 / 1 / 3 / 2', '2 / 2 / 3 / 3'].slice(0, n)
 }
 
+export type Direction = 'left' | 'right' | 'up' | 'down'
+
+/** The pane at that side of `id`; the first one, if there are more. */
+export function paneToward(panes: number[], id: number, direction: Direction): number | null {
+  const places = gridAreas(panes.length).map((area) => {
+    const [top, left, bottom, right] = area.split(' / ').map(Number) as [number, number, number, number]
+    return { top, left, bottom, right }
+  })
+  const own = places[panes.indexOf(id)]
+  if (!own) return null
+  const at = places.findIndex(({ top, left, bottom, right }) => {
+    const sameRow = top < own.bottom && bottom > own.top
+    const sameColumn = left < own.right && right > own.left
+    switch (direction) {
+      case 'left':
+        return sameRow && right === own.left
+      case 'right':
+        return sameRow && left === own.right
+      case 'up':
+        return sameColumn && bottom === own.top
+      case 'down':
+        return sameColumn && top === own.bottom
+    }
+  })
+  return panes[at] ?? null
+}
+
 /** To a thousandth, so that steps do not pile up rounding errors. */
 export function clampSplit(x: number): number {
   if (Number.isNaN(x)) return DEFAULT_SPLIT

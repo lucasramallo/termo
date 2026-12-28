@@ -3,6 +3,7 @@
 import type { Project, Session } from '../../../shared/api'
 import { exitLabel, folderHint, kindNames, kinds, shownKind, statusNames } from '../labels'
 import { agentSessions } from './attention'
+import type { ShortcutId } from './shortcuts'
 import type { State, Store } from './store'
 
 export interface SearchItem {
@@ -15,6 +16,8 @@ export interface SearchItem {
   more: string
   session?: Session
   project?: Project
+  /** That does the same. */
+  shortcut?: ShortcutId
   run: (actions: Store['actions']) => void
 }
 
@@ -64,11 +67,17 @@ export function searchItems(state: State): SearchItem[] {
     }
   }
 
-  const action = (key: string, name: string, run: SearchItem['run'], note = 'Ação'): SearchItem => ({
+  const action = (
+    key: string,
+    name: string,
+    run: SearchItem['run'],
+    { note = 'Ação', shortcut }: Partial<Pick<SearchItem, 'note' | 'shortcut'>> = {}
+  ): SearchItem => ({
     key: `action-${key}`,
     name,
     note,
     more: plain(note),
+    shortcut,
     run
   })
 
@@ -78,14 +87,14 @@ export function searchItems(state: State): SearchItem[] {
   return [
     ...[...agents, ...others].map(ofSession),
     ...projects.map(ofProject),
-    ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow())]),
+    ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow(), { shortcut: 'toggle-now' })]),
     ...(current
       ? kinds.map((kind) =>
           action(
             kind,
             `Nova sessão: ${kindNames[kind]}`,
             (actions) => void actions.createSession(current.id, kind),
-            `Ação · ${named(current)}`
+            { note: `Ação · ${named(current)}`, shortcut: `new-${kind}` }
           )
         )
       : []),

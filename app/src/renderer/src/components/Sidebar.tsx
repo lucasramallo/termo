@@ -2,6 +2,7 @@ import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
 import { exitDescription, exitLabel, folderHint, kindNames, kinds, shownKind, statusNames, waitingLabel } from '../labels'
 import { showsUnread, waitingCount } from '../state/attention'
+import { ariaKeysOf, hintProps, keysOf } from '../state/shortcuts'
 import { currentProject, focusedPane, useStore, useStoreContext, viewedSession } from '../state/store'
 import { Icon, Logo } from './Icon'
 import { Menu, type MenuAnchor } from './Menu'
@@ -10,6 +11,7 @@ import { StatusGlyph } from './StatusGlyph'
 
 export function Sidebar() {
   const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
   const { phase, projects } = state
   return (
     <nav className="sidebar" aria-label="Projetos e sessões">
@@ -22,7 +24,11 @@ export function Sidebar() {
         <div className="sidebar-actions">
           <NowButton />
           {projects.length > 0 && (
-            <button className="row" onClick={actions.openNewSession}>
+            <button
+              className="row"
+              {...hintProps('Nova sessão', 'new-session', platform)}
+              onClick={actions.openNewSession}
+            >
               <Icon name="plus" size={16} />
               Nova sessão
             </button>
@@ -45,7 +51,12 @@ export function Sidebar() {
       )}
       {phase === 'ready' && (
         <div className="sidebar-actions sidebar-end">
-          <button className="row" aria-haspopup="dialog" onClick={actions.openSettings}>
+          <button
+            className="row"
+            {...hintProps('Configurações', 'settings', platform)}
+            aria-haspopup="dialog"
+            onClick={actions.openSettings}
+          >
             <Icon name="settings" size={16} />
             Configurações
           </button>
@@ -57,13 +68,11 @@ export function Sidebar() {
 
 function SearchButton() {
   const { api, actions } = useStoreContext()
-  const mac = api.platform === 'darwin'
   return (
     <button
       className="search-button"
       aria-label="Buscar"
-      title={`Buscar (${mac ? 'Cmd+K' : 'Ctrl+Shift+K'})`}
-      aria-keyshortcuts={mac ? 'Meta+K' : 'Control+Shift+K'}
+      {...hintProps('Buscar', 'search', api.platform)}
       aria-haspopup="dialog"
       onClick={actions.openSearch}
     >
@@ -74,12 +83,14 @@ function SearchButton() {
 
 function NowButton() {
   const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
   const waiting = waitingCount(state.sessions)
   return (
     <button
       className="row now-button"
       aria-label={waiting > 0 ? `Agora, ${waitingLabel(waiting)}` : 'Agora'}
       aria-current={state.view === 'now' ? 'page' : undefined}
+      {...hintProps('Agora', 'toggle-now', platform)}
       onClick={actions.openNow}
     >
       <Icon name="now" size={16} />
@@ -189,6 +200,7 @@ function NewSessionButton({ projectId, label }: { projectId: string; label: stri
 
 function SessionItem({ session }: { session: Session }) {
   const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
   const { id, title, status, agent } = session
   const kind = shownKind(session)
   const rename = useRename(session)
@@ -242,9 +254,9 @@ function SessionItem({ session }: { session: Session }) {
       <button
         ref={button}
         className="session-name"
-        title={`${title}${notes.length > 0 ? ` (${notes.join(', ').toLowerCase()})` : ''}\nClique duas vezes ou F2 para renomear`}
+        title={`${title}${notes.length > 0 ? ` (${notes.join(', ').toLowerCase()})` : ''}\nClique duas vezes ou ${keysOf('rename-selected', platform)} para renomear`}
         aria-current={current || undefined}
-        aria-keyshortcuts="F2"
+        aria-keyshortcuts={ariaKeysOf('rename-selected', platform)}
         onClick={() => actions.showSession(id)}
         onDoubleClick={rename.start}
         onKeyDown={rename.onKeyDown}
@@ -258,7 +270,7 @@ function SessionItem({ session }: { session: Session }) {
       <button
         className="icon-button reveal"
         aria-label={`${exited ? 'Fechar' : 'Encerrar'} ${title}`}
-        title={exited ? 'Fechar sessão' : 'Encerrar sessão'}
+        {...hintProps(exited ? 'Fechar sessão' : 'Encerrar sessão', current ? 'close-session' : undefined, platform)}
         onClick={() => actions.requestCloseSession(id)}
       >
         <Icon name="close" size={12} />

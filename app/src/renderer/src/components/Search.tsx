@@ -1,6 +1,7 @@
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { shownKind } from '../labels'
 import { find, type SearchItem, searchItems } from '../state/search'
+import { keysOf } from '../state/shortcuts'
 import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
@@ -9,7 +10,7 @@ import { StatusGlyph } from './StatusGlyph'
 /** Finds sessions, projects and actions. The focus stays in the field. */
 export function Search() {
   const { state, actions } = useStore()
-  const { getState } = useStoreContext()
+  const { api, getState } = useStoreContext()
   const id = useId()
   const [query, setQuery] = useState('')
   const items = find(searchItems(state), query)
@@ -27,16 +28,6 @@ export function Search() {
     if (!byMouse.current) list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
     byMouse.current = false
   }, [activeKey, order])
-
-  useEffect(
-    () => () => {
-      // The terminal that had the focus is gone.
-      queueMicrotask(() => {
-        if (document.activeElement === document.body) actions.focusTerminal()
-      })
-    },
-    [actions]
-  )
 
   const type = (text: string) => {
     setQuery(text)
@@ -115,6 +106,7 @@ export function Search() {
               <Sign item={item} />
               <span className="name">{item.name}</span>
               <span className="note">{item.note}</span>
+              {item.shortcut && <kbd>{keysOf(item.shortcut, api.platform)}</kbd>}
             </li>
           ))}
         </ul>

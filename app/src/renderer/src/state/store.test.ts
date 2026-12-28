@@ -254,6 +254,188 @@ describe('store', () => {
     })
   })
 
+  describe('the actions of the keys', () => {
+    const focused = () => focusedPane(getState())
+    const steps = (count: number, step: 1 | -1) =>
+      Array.from({ length: count }, () => {
+        actions.cycleSession(step)
+        return focused()
+      })
+
+    it('goes around the sessions of the project, also the ones outside the panes', async () => {
+      termo.layout = layout({ panes: { a: [1, 3] } })
+      await start()
+      expect(steps(4, 1)).toEqual([2, 3, 1, 2])
+      expect(panes()).toEqual([1, 3, 2])
+      expect(steps(3, -1)).toEqual([1, 3, 2])
+      expect(currentProject(getState())?.id).toBe('a')
+    })
+
+    it('puts one more session in the place of the focused one when the grid is full', async () => {
+      termo.sessions = [1, 2, 3, 4, 5].map((id) => session(id, 'a'))
+      termo.layout = layout({ panes: { a: [1, 2, 3, 4] } })
+      await start()
+      actions.focusPaneAt(4)
+      expect(steps(2, 1)).toEqual([5, 1])
+      expect(panes()).toEqual([1, 2, 3, 5])
+    })
+
+    it('starts at one end without a pane, and does nothing without a session', async () => {
+      termo.layout = layout({ panes: {} })
+      await start()
+      actions.cycleSession(-1)
+      expect(focused()).toBe(3)
+      actions.hidePane(3)
+      actions.cycleSession(1)
+      expect(focused()).toBe(1)
+      termo.projects.push(project('c'))
+      termo.emit({ event: 'project.added', data: project('c') })
+      actions.selectProject('c')
+      const before = getState()
+      actions.cycleSession(1)
+      expect(getState()).toBe(before)
+    })
+
+    it('goes on showing only one pane while going around, and beside', async () => {
+      termo.layout = layout({ panes: { a: [1, 2] } })
+      await start()
+      actions.toggleMaximized()
+      expect(steps(3, 1)).toEqual([2, 3, 1])
+      actions.focusToward('right')
+      expect(focused()).toBe(2)
+      expect(getState().maximized).toBe(true)
+    })
+
+    it('focuses the pane at a side, and nothing without one', async () => {
+      await start()
+      actions.focusToward('right')
+      expect(focused()).toBe(2)
+      actions.focusToward('down')
+      expect(focused()).toBe(3)
+      const before = getState()
+      actions.focusToward('right')
+      actions.focusToward('down')
+      expect(getState()).toBe(before)
+      actions.focusToward('left')
+      expect(focused()).toBe(1)
+    })
+
+    it('goes back and forth between the last two sessions, across projects', async () => {
+      // The first pane of `b` is on the way to the one that is opened, and was never used.
+      termo.sessions.push(session(5, 'b'))
+      termo.layout = layout({ panes: { a: [1, 2, 3], b: [4, 5] } })
+      await start()
+      actions.focusPaneAt(2)
+      actions.showSession(5)
+      const visited = Array.from({ length: 3 }, () => {
+        actions.showLastSession()
+        return [currentProject(getState())?.id, focused()]
+      })
+      expect(visited).toEqual([
+        ['a', 2],
+        ['b', 5],
+        ['a', 2]
+      ])
+    })
+
+    it('goes from Agora to the last session, and brings back one taken out of the panes', async () => {
+      await start()
+      actions.focusPaneAt(2)
+      actions.openNow()
+      actions.showLastSession()
+      expect([getState().view, focused()]).toEqual(['project', 2])
+      actions.hideFocusedPane()
+      expect(focused()).toBe(3)
+      actions.showLastSession()
+      expect([focused(), panes()]).toEqual([2, [1, 3, 2]])
+    })
+
+    it('skips the ones that were closed, and stays without another', async () => {
+      await start()
+      actions.focusPaneAt(2)
+      actions.focusPaneAt(3)
+      termo.emit({ event: 'session.closed', data: { id: 2 } })
+      actions.showLastSession()
+      expect(focused()).toBe(1)
+      termo.emit({ event: 'session.closed', data: { id: 3 } })
+      const before = getState()
+      actions.showLastSession()
+      expect(getState()).toBe(before)
+    })
+
+    it('forgets the last sessions with the engine, which uses their ids again', async () => {
+      await start()
+      actions.focusPaneAt(2)
+      termo.crash()
+      termo.sessions = [session(1, 'a'), session(2, 'a')]
+      await actions.restart()
+      const before = getState()
+      actions.showLastSession()
+      expect(getState()).toBe(before)
+    })
+
+    it('goes around the projects, from Agora too', async () => {
+      termo.projects.push(project('c'))
+      await start()
+      const visit = (step: 1 | -1) => {
+        actions.cycleProject(step)
+        return currentProject(getState())?.id
+      }
+      expect([visit(1), visit(1), visit(1), visit(-1)]).toEqual(['b', 'c', 'a', 'c'])
+      actions.openNow()
+      expect([visit(1), getState().view]).toEqual(['a', 'project'])
+    })
+
+    it('goes to Agora and back, asking for the focus', async () => {
+      await start()
+      actions.toggleNow()
+      expect(getState().view).toBe('now')
+      const { focusRequest } = getState()
+      actions.toggleNow()
+      expect(getState()).toMatchObject({ view: 'project', focusRequest: focusRequest + 1 })
+    })
+
+    it('creates in the current project, or says that there is none', async () => {
+      await start()
+      await actions.createInCurrentProject('codex')
+      expect(termo.called('createSession')).toEqual([[{ projectId: 'a', kind: 'codex', cols: 80, rows: 24 }]])
+      termo.emit({ event: 'project.removed', data: { id: 'a' } })
+      termo.emit({ event: 'project.removed', data: { id: 'b' } })
+      await actions.createInCurrentProject('shell')
+      actions.cycleProject(1)
+      expect(termo.called('createSession')).toHaveLength(1)
+      expect(getState().toast?.text).toBe('Adicione um projeto antes de abrir uma sessão.')
+    })
+
+    it('asks before ending the focused session if it runs, and only then', async () => {
+      termo.sessions[1] = session(2, 'a', { status: 'exited', exitCode: 0 })
+      await start()
+      actions.closeFocusedSession()
+      expect(getState().dialog).toEqual({ type: 'close-session', id: 1 })
+      expect(termo.called('closeSession')).toEqual([])
+      actions.dismissDialog()
+      actions.focusPaneAt(2)
+      actions.closeFocusedSession()
+      expect(getState().dialog).toBeNull()
+      expect(termo.called('closeSession')).toEqual([[2]])
+    })
+
+    it('does nothing without an engine', async () => {
+      await start()
+      termo.crash()
+      const before = getState()
+      actions.cycleSession(1)
+      actions.cycleProject(1)
+      actions.focusToward('right')
+      actions.showLastSession()
+      actions.toggleNow()
+      actions.closeFocusedSession()
+      actions.renameFocusedSession()
+      await actions.createInCurrentProject('shell')
+      expect(getState()).toBe(before)
+    })
+  })
+
   describe('what the person has seen', () => {
     const needs = { ...withAgent('needs'), unread: true }
     /** The focus of the window, as the browser tells it. */
@@ -285,6 +467,14 @@ describe('store', () => {
       actions.focusPaneAt(2)
       actions.showSession(4)
       expect(termo.called('seen')).toEqual([[2], [4]])
+    })
+
+    it('does not count the first pane of a project as seen on the way to another', async () => {
+      termo.sessions = [session(1, 'a'), session(4, 'b', needs), session(5, 'b')]
+      termo.layout = layout({ panes: { a: [1], b: [4, 5] } })
+      await start()
+      actions.showSession(5)
+      expect(termo.called('seen')).toEqual([])
     })
 
     it('waits for the project to be back on screen', async () => {

@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useEffectEvent, useRef } from 'react'
 import type { Session } from '../../../shared/api'
 import { exitDescription, kindNames, shownKind, statusNames } from '../labels'
-import { useStore } from '../state/store'
+import { hintProps, keysOf } from '../state/shortcuts'
+import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
 import { RenameField, useRename } from './SessionTitle'
 import { StatusGlyph } from './StatusGlyph'
@@ -28,6 +29,7 @@ interface Props {
 export function PaneFrame(props: Props) {
   const { session, position, count, area, focused, hidden, next, accepts, children } = props
   const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
   const { id, title, status, agent } = session
   const kind = shownKind(session)
   const rename = useRename(session)
@@ -38,6 +40,16 @@ export function PaneFrame(props: Props) {
     status === 'exited' ? exitDescription(session) : ''
   ]
   const maximizeLabel = state.maximized ? 'Voltar à grade' : 'Focar em uma'
+
+  const { renameRequest } = state
+  const seenRequest = useRef(renameRequest)
+  const answerRename = useEffectEvent(() => {
+    if (focused) rename.start()
+  })
+  useEffect(() => {
+    if (renameRequest !== seenRequest.current) answerRename()
+    seenRequest.current = renameRequest
+  }, [renameRequest])
 
   return (
     <section
@@ -88,7 +100,7 @@ export function PaneFrame(props: Props) {
         ) : (
           <span
             className="pane-title"
-            title="Clique duas vezes para renomear"
+            title={`Clique duas vezes${focused ? ` ou ${keysOf('rename-session', platform)}` : ''} para renomear`}
             onDoubleClick={(event) => {
               event.stopPropagation()
               rename.start()
@@ -119,7 +131,7 @@ export function PaneFrame(props: Props) {
             <button
               className="icon-button"
               aria-label={`${maximizeLabel}: ${title}`}
-              title={maximizeLabel}
+              {...hintProps(maximizeLabel, focused ? 'toggle-maximized' : undefined, platform)}
               onClick={() => actions.toggleMaximized(id)}
             >
               <Icon name={state.maximized ? 'collapse' : 'expand'} size={13} />
@@ -128,7 +140,7 @@ export function PaneFrame(props: Props) {
           <button
             className="icon-button"
             aria-label="Tirar do painel"
-            title="Tirar do painel (a sessão continua)"
+            {...hintProps('Tirar do painel, sem encerrar a sessão', focused ? 'hide-pane' : undefined, platform)}
             onClick={() => actions.hidePane(id)}
           >
             <Icon name="close" size={13} />
