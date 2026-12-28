@@ -444,6 +444,7 @@ dependencies = [
  "bytes",
  "dirs",
  "getrandom",
+ "libc",
  "memchr",
  "portable-pty",
  "rustix",

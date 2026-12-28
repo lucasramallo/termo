@@ -8,10 +8,16 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use bytes::Bytes;
 use portable_pty::{CommandBuilder, PtySize};
+#[cfg(unix)]
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+#[cfg(unix)]
+use crate::handoff::{Blob, Snapshot, Writer};
 use crate::history::{History, Replay};
 use crate::lock;
+#[cfg(unix)]
+use crate::modes::ModeTracker;
 use crate::protocol::{SessionKind, SessionStatus};
 
 #[cfg(any(windows, test))]
@@ -20,6 +26,8 @@ mod cursor_query;
 #[cfg(unix)]
 #[path = "session/unix.rs"]
 mod sys;
+#[cfg(unix)]
+pub use sys::freeze;
 #[cfg(windows)]
 #[path = "session/windows.rs"]
 mod sys;
@@ -244,6 +252,105 @@ fn program_for(
     }
 }
 
+/// A session as one engine leaves it to the next.
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+pub struct Saved {
+    history: Blob,
+    /// The modes at the start of the history.
+    modes: ModeTracker,
+    /// Offset of the end of the output.
+    end: u64,
+    input: Blob,
+    /// All the output was read.
+    finished: bool,
+    /// Only if `finished` or if the process was reaped. Otherwise the system
+    /// still knows it.
+    exit_code: Option<i32>,
+    process: sys::Saved,
+}
+
+/// The contents of a session, which may still turn out to be of no use.
+#[cfg(unix)]
+pub struct Restored {
+    history: History,
+    input: VecDeque<u8>,
+    saved: Saved,
+}
+
+/// A session ready to go on. Unlike a [`PtySession`], dropping it does nothing
+/// to the process.
+#[cfg(unix)]
+pub struct Adopted {
+    output: Arc<Output>,
+    input: Arc<InputQueue>,
+    threads: sys::Threads,
+}
+
+#[cfg(unix)]
+impl Saved {
+    pub fn restore(self, snapshot: &Snapshot) -> anyhow::Result<Restored> {
+        let data = snapshot.blob(&self.history)?;
+        let history = History::from_parts(HISTORY_CAP, self.modes.clone(), data, self.end);
+        Ok(Restored {
+            history: history.ok_or_else(|| anyhow::anyhow!("history before the start"))?,
+            input: snapshot.blob(&self.input)?.to_vec().into(),
+            saved: self,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Restored {
+    /// Leaves the descriptors received as they are, and uses copies.
+    pub fn adopt(self) -> anyhow::Result<Adopted> {
+        let Saved {
+            finished,
+            exit_code,
+            process,
+            ..
+        } = self.saved;
+        let status = if finished {
+            SessionStatus::Exited
+        } else {
+            SessionStatus::Running
+        };
+        let output = Arc::new(Output {
+            tick: watch::Sender::new(SessionTick {
+                end: self.history.end(),
+                status,
+                exit_code: exit_code.filter(|_| finished),
+            }),
+            history: Mutex::new(self.history),
+            gone: watch::Sender::new(false),
+        });
+        let input = Arc::new(InputQueue::default());
+        lock(&input.state).data = self.input;
+        let threads = sys::Threads::adopt(&process, exit_code, output.clone(), input.clone())?;
+        Ok(Adopted {
+            output,
+            input,
+            threads,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Adopted {
+    pub fn start(self) -> Arc<PtySession> {
+        let (pty, started) = self.threads.start();
+        if let Err(error) = started {
+            crate::log::write(format_args!("session lost: {error}"));
+            pty.kill();
+        }
+        Arc::new(PtySession {
+            output: self.output,
+            input: self.input,
+            pty,
+        })
+    }
+}
+
 /// A process in a pseudo terminal. Dropping it is the same as [`kill`].
 ///
 /// [`kill`]: PtySession::kill
@@ -316,6 +423,38 @@ impl PtySession {
         self.pty.has_process(pid)
     }
 
+    /// Only while [frozen](freeze). Input that arrives later is not included.
+    #[cfg(unix)]
+    pub fn save(&self, writer: &mut Writer) -> std::io::Result<Saved> {
+        let tick = *self.output.tick.borrow();
+        let finished = tick.status == SessionStatus::Exited;
+        let process = self.pty.save();
+        let exit_code = if finished {
+            tick.exit_code
+        } else {
+            self.pty.exit_code()
+        };
+        let history = lock(&self.output.history);
+        let (modes, data) = history.parts();
+        let input = lock(&self.input.state);
+        let (front, back) = input.data.as_slices();
+        Ok(Saved {
+            history: writer.blob(&data)?,
+            modes: modes.clone(),
+            end: history.end(),
+            input: writer.blob(&[front, back])?,
+            finished,
+            exit_code: exit_code.filter(|_| finished || process.reaped),
+            process,
+        })
+    }
+
+    /// The terminal, for the next engine. `None` once all was read from it.
+    #[cfg(unix)]
+    pub fn descriptor(&self) -> Option<std::os::fd::RawFd> {
+        self.pty.descriptor()
+    }
+
     /// While paused the output is left in the terminal, which ends up blocking
     /// the process. Output left when the process exits is read even if paused.
     pub fn set_paused(&self, paused: bool) {
@@ -336,6 +475,11 @@ impl PtySession {
     pub async fn gone(&self) {
         // Fails only without a sender, and `self` keeps it.
         let _ = self.output.gone.subscribe().wait_for(|gone| *gone).await;
+    }
+
+    /// Whether [`gone`](Self::gone) would return at once.
+    pub fn is_gone(&self) -> bool {
+        *self.output.gone.borrow()
     }
 
     /// See [`History::replay`]. Comes with the offset of the end of the output.

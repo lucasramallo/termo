@@ -6,6 +6,7 @@ pub use sys::{Listener, Stream};
 #[cfg(unix)]
 mod sys {
     use std::io::{self, ErrorKind};
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
     use std::os::unix::fs::FileTypeExt;
     use std::path::{Path, PathBuf};
 
@@ -30,6 +31,19 @@ mod sys {
                 socket: UnixListener::bind(path)?,
                 path: path.to_owned(),
             })
+        }
+
+        /// Goes on with the socket of the engine that this one replaces, and
+        /// with whoever waits to be accepted.
+        pub fn adopt(socket: OwnedFd, path: &Path) -> io::Result<Self> {
+            Ok(Self {
+                socket: UnixListener::from_std(socket.into())?,
+                path: path.to_owned(),
+            })
+        }
+
+        pub fn as_fd(&self) -> BorrowedFd<'_> {
+            self.socket.as_fd()
         }
 
         pub async fn accept(&mut self) -> io::Result<Stream> {

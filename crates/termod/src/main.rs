@@ -19,21 +19,54 @@ fn main() -> ExitCode {
         termod::hook::ended(text(1), text(2).and_then(|code| code.parse().ok()));
         return ExitCode::SUCCESS;
     }
+    if args.first().is_some_and(|arg| arg == "build") && args.len() == 1 {
+        let build = termod::program::Program::open().map(|program| program.build().to_owned());
+        return match build {
+            Ok(build) if !build.is_empty() => {
+                println!("{build}");
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::FAILURE,
+        };
+    }
+    #[cfg(unix)]
+    if args.first().is_some_and(|arg| arg == "handoff-check") {
+        return exit_code(termod::handoff::check());
+    }
+    #[cfg(unix)]
+    if let [serve, how, state, program] = &args[..]
+        && serve == "serve"
+        && (how == "--resume" || how == "--return")
+        && let Some(state) = descriptor(state)
+        && let Some(program) = descriptor(program)
+    {
+        // The other engine left open only what it hands over.
+        return exit_code(termod::server::resume(state, program, how == "--return"));
+    }
     if args.len() != 1 || args[0] != "serve" {
         eprintln!(
-            "usage: termod serve\n       termod hook <claude|codex>\n       termod --version"
+            "usage: termod serve\n       termod hook <claude|codex>\n       termod build\n       termod --version"
         );
         return ExitCode::from(2);
     }
     #[cfg(unix)]
     close_inherited_descriptors();
-    match termod::server::run() {
+    exit_code(termod::server::run())
+}
+
+fn exit_code(result: anyhow::Result<()>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("termod: {error:#}");
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(unix)]
+fn descriptor(arg: &std::ffi::OsStr) -> Option<i32> {
+    arg.to_str()?.parse().ok().filter(|number| *number > 2)
 }
 
 /// Whoever starts the engine may leak descriptors into it, and the engine would

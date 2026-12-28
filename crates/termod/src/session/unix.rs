@@ -7,19 +7,30 @@
 //!
 //! The terminal is non-blocking and the threads sleep in `poll`, so they can
 //! always be woken: other processes may keep the terminal open forever.
+//!
+//! Another program may take the place of this one at any time, see [`freeze`].
+//! The threads then vanish without notice, so each step that must not be cut in
+//! half holds [`GATE`]. Never while waiting for anything that may take long, nor
+//! twice in a thread. It comes after the registry and before every lock here.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{
+    Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 use std::time::{Duration, Instant};
 
-use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getsid, kill_process_group, waitid};
+use rustix::termios::{Winsize, tcsetwinsize};
+use serde::{Deserialize, Serialize};
+
+use crate::handoff;
 
 use super::{IO_CHUNK, InputQueue, Output, Result, SessionError, lock, spawn_thread};
 
@@ -32,14 +43,52 @@ const RESUME_INTERVAL: Duration = Duration::from_millis(100);
 /// when a background process keeps writing after the main one exited.
 const FINAL_READ_CAP: usize = 256 * 1024;
 
+static GATE: RwLock<()> = RwLock::new(());
+
+fn pass() -> RwLockReadGuard<'static, ()> {
+    GATE.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Until the guard is dropped nothing is read from any terminal, written to it
+/// or reaped, and no process is signalled. Then all goes on as if nothing had
+/// happened.
+pub fn freeze() -> RwLockWriteGuard<'static, ()> {
+    GATE.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Pty {
     shared: Arc<Shared>,
+}
+
+/// What the next engine needs to know about a process and its terminal.
+#[derive(Serialize, Deserialize)]
+pub struct Saved {
+    pid: i32,
+    master: Option<RawFd>,
+    pub reaped: bool,
+    kill_requested: bool,
+    kill_pending: bool,
+}
+
+/// The three threads of a session, before they start.
+pub struct Threads {
+    shared: Arc<Shared>,
+    /// The terminal as another engine left it, open until the threads start.
+    left: Option<RawFd>,
+    /// For the reader and the writer. `None` once all the output was read.
+    master: Option<(File, File)>,
+    reader_woken: UnixStream,
+    /// Tells `exited` when it is dropped.
+    exit_guard: UnixStream,
+    exited: UnixStream,
+    output: Arc<Output>,
+    input: Arc<InputQueue>,
 }
 
 struct Shared {
     pid: Pid,
     /// Only for resizing; `None` once the process has exited.
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Mutex<Option<OwnedFd>>,
     paused: AtomicBool,
     /// Set when the process ends, with its exit code if known.
     exit: OnceLock<Option<i32>>,
@@ -59,6 +108,129 @@ struct Group {
     reaped: bool,
 }
 
+impl Threads {
+    fn new(
+        pid: Pid,
+        master: Option<(OwnedFd, File, File)>,
+        group: Group,
+        output: Arc<Output>,
+        input: Arc<InputQueue>,
+    ) -> std::io::Result<Self> {
+        let (reader_wake, reader_woken) = UnixStream::pair()?;
+        reader_wake.set_nonblocking(true)?;
+        reader_woken.set_nonblocking(true)?;
+        // Becomes readable forever once the wait thread drops its end.
+        let (exit_guard, exited) = UnixStream::pair()?;
+        let (master, files) = match master {
+            Some((master, reader, writer)) => (Some(master), Some((reader, writer))),
+            None => (None, None),
+        };
+        Ok(Self {
+            shared: Arc::new(Shared {
+                pid,
+                master: Mutex::new(master),
+                paused: AtomicBool::new(false),
+                exit: OnceLock::new(),
+                reader_wake,
+                group: Mutex::new(group),
+                group_changed: Condvar::new(),
+            }),
+            left: None,
+            master: files,
+            reader_woken,
+            exit_guard,
+            exited,
+            output,
+            input,
+        })
+    }
+
+    /// Those of a session that another engine started. `exit_code` counts only
+    /// if the process was reaped.
+    pub fn adopt(
+        saved: &Saved,
+        exit_code: Option<i32>,
+        output: Arc<Output>,
+        input: Arc<InputQueue>,
+    ) -> anyhow::Result<Self> {
+        let pid = Pid::from_raw(saved.pid).filter(|pid| pid.as_raw_nonzero().get() > 0);
+        let pid = pid.ok_or_else(|| anyhow::anyhow!("invalid process"))?;
+        let master = match saved.master {
+            Some(master) => Some(copies(handoff::copy(master)?.as_fd())?),
+            None => None,
+        };
+        let group = Group {
+            kill_requested: saved.kill_requested,
+            kill_pending: saved.kill_pending,
+            reaped: saved.reaped,
+        };
+        let mut threads = Self::new(pid, master, group, output, input)?;
+        threads.left = saved.master;
+        if saved.reaped {
+            let _ = threads.shared.exit.set(exit_code);
+            threads.input.close();
+            threads.output.gone.send_replace(true);
+        }
+        Ok(threads)
+    }
+
+    /// Dropping the terminal does not end the process: that is up to the caller.
+    pub fn start(self) -> (Pty, std::io::Result<()>) {
+        let Self {
+            shared,
+            left,
+            master,
+            reader_woken,
+            exit_guard,
+            exited,
+            output,
+            input,
+        } = self;
+        // SAFETY: nothing else in this process owns it.
+        drop(left.map(|left| unsafe { OwnedFd::from_raw_fd(left) }));
+        let pty = Pty {
+            shared: shared.clone(),
+        };
+        let name = |role| format!("pty-{role}-{}", shared.pid.as_raw_nonzero());
+        let (kill_pending, reaped) = {
+            let group = lock(&shared.group);
+            (group.kill_pending, group.reaped)
+        };
+        if kill_pending {
+            shared.force_later(&mut lock(&shared.group));
+        }
+
+        let mut started = Ok(());
+        if !reaped {
+            let shared = shared.clone();
+            let queue = input.clone();
+            let result = output.clone();
+            started = spawn_thread(name("x"), move || {
+                wait_loop(&shared, &queue, exit_guard);
+                result.gone.send_replace(true);
+            });
+        }
+        if let Some((reader, writer)) = master {
+            let read = name("r");
+            let write = name("w");
+            started = started
+                .and_then(|()| {
+                    spawn_thread(read, move || {
+                        read_loop(&shared, &reader, &reader_woken, &output)
+                    })
+                })
+                .and_then(|()| spawn_thread(write, move || write_loop(&input, &writer, &exited)));
+        }
+        (pty, started)
+    }
+}
+
+/// One descriptor to resize, one to read and one to write.
+fn copies(master: BorrowedFd) -> std::io::Result<(OwnedFd, File, File)> {
+    let copy = || master.try_clone_to_owned();
+    Ok((copy()?, copy()?.into(), copy()?.into()))
+}
+
 impl Pty {
     pub fn spawn(
         command: CommandBuilder,
@@ -74,56 +246,33 @@ impl Pty {
             .as_raw_fd()
             .expect("a Unix PTY has a descriptor");
         // SAFETY: `pair.master` owns `fd` and outlives this borrow.
-        let reader = File::from(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?);
-        // Shared by every duplicate of the descriptor, the writer included.
-        rustix::io::ioctl_fionbio(&reader, true).map_err(std::io::Error::from)?;
-        let writer = reader.try_clone()?;
-
-        let (reader_wake, reader_woken) = UnixStream::pair()?;
-        reader_wake.set_nonblocking(true)?;
-        reader_woken.set_nonblocking(true)?;
-        // Becomes readable forever once the wait thread drops its end.
-        let (exit_guard, exited) = UnixStream::pair()?;
+        let master = copies(unsafe { BorrowedFd::borrow_raw(fd) })?;
+        // Shared by every duplicate of the descriptor.
+        rustix::io::ioctl_fionbio(&master.0, true).map_err(std::io::Error::from)?;
 
         let child = pair
             .slave
             .spawn_command(command)
             .map_err(SessionError::Pty)?;
         // The terminal only reports its end if we do not hold it open.
-        drop(pair.slave);
+        drop(pair);
         let pid = child
             .process_id()
             .and_then(|pid| Pid::from_raw(pid as i32))
             .expect("a running child has a pid");
+        // Dropping it does nothing. From here on only the pid is used, which is
+        // all that is left after another engine took over.
+        drop(child);
 
-        // From here on, dropping `pty` ends the process.
-        let pty = Self {
-            shared: Arc::new(Shared {
-                pid,
-                master: Mutex::new(Some(pair.master)),
-                paused: AtomicBool::new(false),
-                exit: OnceLock::new(),
-                reader_wake,
-                group: Mutex::default(),
-                group_changed: Condvar::new(),
-            }),
+        let threads = Threads::new(pid, Some(master), Group::default(), output, input);
+        let (pty, started) = match threads {
+            Ok(threads) => threads.start(),
+            Err(error) => {
+                let _ = kill_process_group(pid, Signal::KILL);
+                let _ = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED);
+                return Err(error.into());
+            }
         };
-        let name = |role| format!("pty-{role}-{}", pid.as_raw_nonzero());
-
-        let shared = pty.shared.clone();
-        let queue = input.clone();
-        let result = output.clone();
-        let started = spawn_thread(name("x"), move || {
-            wait_loop(&shared, child, &queue, exit_guard);
-            result.gone.send_replace(true);
-        })
-        .and_then(|()| {
-            let shared = pty.shared.clone();
-            spawn_thread(name("r"), move || {
-                read_loop(&shared, &reader, &reader_woken, &output)
-            })
-        })
-        .and_then(|()| spawn_thread(name("w"), move || write_loop(&input, &writer, &exited)));
         if let Err(error) = started {
             pty.kill();
             return Err(error.into());
@@ -131,9 +280,37 @@ impl Pty {
         Ok(pty)
     }
 
+    /// Only while frozen.
+    pub fn save(&self) -> Saved {
+        let group = lock(&self.shared.group);
+        Saved {
+            pid: self.shared.pid.as_raw_nonzero().get(),
+            master: self.descriptor(),
+            reaped: group.reaped,
+            kill_requested: group.kill_requested,
+            kill_pending: group.kill_pending,
+        }
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.shared.exit.get().copied().flatten()
+    }
+
+    pub fn descriptor(&self) -> Option<RawFd> {
+        lock(&self.shared.master).as_ref().map(AsRawFd::as_raw_fd)
+    }
+
     pub fn resize(&self, size: PtySize) -> Result<()> {
         match &*lock(&self.shared.master) {
-            Some(master) => master.resize(size).map_err(SessionError::Pty),
+            Some(master) => {
+                let size = Winsize {
+                    ws_row: size.rows,
+                    ws_col: size.cols,
+                    ws_xpixel: size.pixel_width,
+                    ws_ypixel: size.pixel_height,
+                };
+                Ok(tcsetwinsize(master, size).map_err(std::io::Error::from)?)
+            }
             None => Ok(()),
         }
     }
@@ -159,6 +336,7 @@ impl Pty {
 
 impl Shared {
     fn kill(self: &Arc<Self>) {
+        let _gate = pass();
         let mut group = lock(&self.group);
         if group.reaped || group.kill_requested {
             return;
@@ -166,23 +344,26 @@ impl Shared {
         group.kill_requested = true;
         // Errors mean there is nobody left to signal.
         let _ = kill_process_group(self.pid, Signal::HUP);
+        self.force_later(&mut group);
+    }
 
+    /// Sends SIGKILL after the grace period.
+    fn force_later(self: &Arc<Self>, group: &mut Group) {
         let killer = self.clone();
         let name = format!("pty-k-{}", self.pid.as_raw_nonzero());
         let scheduled = spawn_thread(name, move || {
             std::thread::sleep(KILL_GRACE);
+            let _gate = pass();
             let mut group = lock(&killer.group);
             // `kill_pending` kept the process from being reaped until now.
             let _ = kill_process_group(killer.pid, Signal::KILL);
             group.kill_pending = false;
             killer.group_changed.notify_all();
         });
-        match scheduled {
-            Ok(()) => group.kill_pending = true,
-            // Without a thread to wait for the grace period, force it now.
-            Err(_) => {
-                let _ = kill_process_group(self.pid, Signal::KILL);
-            }
+        group.kill_pending = scheduled.is_ok();
+        // Without a thread to wait for the grace period, force it now.
+        if scheduled.is_err() {
+            let _ = kill_process_group(self.pid, Signal::KILL);
         }
     }
 
@@ -190,6 +371,7 @@ impl Shared {
     /// it leads the session, so there is no shell to run `fg`. The jobs that a
     /// shell stopped are in groups of their own, and stay as they are.
     fn resume(&self) {
+        let _gate = pass();
         // Held for the same reason as in `kill`.
         let _group = lock(&self.group);
         // Takes the news that it stopped, or waiting would return it again.
@@ -204,12 +386,7 @@ impl Shared {
     }
 }
 
-fn wait_loop(
-    shared: &Shared,
-    mut child: Box<dyn Child + Send + Sync>,
-    input: &InputQueue,
-    exit_guard: UnixStream,
-) {
+fn wait_loop(shared: &Shared, input: &InputQueue, exit_guard: UnixStream) {
     // Leaves the process as a zombie, which reserves its pid.
     let options = WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT;
     let mut resumed: Option<Instant> = None;
@@ -237,15 +414,24 @@ fn wait_loop(
     drop(exit_guard);
     shared.wake_reader();
 
-    let mut group = lock(&shared.group);
-    while group.kill_pending {
-        group = shared
-            .group_changed
-            .wait(group)
-            .unwrap_or_else(PoisonError::into_inner);
+    loop {
+        let gate = pass();
+        let mut group = lock(&shared.group);
+        if !group.kill_pending {
+            let options = WaitIdOptions::EXITED;
+            while let Err(Errno::INTR) = waitid(WaitId::Pid(shared.pid), options) {}
+            group.reaped = true;
+            return;
+        }
+        // The killer has to pass too.
+        drop(gate);
+        drop(
+            shared
+                .group_changed
+                .wait_while(group, |group| group.kill_pending)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
     }
-    let _ = child.wait();
-    group.reaped = true;
 }
 
 /// `poll` that only fails for reasons that trying again would not solve.
@@ -289,6 +475,7 @@ fn read_loop(shared: &Arc<Shared>, mut master: &File, mut woken: &UnixStream, ou
         }
 
         if fds.get(1).is_some_and(|fd| !fd.revents().is_empty()) {
+            let _gate = pass();
             match master.read(&mut chunk) {
                 Ok(0) => disconnected = true,
                 Ok(len) => output.push(&chunk[..len]),
@@ -304,6 +491,7 @@ fn read_loop(shared: &Arc<Shared>, mut master: &File, mut woken: &UnixStream, ou
     // end of the stream: background processes may keep the terminal open.
     let mut total = 0;
     while total < FINAL_READ_CAP {
+        let _gate = pass();
         match master.read(&mut chunk) {
             Ok(0) => break,
             Ok(len) => {
@@ -314,6 +502,7 @@ fn read_loop(shared: &Arc<Shared>, mut master: &File, mut woken: &UnixStream, ou
             Err(_) => break,
         }
     }
+    let _gate = pass();
     lock(&shared.master).take();
     output.finish(exit_code);
 }
@@ -321,9 +510,11 @@ fn read_loop(shared: &Arc<Shared>, mut master: &File, mut woken: &UnixStream, ou
 fn write_loop(input: &InputQueue, mut master: &File, exited: &UnixStream) {
     let mut chunk = vec![0; IO_CHUNK];
     while let Some(len) = input.peek(&mut chunk) {
+        let gate = pass();
         match master.write(&chunk[..len]) {
             Ok(written) => input.consume(written),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                drop(gate);
                 let mut fds = [
                     PollFd::new(&exited, PollFlags::IN),
                     PollFd::from_borrowed_fd(master.as_fd(), PollFlags::OUT),

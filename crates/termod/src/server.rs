@@ -3,7 +3,10 @@
 use std::fs::{File, TryLockError};
 use std::future::Future;
 use std::io::{self, Write};
-use std::path::Path;
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +15,20 @@ use bytes::BytesMut;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_util::codec::Decoder;
 
 use crate::client::{Client, ClientId};
+#[cfg(unix)]
+use crate::handoff::{self, Snapshot};
 use crate::listener::{Listener, Stream};
+use crate::program::Program;
 use crate::protocol::{Frame, FrameCodec};
-use crate::registry::{Counter, Registry};
+#[cfg(unix)]
+use crate::registry::Saved;
+use crate::registry::{Counter, Registry, Replacement};
+#[cfg(unix)]
+use crate::session::Adopted;
 use crate::store::{SettingsStore, Store};
 use crate::{log, paths};
 
@@ -29,6 +39,14 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 const READ_CHUNK: usize = 64 * 1024;
 
+/// For a signal that has just arrived to be noticed before a replacement.
+#[cfg(unix)]
+const SIGNAL_LIMIT: Duration = Duration::from_millis(5);
+
+/// For the notices of hooks that have already connected to be handled.
+#[cfg(unix)]
+const NOTICE_LIMIT: Duration = Duration::from_millis(100);
+
 /// Runs the engine until it is idle or told to stop. Returns at once if there
 /// is another one.
 pub fn run() -> anyhow::Result<()> {
@@ -36,31 +54,144 @@ pub fn run() -> anyhow::Result<()> {
     paths::create_runtime_dir()
         .with_context(|| format!("cannot use the directory {}", runtime_dir.display()))?;
     // Released by the system however this process ends.
-    let Some(_lock) = take_lock(&paths::lock_file()).context("cannot lock the engine")? else {
+    let Some(lock) = take_lock(&paths::lock_file()).context("cannot lock the engine")? else {
         return Ok(());
     };
 
+    open_log()?;
+    let hook = std::env::current_exe()
+        .inspect_err(|error| log::write(format_args!("agents will have no status: {error}")));
+    let engine = Engine::new(lock, hook.ok(), |endpoint| {
+        Listener::bind(endpoint).with_context(|| format!("cannot listen on {}", endpoint.display()))
+    })?;
+    engine.run()
+}
+
+/// Goes on from the state that another engine left. If that is not possible, runs
+/// `program`, which is that engine, unless this is already it (`returned`).
+#[cfg(unix)]
+pub fn resume(state: RawFd, program: RawFd, returned: bool) -> anyhow::Result<()> {
+    // Run through a descriptor, it would be called by the number.
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::write("/proc/self/comm", "termod");
+    let prepared = std::panic::catch_unwind(|| prepare(state, returned));
+    let prepared = prepared.unwrap_or_else(|_| Err(anyhow::anyhow!("it panicked")));
+    let (engine, left, sessions) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            log::write(format_args!("cannot go on: {error:#}"));
+            if returned {
+                return Err(error);
+            }
+            let error = handoff::go_back(state, program);
+            log::write(format_args!("cannot go back: {error}"));
+            return Err(error.into());
+        }
+    };
+
+    // From here on there is no way back, and nothing left that can fail.
+    for descriptor in [state, program, left.lock, left.listener] {
+        // SAFETY: received from the other engine, and only copies are in use.
+        drop(unsafe { OwnedFd::from_raw_fd(descriptor) });
+    }
+    {
+        let _context = engine.runtime.enter();
+        engine.registry.resume(sessions);
+    }
+    let how = if returned { "back after" } else { "replaced" };
+    log::write(format_args!("{how} version {}", left.version));
+    engine.run()
+}
+
+/// Works with copies of the descriptors, so that the other engine can still have
+/// them if this fails.
+#[cfg(unix)]
+fn prepare(
+    state: RawFd,
+    returned: bool,
+) -> anyhow::Result<(Engine, handoff::Left, Saved<Adopted>)> {
+    open_log()?;
+    let (state, snapshot) = Snapshot::read(&handoff::copy(state)?.into())?;
+    let handoff::State {
+        left,
+        hook,
+        binary,
+        registry,
+    } = state;
+    let lock = handoff::copy(left.lock)?.into();
+    let listener = handoff::copy(left.listener)?;
+    // Not what the system says, since an update may already have moved it.
+    let hook = if returned { hook } else { Some(binary) };
+    let engine = Engine::new(lock, hook, |endpoint| {
+        Ok(Listener::adopt(listener, endpoint)?)
+    })?;
+    let sessions = registry.try_map(|pty| pty.restore(&snapshot)?.adopt())?;
+    Ok((engine, left, sessions))
+}
+
+fn open_log() -> anyhow::Result<()> {
     let data_dir = paths::data_dir()?;
     paths::create_private_dir(&data_dir)
         .with_context(|| format!("cannot create the directory {}", data_dir.display()))?;
     log::open(&data_dir.join("termod.log")).context("cannot open the log")?;
     log_panics();
-    let projects = Store::new(data_dir.join("projects.json"));
-    let settings = SettingsStore::new(data_dir.join("settings.json"));
-    let registry = Registry::new(projects, settings).context("cannot read the projects")?;
+    Ok(())
+}
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(serve(Arc::new(registry)));
-    match &result {
-        Ok(()) => log::write("stopped"),
-        Err(error) => log::write(format_args!("stopped: {error:#}")),
+struct Engine {
+    runtime: tokio::runtime::Runtime,
+    registry: Arc<Registry>,
+    listener: Listener,
+    lock: File,
+    replacements: mpsc::Receiver<Replacement>,
+}
+
+impl Engine {
+    fn new(
+        lock: File,
+        hook: Option<PathBuf>,
+        listen: impl FnOnce(&Path) -> anyhow::Result<Listener>,
+    ) -> anyhow::Result<Self> {
+        // Before any thread starts: only this one takes them, once it can. While
+        // it does not, they wait, and none is lost in a replacement.
+        #[cfg(unix)]
+        handoff::hold_stop_signals(true);
+        let program = Program::open().context("cannot open this program")?;
+        program.prepare()?;
+        let data_dir = paths::data_dir()?;
+        let projects = Store::new(data_dir.join("projects.json"));
+        let settings = SettingsStore::new(data_dir.join("settings.json"));
+        let (sender, replacements) = mpsc::channel(1);
+        let registry = Registry::new(projects, settings, program, hook, sender)
+            .context("cannot read the projects")?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()?;
+        let listener = {
+            let _context = runtime.enter();
+            listen(&paths::endpoint())?
+        };
+        Ok(Self {
+            runtime,
+            registry: Arc::new(registry),
+            listener,
+            lock,
+            replacements,
+        })
     }
-    // Do not wait for work stuck in a broken file system.
-    runtime.shutdown_background();
-    result
+
+    fn run(self) -> anyhow::Result<()> {
+        let serving = serve(self.registry, self.listener, &self.lock, self.replacements);
+        let result = self.runtime.block_on(serving);
+        match &result {
+            Ok(()) => log::write("stopped"),
+            Err(error) => log::write(format_args!("stopped: {error:#}")),
+        }
+        // Do not wait for work stuck in a broken file system.
+        self.runtime.shutdown_background();
+        result
+    }
 }
 
 /// `None` if another process has it.
@@ -87,12 +218,16 @@ fn log_panics() {
     }));
 }
 
-async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
-    let endpoint = paths::endpoint();
+async fn serve(
+    registry: Arc<Registry>,
+    mut listener: Listener,
+    lock: &File,
+    mut replacements: mpsc::Receiver<Replacement>,
+) -> anyhow::Result<()> {
     let stop = stop_signal()?;
     tokio::pin!(stop);
-    let mut listener = Listener::bind(&endpoint)
-        .with_context(|| format!("cannot listen on {}", endpoint.display()))?;
+    #[cfg(unix)]
+    handoff::hold_stop_signals(false);
     let mut clients = Clients {
         registry: registry.clone(),
         connected: Counter::default(),
@@ -141,6 +276,12 @@ async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
                     clients.serve(stream);
                 }
             }
+            // Nobody is accepted meanwhile, but they can connect and wait.
+            Some(replacement) = replacements.recv() => {
+                if hand_over(&clients, &listener, lock, replacement, stop.as_mut()).await {
+                    break;
+                }
+            }
             () = &mut stop => break,
         }
     }
@@ -154,6 +295,46 @@ async fn serve(registry: Arc<Registry>) -> anyhow::Result<()> {
         log::write("some session processes did not end");
     }
     Ok(())
+}
+
+/// Only returns if the engine was not replaced. Then tells whether it was asked
+/// to stop.
+#[cfg(unix)]
+async fn hand_over(
+    clients: &Clients,
+    listener: &Listener,
+    lock: &File,
+    Replacement { binary, failed }: Replacement,
+    stop: Pin<&mut impl Future<Output = ()>>,
+) -> bool {
+    // From here on they wait for this engine or for the next one.
+    handoff::hold_stop_signals(true);
+    let stopping = tokio::time::timeout(SIGNAL_LIMIT, stop).await.is_ok();
+    // A hook does not say hello and leaves once it is answered.
+    if !stopping {
+        let mut connected = clients.connected.subscribe();
+        let answered = connected.wait_for(|count| *count <= clients.registry.greeted());
+        let _ = tokio::time::timeout(NOTICE_LIMIT, answered).await;
+        let (lock, listener) = (lock.as_raw_fd(), listener.as_fd().as_raw_fd());
+        let failure = clients.registry.hand_over(&binary, lock, listener).await;
+        // Whoever asked may be gone.
+        let _ = failed.send(failure);
+    }
+    handoff::hold_stop_signals(false);
+    stopping
+}
+
+/// Nobody can ask for it there.
+#[cfg(windows)]
+async fn hand_over(
+    _: &Clients,
+    _: &Listener,
+    _: &File,
+    Replacement { binary, failed }: Replacement,
+    _: Pin<&mut impl Future<Output = ()>>,
+) -> bool {
+    drop((binary, failed));
+    false
 }
 
 fn idle_time() -> Duration {

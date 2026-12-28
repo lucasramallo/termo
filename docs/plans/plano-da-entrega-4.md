@@ -109,10 +109,10 @@ Horários em milissegundos desde 1970.
 
 ## Tarefa 1: troca do motor
 
-- [ ] `build`, `canReplace`, `termod build` e `termod handoff-check`.
-- [ ] Trava única em torno dos passos que não podem ser divididos, estado em memória, `execve` e retomada, conforme o protótipo.
-- [ ] Volta ao programa antigo quando o novo não consegue retomar.
-- [ ] Testes: shell vivo com o mesmo pid; saída inteira sob carga; entrada na fila; códigos de saída antes, durante e depois; status do agent mantido; nenhum descritor a mais nos filhos; programa ausente, inválido e que falha no teste; sessão sendo encerrada durante a troca.
+- [x] `build`, `canReplace`, `termod build` e `termod handoff-check`.
+- [x] Trava única em torno dos passos que não podem ser divididos, estado em memória, `execve` e retomada, conforme o protótipo.
+- [x] Volta ao programa antigo quando o novo não consegue retomar.
+- [x] Testes: shell vivo com o mesmo pid; saída inteira sob carga; entrada na fila; códigos de saída antes, durante e depois; status do agent mantido; nenhum descritor a mais nos filhos; programa ausente, inválido e que falha no teste; sessão sendo encerrada durante a troca.
 
 ## Tarefa 2: leitura dos limites na janela e no plugin
 

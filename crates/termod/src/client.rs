@@ -111,6 +111,12 @@ impl Terminal {
         }
     }
 
+    /// Whether any client is attached.
+    #[cfg(unix)]
+    pub fn is_watched(&self) -> bool {
+        !lock(&self.watchers).clients.is_empty()
+    }
+
     /// Changes the watchers and pauses the output while any of them is full.
     fn update(&self, change: impl FnOnce(&mut BTreeMap<ClientId, Watcher>)) {
         let mut watchers = lock(&self.watchers);

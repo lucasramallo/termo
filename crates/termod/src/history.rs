@@ -41,6 +41,26 @@ impl History {
         }
     }
 
+    /// The history that another one with these [`parts`](Self::parts) was.
+    /// `None` if they make no sense together.
+    pub fn from_parts(cap: usize, dropped: ModeTracker, data: &[u8], end: u64) -> Option<Self> {
+        let mut history = Self {
+            cap,
+            data: VecDeque::new(),
+            end: end.checked_sub(data.len() as u64)?,
+            newest: dropped.clone(),
+            dropped,
+        };
+        history.push(data);
+        Some(history)
+    }
+
+    /// The modes at `start()` and the bytes stored, in two pieces.
+    pub fn parts(&self) -> (&ModeTracker, [&[u8]; 2]) {
+        let (front, back) = self.data.as_slices();
+        (&self.dropped, [front, back])
+    }
+
     /// Appends `bytes`, dropping the oldest ones beyond the capacity.
     pub fn push(&mut self, bytes: &[u8]) {
         let excess = (self.data.len() + bytes.len()).saturating_sub(self.cap);
@@ -137,6 +157,26 @@ mod tests {
         history.push(b"abcdefgh");
         assert_eq!((history.start(), history.end()), (7, 10));
         assert_eq!(history.read_from(0, 99), (7, Bytes::from_static(b"fgh")));
+    }
+
+    #[test]
+    fn parts_make_the_same_history() {
+        let mut history = History::new(8);
+        // Ends, and drops, in the middle of a sequence.
+        history.push(b"\x1b[?1004h\x1b[?2004");
+        history.push(b"h\x1b[?10");
+        let (dropped, data) = history.parts();
+        let mut copy =
+            History::from_parts(8, dropped.clone(), &data.concat(), history.end()).unwrap();
+        for history in [&mut history, &mut copy] {
+            history.push(b"04l");
+            assert!(!history.reports_focus());
+        }
+        assert_eq!((copy.start(), copy.end()), (history.start(), history.end()));
+        assert_eq!(copy.replay(), history.replay());
+        assert_eq!(copy.read_from(0, 99), history.read_from(0, 99));
+
+        assert!(History::from_parts(8, ModeTracker::default(), b"abc", 2).is_none());
     }
 
     #[test]

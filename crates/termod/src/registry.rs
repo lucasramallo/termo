@@ -7,24 +7,33 @@
 //! process still runs, which is quick.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::time::Duration;
 
 use serde::Deserialize;
+#[cfg(unix)]
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[cfg(unix)]
 use crate::agent::{Activity, AgentEvent};
 use crate::client::{Client, ClientId, Terminal, encode};
 #[cfg(unix)]
+use crate::handoff::{self, Writer};
+#[cfg(unix)]
 use crate::process::{Identity, Processes};
+use crate::program::{CAN_REPLACE, Program};
 use crate::protocol::{
     Agent, AgentName, AgentStatus, Project, Session, SessionKind, SessionStatus, Settings,
 };
+#[cfg(unix)]
+use crate::session;
 use crate::session::{PtySession, SessionError, SpawnSpec, WriteError, command_for};
 use crate::store::{SettingsStore, Store};
 use crate::{lock, log, now_ms, paths};
@@ -41,6 +50,10 @@ const MAX_SIDE: u16 = i16::MAX as u16;
 /// Between two looks at whether the agent of a session is still running.
 #[cfg(unix)]
 const OWNER_CHECK: Duration = Duration::from_secs(2);
+
+/// For what was already being done when this engine is to be replaced.
+#[cfg(unix)]
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// Ways of ending that are not a failure: success, SIGHUP, Ctrl+C and SIGTERM.
 const CLEAN_EXITS: [i32; 4] = [0, 129, 130, 143];
@@ -73,6 +86,17 @@ fn no_session() -> RpcError {
 
 fn no_project() -> RpcError {
     error("not_found", "O projeto não existe mais.")
+}
+
+/// Another program was not able to take the place of this one. All goes on.
+pub fn update_failed(message: impl Into<String>) -> RpcError {
+    error("update_failed", message)
+}
+
+/// Asks the engine to run `binary` instead. There is an answer only if it fails.
+pub struct Replacement {
+    pub binary: PathBuf,
+    pub failed: oneshot::Sender<RpcError>,
 }
 
 type Result<T, E = RpcError> = std::result::Result<T, E>;
@@ -110,12 +134,18 @@ pub struct Registry {
     store: Store,
     settings_store: SettingsStore,
     /// This program, for the hooks of the agents to run. Found at the start,
-    /// because an update may move it later.
+    /// because an update may move it later. The sessions keep this path when
+    /// another engine takes over: the app is always installed at the same one,
+    /// so the hooks are then of the new version too.
     hook: Option<PathBuf>,
+    program: Program,
+    replacements: mpsc::Sender<Replacement>,
     #[cfg(unix)]
     running: Processes,
     /// Held while the projects or the settings are being saved and replaced.
     saving: tokio::sync::Mutex<()>,
+    /// Held, along with others, while a session is being started.
+    spawning: tokio::sync::RwLock<()>,
     /// Session processes that are running, starting or being killed.
     pub processes: Counter,
 }
@@ -124,6 +154,8 @@ struct State {
     projects: Vec<Project>,
     settings: Settings,
     sessions: BTreeMap<u32, Entry>,
+    /// Closed, but their processes are not gone yet.
+    closing: BTreeMap<u32, Arc<Terminal>>,
     /// Only those that said `hello`.
     clients: BTreeMap<ClientId, Arc<Client>>,
     next_session: u32,
@@ -150,6 +182,67 @@ struct Entry {
 struct Owner {
     process: Identity,
     activity: Activity,
+}
+
+/// All that the next engine needs to know. The projects and the settings are on
+/// the disk, and the clients connect again. `P` starts as what was written about
+/// a terminal, and gets closer to one that works.
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+pub struct Saved<P> {
+    next_session: u32,
+    sessions: Vec<SavedSession<P>>,
+    closing: Vec<(u32, P)>,
+}
+
+#[cfg(unix)]
+#[derive(Serialize, Deserialize)]
+struct SavedSession<P> {
+    info: Session,
+    key: String,
+    /// The process of the agent, and what it is doing.
+    owner: Option<(u32, Activity)>,
+    /// Clients were attached.
+    watched: bool,
+    pty: P,
+}
+
+#[cfg(unix)]
+impl<P> Default for Saved<P> {
+    fn default() -> Self {
+        Self {
+            next_session: 1,
+            sessions: Vec::new(),
+            closing: Vec::new(),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl<P> Saved<P> {
+    /// Stops at the first terminal that `change` fails for.
+    pub fn try_map<Q>(
+        self,
+        mut change: impl FnMut(P) -> anyhow::Result<Q>,
+    ) -> anyhow::Result<Saved<Q>> {
+        let mut changed = Saved {
+            next_session: self.next_session,
+            ..Saved::default()
+        };
+        for saved in self.sessions {
+            changed.sessions.push(SavedSession {
+                info: saved.info,
+                key: saved.key,
+                owner: saved.owner,
+                watched: saved.watched,
+                pty: change(saved.pty)?,
+            });
+        }
+        for (id, pty) in self.closing {
+            changed.closing.push((id, change(pty)?));
+        }
+        Ok(changed)
+    }
 }
 
 /// What an agent shows, without the time.
@@ -251,6 +344,10 @@ impl State {
             client.detach(id);
         }
         entry.terminal.pty.kill();
+        // Otherwise there is nobody left to take it out.
+        if !entry.terminal.pty.is_gone() {
+            self.closing.insert(id, entry.terminal);
+        }
         self.broadcast("session.closed", json!({"id": id}));
         Ok(())
     }
@@ -315,6 +412,11 @@ struct AckSession {
     offset: u64,
 }
 
+#[derive(Deserialize)]
+struct ReplaceEngine {
+    binary: PathBuf,
+}
+
 #[cfg(unix)]
 #[derive(Deserialize)]
 struct Report {
@@ -349,16 +451,21 @@ impl Reply<'_> {
 }
 
 impl Registry {
-    pub fn new(store: Store, settings_store: SettingsStore) -> std::io::Result<Self> {
-        let hook = std::env::current_exe();
-        if let Err(error) = &hook {
-            log::write(format_args!("agents will have no status: {error}"));
-        }
+    /// `hook` is the path of this program, if known. The replacements asked for
+    /// go to `replacements`.
+    pub fn new(
+        store: Store,
+        settings_store: SettingsStore,
+        program: Program,
+        hook: Option<PathBuf>,
+        replacements: mpsc::Sender<Replacement>,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             state: Mutex::new(State {
                 projects: store.load()?,
                 settings: settings_store.load(),
                 sessions: BTreeMap::new(),
+                closing: BTreeMap::new(),
                 clients: BTreeMap::new(),
                 next_session: 1,
                 starting: Vec::new(),
@@ -367,10 +474,13 @@ impl Registry {
             }),
             store,
             settings_store,
-            hook: hook.ok(),
+            hook,
+            program,
+            replacements,
             #[cfg(unix)]
             running: Processes::new(),
             saving: tokio::sync::Mutex::default(),
+            spawning: tokio::sync::RwLock::default(),
             processes: Counter::default(),
         })
     }
@@ -409,6 +519,7 @@ impl Registry {
             "session.seen" => self.see_session(&reply, params),
             "settings.set" => self.set_settings(&reply, params).await,
             "session.ack" => self.ack_session(&reply, params),
+            "engine.replace" => self.replace_engine(params).await,
             _ => Err(error("unknown_method", "Método desconhecido.")),
         };
         if let Err(RpcError { code, message }) = result {
@@ -475,6 +586,8 @@ impl Registry {
             "protocol": PROTOCOL,
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
+            "build": self.program.build(),
+            "canReplace": CAN_REPLACE,
         }));
         state.clients.insert(reply.client.id, reply.client.clone());
         Ok(())
@@ -616,6 +729,7 @@ impl Registry {
         check_size(cols, rows)?;
 
         let key = random_key()?;
+        let _spawning = self.spawning.read().await;
 
         let (id, cwd, own_process, process) = {
             let mut state = lock(&self.state);
@@ -738,6 +852,7 @@ impl Registry {
             }
         }
         terminal.pty.gone().await;
+        lock(&self.state).closing.remove(&terminal.id);
         drop(process);
     }
 
@@ -851,6 +966,157 @@ impl Registry {
                 state.refresh_agent(session, false);
                 return;
             }
+        }
+    }
+
+    /// Only returns if it failed: the connection ends along with this engine.
+    async fn replace_engine(&self, params: Value) -> Result<()> {
+        let ReplaceEngine { binary } = parse(params)?;
+        if !binary.is_absolute() {
+            return Err(invalid("O caminho do programa precisa ser absoluto."));
+        }
+        if !CAN_REPLACE {
+            return Err(update_failed(
+                "O motor ainda não pode ser trocado neste sistema.",
+            ));
+        }
+        // Finds nearly all that can be wrong while everything still works.
+        #[cfg(unix)]
+        {
+            let binary = binary.clone();
+            blocking(move || try_empty_state(&binary))
+                .await?
+                .map_err(|failure| refused(&failure))?;
+        }
+        let (failed, failure) = oneshot::channel();
+        let replacement = Replacement { binary, failed };
+        // Without the other end the engine is ending.
+        let _ = self.replacements.send(replacement).await;
+        Err(failure
+            .await
+            .unwrap_or_else(|_| update_failed("O motor está encerrando.")))
+    }
+
+    /// Clients that said `hello`.
+    pub fn greeted(&self) -> usize {
+        lock(&self.state).clients.len()
+    }
+
+    /// Runs `binary` in the place of this program, with the sessions as they
+    /// are. Returns only if that failed, and then nothing has changed.
+    #[cfg(unix)]
+    pub async fn hand_over(&self, binary: &Path, lock_file: RawFd, listener: RawFd) -> RpcError {
+        // What is being saved or started has to finish, and nothing new begins.
+        let settled = tokio::time::timeout(SETTLE_LIMIT, async {
+            (self.saving.lock().await, self.spawning.write().await)
+        });
+        let Ok(_settled) = settled.await else {
+            return update_failed("O motor está ocupado. Tente de novo.");
+        };
+        let state = lock(&self.state);
+        let _frozen = session::freeze();
+        self.replace_program(&state, binary, lock_file, listener)
+            .unwrap_or_else(|failure| refused(&failure))
+    }
+
+    #[cfg(unix)]
+    fn replace_program(
+        &self,
+        state: &State,
+        binary: &Path,
+        lock_file: RawFd,
+        listener: RawFd,
+    ) -> anyhow::Result<RpcError> {
+        let mut writer = Writer::new()?;
+        let registry = self.save_sessions(state, &mut writer)?;
+        let file = writer.finish(&handoff::State {
+            left: handoff::Left {
+                version: env!("CARGO_PKG_VERSION").into(),
+                lock: lock_file,
+                listener,
+            },
+            hook: self.hook.clone(),
+            binary: binary.into(),
+            registry,
+        })?;
+        handoff::try_program(binary, &file)?;
+
+        let terminals = state.sessions.values().map(|entry| &entry.terminal);
+        let terminals = terminals.chain(state.closing.values());
+        let mut descriptors = vec![lock_file, listener];
+        descriptors.extend(terminals.filter_map(|terminal| terminal.pty.descriptor()));
+        let failure = handoff::replace(binary, &file, self.program.file(), descriptors);
+        log::write(format_args!("not replaced: {failure}"));
+        Ok(update_failed(
+            "Não foi possível trocar o motor. O atual continua funcionando.",
+        ))
+    }
+
+    #[cfg(unix)]
+    fn save_sessions(
+        &self,
+        state: &State,
+        writer: &mut Writer,
+    ) -> std::io::Result<Saved<session::Saved>> {
+        let sessions = state.sessions.values().map(|entry| {
+            let owner = entry.owner.as_ref();
+            Ok(SavedSession {
+                info: entry.info.clone(),
+                key: entry.key.clone(),
+                owner: owner.map(|owner| (owner.process.pid, owner.activity.clone())),
+                watched: entry.terminal.is_watched(),
+                pty: entry.terminal.pty.save(writer)?,
+            })
+        });
+        let sessions = sessions.collect::<std::io::Result<_>>()?;
+        let closing = state.closing.iter();
+        let closing = closing.map(|(id, terminal)| Ok((*id, terminal.pty.save(writer)?)));
+        Ok(Saved {
+            next_session: state.next_session,
+            sessions,
+            closing: closing.collect::<std::io::Result<_>>()?,
+        })
+    }
+
+    /// Goes on with the sessions of the engine that this one replaced.
+    #[cfg(unix)]
+    pub fn resume(self: &Arc<Self>, saved: Saved<session::Adopted>) {
+        let mut state = lock(&self.state);
+        state.next_session = saved.next_session;
+        for (id, pty) in saved.closing {
+            let terminal = Arc::new(Terminal::new(id, pty.start()));
+            state.closing.insert(id, terminal.clone());
+            tokio::spawn(self.clone().follow(terminal, self.processes.enter()));
+        }
+        for saved in saved.sessions {
+            let id = saved.info.id;
+            let terminal = Arc::new(Terminal::new(id, saved.pty.start()));
+            if saved.watched {
+                // The clients that showed it are gone, as in `disconnect`.
+                terminal.pty.blur();
+            }
+            let had_owner = saved.owner.is_some();
+            let owner = saved.owner.and_then(|(pid, activity)| {
+                let process = self.running.identify(pid)?;
+                let ours = terminal.pty.has_process(pid);
+                ours.then_some(Owner { process, activity })
+            });
+            if let Some(owner) = &owner {
+                tokio::spawn(self.clone().watch_owner(id, owner.process));
+            }
+            let lost_owner = had_owner && owner.is_none();
+            let entry = Entry {
+                info: saved.info,
+                terminal: terminal.clone(),
+                key: saved.key,
+                owner,
+            };
+            state.sessions.insert(id, entry);
+            if lost_owner {
+                state.refresh_agent(id, false);
+            }
+            // Ends at once if there is nothing left to wait for.
+            tokio::spawn(self.clone().follow(terminal, self.processes.enter()));
         }
     }
 
@@ -972,6 +1238,27 @@ pub enum InputError {
     NotFound,
     #[error(transparent)]
     Write(#[from] WriteError),
+}
+
+#[cfg(unix)]
+fn try_empty_state(binary: &Path) -> anyhow::Result<()> {
+    let state = Writer::new()?.finish(&handoff::State {
+        left: handoff::Left {
+            version: env!("CARGO_PKG_VERSION").into(),
+            lock: -1,
+            listener: -1,
+        },
+        hook: None,
+        binary: binary.into(),
+        registry: Saved::default(),
+    })?;
+    handoff::try_program(binary, &state)
+}
+
+#[cfg(unix)]
+fn refused(failure: &anyhow::Error) -> RpcError {
+    log::write(format_args!("replacement refused: {failure:#}"));
+    update_failed("A versão nova não passou no teste. O motor atual continua funcionando.")
 }
 
 /// Runs something that may take long, or forever on a broken network drive.

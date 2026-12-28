@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use serde::{Deserialize, Serialize};
+
 const ESC: u8 = 0x1b;
 
 /// As many as xterm.js takes in one sequence.
@@ -10,7 +12,9 @@ const MAX_PARAMS: usize = 32;
 /// Tells the program when the terminal gains or loses the focus.
 const FOCUS: u16 = 1004;
 
-/// Private modes that are only on or off, with their value in a new terminal.
+/// Private modes that are only on or off, with their value in a new terminal. An
+/// engine hands their state over by position: a change needs a new
+/// `handoff::FORMAT`.
 const FLAGS: [(u16, bool); 7] = [
     (1, false),  // application cursor keys
     (6, false),  // origin
@@ -25,7 +29,7 @@ const FLAGS: [(u16, bool); 7] = [
 /// resizes, 1048 moves the cursor and 2026 stops it from drawing. 1004 also makes
 /// the terminal report the focus at once, which the client has to hold back
 /// until the replay is over.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Modes {
     flags: [bool; FLAGS.len()],
     /// DECKPAM, which is also the private mode 66.
@@ -80,7 +84,7 @@ impl Modes {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum State {
     /// Between sequences.
     Ground,
@@ -98,7 +102,7 @@ enum State {
 
 /// Reads the output like the parser of xterm.js, so that both agree on where a
 /// sequence ends. Takes it in pieces of any size.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModeTracker {
     modes: Modes,
     state: State,

@@ -11,7 +11,7 @@ fn write_program(sandbox: &Sandbox, name: &str, script: &str) {
 }
 
 /// Runs `command` in a shell session and returns all that it printed.
-fn capture(sandbox: &Sandbox, client: &mut Client, session: u32, command: &str) -> String {
+pub fn capture(sandbox: &Sandbox, client: &mut Client, session: u32, command: &str) -> String {
     let file = sandbox.path("home/captured");
     let _ = fs::remove_file(&file);
     // Renamed when complete. What asks for input gets none.
@@ -24,14 +24,14 @@ fn capture(sandbox: &Sandbox, client: &mut Client, session: u32, command: &str) 
 }
 
 /// A process in the terminal of a session, which passes for an agent.
-struct FakeAgent {
+pub struct FakeAgent {
     session: u32,
     key: String,
     pid: u32,
 }
 
 impl FakeAgent {
-    fn start(sandbox: &Sandbox, client: &mut Client, session: u32) -> Self {
+    pub fn start(sandbox: &Sandbox, client: &mut Client, session: u32) -> Self {
         let started = capture(
             sandbox,
             client,
@@ -60,14 +60,14 @@ impl FakeAgent {
     }
 
     /// Like `termod hook`: a connection of its own, without `hello`.
-    fn report(&self, sandbox: &Sandbox, name: &str, fields: Value) {
+    pub fn report(&self, sandbox: &Sandbox, name: &str, fields: Value) {
         let result = sandbox
             .connect()
             .ok("agent.report", self.params(name, fields));
         assert_eq!(result, json!({}));
     }
 
-    fn kill(&self) {
+    pub fn kill(&self) {
         let pid = self.pid.to_string();
         let status = Command::new("kill").args(["-9", &pid]).status().unwrap();
         assert!(status.success());
@@ -76,7 +76,7 @@ impl FakeAgent {
 }
 
 /// Status, detail and unread.
-fn shown(client: &mut Client, session: u32) -> (Value, Value, bool) {
+pub fn shown(client: &mut Client, session: u32) -> (Value, Value, bool) {
     let mut state = client.ok("state", json!({}));
     let sessions = state["sessions"].as_array_mut().unwrap();
     let session = sessions.iter_mut().find(|s| s["id"] == session).unwrap();
@@ -97,7 +97,7 @@ fn news(client: &mut Client) -> Vec<String> {
     names.filter(|name| name.starts_with("session.")).collect()
 }
 
-fn wait_status(client: &mut Client, session: u32, status: impl Into<Value>) -> Value {
+pub fn wait_status(client: &mut Client, session: u32, status: impl Into<Value>) -> Value {
     let status = status.into();
     loop {
         let updated = client.event("session.updated");

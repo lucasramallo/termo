@@ -134,7 +134,7 @@ fn is_answer(agent: AgentName, input: &[u8]) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Kind {
     Permission,
     Question,
@@ -142,7 +142,7 @@ enum Kind {
 }
 
 /// Something the agent asked and that was not resolved yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Request {
     kind: Kind,
     subagent: Option<String>,
@@ -189,8 +189,8 @@ impl Request {
     }
 }
 
-/// The agent that owns a session.
-#[derive(Debug)]
+/// The agent that owns a session. The next engine gets it as it is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Activity {
     name: AgentName,
     conversation: String,

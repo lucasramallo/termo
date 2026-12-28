@@ -1,0 +1,682 @@
+//! Another build takes the place of a running engine.
+
+use super::agents::{FakeAgent, capture, shown, wait_status};
+use super::*;
+
+use std::fs::File;
+use std::os::unix::fs::OpenOptionsExt;
+
+const TERMOD: &str = env!("CARGO_BIN_EXE_termod");
+
+/// Writes files in a process of its own: one started by another test meanwhile
+/// could keep them open for writing, and then they cannot be run.
+fn shell(script: &str, args: &[&Path]) {
+    let status = Command::new("sh")
+        .args(["-c", script, "sh"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{script}");
+}
+
+/// A program that works the same and has another content.
+fn other_build(path: &Path) {
+    shell(
+        r#"mkdir -p "${2%/*}" && cp "$1" "$2" && echo other >>"$2""#,
+        &[Path::new(TERMOD), path],
+    );
+}
+
+fn write_script(path: &Path, script: &str) {
+    shell(
+        r#"printf '%s\n' "$1" >"$2" && chmod 755 "$2""#,
+        &[Path::new(script), path],
+    );
+}
+
+fn make_fifo(path: &Path) {
+    shell(r#"mkfifo "$1""#, &[path]);
+}
+
+fn build_of(program: &Path) -> String {
+    let output = Command::new(program).arg("build").output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn hello(sandbox: &Sandbox) -> (Client, Value) {
+    let mut client = sandbox.connect();
+    let hello = client.ok("hello", json!({"protocol": 1}));
+    (client, hello)
+}
+
+fn ask_replace(client: &mut Client, binary: &Path) -> u64 {
+    // The connection may end before the output is acknowledged.
+    client.auto_ack = false;
+    client.send_request("engine.replace", json!({"binary": binary}))
+}
+
+/// The connection ends without an answer.
+fn assert_replaced(mut client: Client, request: u64) {
+    client.assert_closed();
+    let answer = client.responses.get(&request);
+    assert!(answer.is_none(), "{answer:?}");
+}
+
+/// Returns a client of the new engine.
+fn replace(sandbox: &Sandbox, mut client: Client, binary: &Path) -> Client {
+    let request = ask_replace(&mut client, binary);
+    assert_replaced(client, request);
+    sandbox.client()
+}
+
+fn session_state(client: &mut Client, id: u32) -> Value {
+    let mut state = client.ok("state", json!({}));
+    let sessions = state["sessions"].as_array_mut().unwrap();
+    let session = sessions.iter_mut().find(|session| session["id"] == id);
+    session.expect("the session is gone").take()
+}
+
+/// Waits until the session exited and returns its code.
+fn wait_exit(client: &mut Client, id: u32) -> Value {
+    let mut session = Value::Null;
+    eventually("the session to exit", || {
+        session = session_state(client, id);
+        session["status"] == "exited"
+    });
+    session["exitCode"].take()
+}
+
+fn shell_pid(sandbox: &Sandbox, client: &mut Client, id: u32) -> i32 {
+    let pid = capture(sandbox, client, id, "echo $$");
+    pid.trim().parse().unwrap()
+}
+
+fn log(sandbox: &Sandbox) -> String {
+    fs::read_to_string(sandbox.path("data/termod.log")).unwrap()
+}
+
+/// How many descriptors the engine has. Checks that no program it starts would
+/// get them.
+fn descriptors(engine: &Engine) -> usize {
+    let dir = format!("/proc/{}/fdinfo", engine.0.id());
+    let mut count = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        // Some come and go.
+        let Ok(info) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"));
+        let flags = u32::from_str_radix(flags.unwrap().trim(), 8).unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let close_on_exec = flags & 0o2_000_000 != 0;
+        assert!(close_on_exec || matches!(&*name, "0" | "1" | "2"), "{name}");
+        count += 1;
+    }
+    count
+}
+
+/// A replacement that stops half way, until told to go on.
+enum Paused {
+    /// In the check of the real state, while the old engine is frozen.
+    InCheck { dir: PathBuf },
+    /// While the new engine reads the projects, already in the place of the old
+    /// one. Not in a script: a shell would reap the processes of the sessions.
+    InStart {
+        file: PathBuf,
+        reading: Option<File>,
+    },
+}
+
+impl Paused {
+    fn in_check(sandbox: &Sandbox) -> Self {
+        let dir = sandbox.path("paused");
+        fs::create_dir(&dir).unwrap();
+        make_fifo(&dir.join("go"));
+        // The first check has no sessions.
+        let script = format!(
+            "#!/bin/sh
+            cd '{}'
+            if [ \"$1\" = handoff-check ]; then
+                if [ -e checked ]; then : >reached; read -r _ <go; else : >checked; fi
+            fi
+            exec '{TERMOD}' \"$@\"",
+            dir.display()
+        );
+        write_script(&dir.join("termod"), &script);
+        Self::InCheck { dir }
+    }
+
+    fn in_start(sandbox: &Sandbox) -> Self {
+        let file = sandbox.path("data/projects.json");
+        Self::InStart {
+            file,
+            reading: None,
+        }
+    }
+
+    /// Begins, and returns once it stopped.
+    fn begin(&mut self, client: &mut Client) -> u64 {
+        match self {
+            Self::InCheck { dir } => {
+                let request = ask_replace(client, &dir.join("termod"));
+                eventually("the pause", || dir.join("reached").exists());
+                request
+            }
+            Self::InStart { file, reading } => {
+                fs::rename(&file, file.with_extension("kept")).unwrap();
+                make_fifo(file);
+                let request = ask_replace(client, Path::new(TERMOD));
+                eventually("the pause", || {
+                    let mut options = File::options();
+                    options.write(true).custom_flags(libc::O_NONBLOCK);
+                    // Fails while nobody reads.
+                    *reading = options.open(&file).ok();
+                    reading.is_some()
+                });
+                request
+            }
+        }
+    }
+
+    fn go_on(&mut self) {
+        match self {
+            Self::InCheck { dir } => {
+                for name in ["checked", "reached"] {
+                    fs::remove_file(dir.join(name)).unwrap();
+                }
+                fs::write(dir.join("go"), "\n").unwrap();
+            }
+            Self::InStart { file, reading } => {
+                fs::rename(file.with_extension("kept"), &file).unwrap();
+                let projects = fs::read(&file).unwrap();
+                reading.take().unwrap().write_all(&projects).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn sessions_go_on_in_an_installed_update() {
+    let sandbox = Sandbox::new();
+    let installed = sandbox.path("app/termod");
+    shell(
+        r#"mkdir "${2%/*}" && cp "$1" "$2""#,
+        &[Path::new(TERMOD), &installed],
+    );
+    let mut engine = sandbox.start_command(sandbox.command_of(&installed, &[]));
+
+    // As the installer does it. The engine still tells what it really runs.
+    other_build(&sandbox.path("app.new/termod"));
+    fs::rename(sandbox.path("app"), sandbox.path("app.old")).unwrap();
+    fs::rename(sandbox.path("app.new"), sandbox.path("app")).unwrap();
+    let (mut client, before) = hello(&sandbox);
+    assert_eq!(before["build"], build_of(Path::new(TERMOD)));
+
+    let project = client.add_project(&sandbox.path("work"));
+    let id = client.create(&project, "shell");
+    client.ok("session.rename", json!({"id": id, "title": "Mine"}));
+    client.attach(id);
+    client.run(id, "kept=yes");
+    let pid = shell_pid(&sandbox, &mut client, id);
+    let state = client.ok("state", json!({}));
+    let (_, end) = client.attach(id);
+
+    let request = ask_replace(&mut client, &installed);
+    assert_replaced(client, request);
+    let (mut client, after) = hello(&sandbox);
+    assert_eq!(after["pid"], before["pid"]);
+    assert_eq!(after["build"], build_of(&installed));
+    assert_ne!(after["build"], before["build"]);
+    assert!(engine.is_running());
+    assert_eq!(client.ok("state", json!({})), state);
+
+    // Nothing of the old version is needed anymore.
+    fs::remove_dir_all(sandbox.path("app.old")).unwrap();
+    let (start, new_end) = client.attach(id);
+    assert_eq!(start, 0);
+    assert!(new_end >= end);
+    client.wait_text(id, "DONE");
+    assert_eq!(shell_pid(&sandbox, &mut client, id), pid);
+    client.ok("session.resize", json!({"id": id, "cols": 101, "rows": 37}));
+    client.input(id, "echo $kept; stty size\n");
+    client.wait_text(id, "yes\r\n37 101");
+
+    // Both run the hooks of the new version.
+    let other = client.create(&project, "shell");
+    assert_eq!(other, id + 1);
+    for session in [id, other] {
+        let hook = "echo $TERMO_HOOK; \"$TERMO_HOOK\" build";
+        let expected = format!("{}\n{}\n", installed.display(), build_of(&installed));
+        assert_eq!(capture(&sandbox, &mut client, session, hook), expected);
+    }
+    // The last one is of the listing itself.
+    let open = capture(&sandbox, &mut client, other, "ls /proc/self/fd");
+    assert_eq!(open, "0\n1\n2\n3\n");
+    descriptors(&engine);
+    let name = fs::read_to_string(format!("/proc/{}/comm", engine.0.id())).unwrap();
+    assert_eq!(name, "termod\n");
+}
+
+#[test]
+fn many_replacements_leave_nothing_behind() {
+    let (sandbox, engine, mut client, project) = setup();
+    let other = sandbox.path("other/termod");
+    other_build(&other);
+    let id = client.create(&project, "shell");
+    let pid = shell_pid(&sandbox, &mut client, id);
+    client = replace(&sandbox, client, &other);
+    let mut before = 0;
+    eventually("the first clients to leave", || {
+        let now = descriptors(&engine);
+        std::mem::replace(&mut before, now) == now
+    });
+    for turn in 0..10 {
+        let binary = if turn % 2 == 0 {
+            Path::new(TERMOD)
+        } else {
+            &other
+        };
+        client = replace(&sandbox, client, binary);
+        client.ok("state", json!({}));
+    }
+    eventually("the descriptors to be closed", || {
+        descriptors(&engine) <= before
+    });
+    assert_eq!(shell_pid(&sandbox, &mut client, id), pid);
+}
+
+#[test]
+fn output_during_a_replacement_is_neither_lost_nor_repeated() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    client.run(id, "stty -echo; PS1=");
+    client.input(
+        id,
+        "i=0; echo BEGIN; until [ -e ~/stop ]; do i=$((i+1)); echo $i; done; echo LAST=$i=\n",
+    );
+    client.wait_text(id, "BEGIN");
+    let mut written = 0;
+    for _ in 0..5 {
+        client = replace(&sandbox, client, Path::new(TERMOD));
+        // It goes on writing after each one.
+        eventually("more output", || {
+            let (_, end) = client.attach(id);
+            end > std::mem::replace(&mut written, end)
+        });
+    }
+    fs::write(sandbox.path("home/stop"), "").unwrap();
+    let (start, _) = client.attach(id);
+    let (text, last) = client.wait("the end", |client| {
+        let text = String::from_utf8_lossy(client.data(id)).into_owned();
+        let (text, end) = text.split_once("LAST=")?;
+        let (last, _) = end.split_once('=')?;
+        Some((text.to_owned(), last.to_owned()))
+    });
+    let lines = match text.split_once("BEGIN\r\n") {
+        Some((_, lines)) => lines,
+        // The beginning was dropped by the limit of the history.
+        None => {
+            assert!(start > 0);
+            &text
+        }
+    };
+    let lines: Vec<&str> = lines.lines().collect();
+    let mut next: u64 = if start == 0 {
+        1
+    } else {
+        lines[0].parse().unwrap()
+    };
+    for line in lines {
+        assert_eq!(line, next.to_string());
+        next += 1;
+    }
+    assert_eq!(last, (next - 1).to_string());
+}
+
+#[test]
+fn queued_input_reaches_the_program_after_a_replacement() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    let go = sandbox.path("home/go");
+    make_fifo(&go);
+    let input: String = (0..200_000).map(|line| format!("{line:07}\n")).collect();
+    client.attach(id);
+    client.input(
+        id,
+        &format!(
+            "stty raw -echo; echo REA''DY; read -r _ <~/go; head -c {} >~/got; mv ~/got ~/all\n",
+            input.len()
+        ),
+    );
+    client.wait_text(id, "READY");
+    // Far more than the terminal takes.
+    client.input(id, &input);
+    client = replace(&sandbox, client, Path::new(TERMOD));
+    fs::write(&go, "\n").unwrap();
+    let all = sandbox.path("home/all");
+    eventually("all the input", || all.exists());
+    assert!(fs::read_to_string(all).unwrap() == input);
+    client.ok("state", json!({}));
+}
+
+#[test]
+fn exit_codes_are_kept_whenever_the_process_ends() {
+    for pause in [Paused::in_check, Paused::in_start] {
+        let (sandbox, _engine, mut client, project) = setup();
+        let mut paused = pause(&sandbox);
+        let [before, during, killed, after] = [(); 4].map(|()| client.create(&project, "shell"));
+        client.input(before, "exit 3\n");
+        assert_eq!(wait_exit(&mut client, before), 3);
+        let go = sandbox.path("home/go");
+        make_fifo(&go);
+        let ending = shell_pid(&sandbox, &mut client, during);
+        let victim = shell_pid(&sandbox, &mut client, killed);
+        client.input(
+            during,
+            "echo star''ted >~/started; read -r _ <~/go; echo la''st; exit 4\n",
+        );
+        let started = sandbox.path("home/started");
+        eventually("the command to start", || started.exists());
+
+        let request = paused.begin(&mut client);
+        fs::write(&go, "\n").unwrap();
+        shell("kill -9 \"$1\"", &[Path::new(&victim.to_string())]);
+        eventually("both to end", || !is_running(ending) && !is_running(victim));
+        paused.go_on();
+
+        assert_replaced(client, request);
+        let mut client = sandbox.client();
+        assert_eq!(wait_exit(&mut client, during), 4);
+        client.attach(during);
+        client.wait_text(during, "last");
+        assert_eq!(wait_exit(&mut client, killed), 137);
+        assert_eq!(wait_exit(&mut client, before), 3);
+        client.input(after, "exit 5\n");
+        assert_eq!(wait_exit(&mut client, after), 5);
+
+        // They were reaped, so nothing with these numbers is left.
+        for pid in [ending, victim] {
+            let dir = PathBuf::from(format!("/proc/{pid}"));
+            eventually("the process to be reaped", || !dir.exists());
+        }
+        // Those that ended are still sessions like any other.
+        let mut client = replace(&sandbox, client, Path::new(TERMOD));
+        let codes = [before, during, killed, after].map(|id| wait_exit(&mut client, id));
+        assert_eq!(json!(codes), json!([3, 4, 137, 5]));
+        client.ok("project.remove", json!({"id": project}));
+    }
+}
+
+#[test]
+fn the_status_of_the_agent_is_kept() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let [asking, leaving] = [(); 2].map(|()| client.create(&project, "shell"));
+    let agent = FakeAgent::start(&sandbox, &mut client, asking);
+    let gone = FakeAgent::start(&sandbox, &mut client, leaving);
+    let request = json!({"tool": "Bash", "input": "a", "detail": "run a"});
+    for agent in [&agent, &gone] {
+        agent.report(&sandbox, "UserPromptSubmit", json!({}));
+        agent.report(&sandbox, "PermissionRequest", request.clone());
+    }
+    let before = session_state(&mut client, asking);
+    assert_eq!(before["agent"]["status"], "needs");
+
+    let mut paused = Paused::in_start(&sandbox);
+    let replacement = paused.begin(&mut client);
+    gone.kill();
+    paused.go_on();
+    assert_replaced(client, replacement);
+    let mut client = sandbox.client();
+    assert_eq!(session_state(&mut client, asking), before);
+    // It ended when nobody was looking.
+    assert_eq!(shown(&mut client, leaving).0, Value::Null);
+
+    // It is still known what it asked, whose session it is and when it ends.
+    agent.report(&sandbox, "PostToolUse", request);
+    assert_eq!(shown(&mut client, asking).0, "working");
+    client.events.clear();
+    agent.kill();
+    wait_status(&mut client, asking, Value::Null);
+}
+
+#[test]
+fn a_program_is_told_that_the_clients_are_gone() {
+    let (sandbox, _engine, mut client, project) = setup();
+    let [seen, unseen] = [(); 2].map(|()| client.create(&project, "shell"));
+    let programs = [seen, unseen].map(|id| record_input(&sandbox, &mut client, id, "\\033[?1004h"));
+    client.ok("session.detach", json!({"id": unseen}));
+    let mut client = replace(&sandbox, client, Path::new(TERMOD));
+    for id in [seen, unseen] {
+        client.input(id, "a");
+    }
+    for program in programs {
+        program.assert_input("\x1b[Oa");
+    }
+}
+
+#[test]
+fn a_session_being_closed_still_ends() {
+    let sandbox = Sandbox::new();
+    let mut engine = sandbox.start_with(&[("TERMO_IDLE_MS", "1500")]);
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    // Only the SIGKILL after the grace ends it.
+    client.input(
+        id,
+        "exec sh -c 'trap \"\" HUP; echo REA\"\"DY; read _; read _'\n",
+    );
+    client.wait_text(id, "READY");
+    let pid = engine_child(&engine);
+    client.ok("session.close", json!({"id": id}));
+    let mut client = replace(&sandbox, client, Path::new(TERMOD));
+    assert_eq!(client.ok("state", json!({}))["sessions"], json!([]));
+    drop(client);
+    // It waits for the process, and for nothing else.
+    assert!(engine.wait().success());
+    assert!(!is_running(pid));
+}
+
+/// The only process that the engine has started and not reaped.
+fn engine_child(engine: &Engine) -> i32 {
+    let output = Command::new("ps")
+        .args(["-o", "pid=", "--ppid", &engine.0.id().to_string()])
+        .output()
+        .unwrap();
+    let pid = String::from_utf8(output.stdout).unwrap();
+    pid.trim().parse().unwrap()
+}
+
+#[test]
+fn a_replaced_engine_ends_when_idle() {
+    let sandbox = Sandbox::new();
+    let mut engine = sandbox.start_with(&[("TERMO_IDLE_MS", "1500")]);
+    let mut client = sandbox.client();
+    let project = client.add_project(&sandbox.path("work"));
+    let id = client.create(&project, "shell");
+    drop(replace(&sandbox, client, Path::new(TERMOD)));
+    // The session keeps it from ending.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(2000) {
+        assert!(engine.is_running());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut client = sandbox.client();
+    client.input(id, "exit\n");
+    wait_exit(&mut client, id);
+    drop(client);
+    assert!(engine.wait().success());
+    assert!(!sandbox.socket().exists());
+    let _engine = sandbox.start();
+}
+
+#[test]
+fn a_replaced_engine_still_obeys_sigterm() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    let pid = shell_pid(&sandbox, &mut client, id);
+    let mut client = replace(&sandbox, client, Path::new(TERMOD));
+    engine.signal("-TERM");
+    client.assert_closed();
+    assert!(engine.wait().success());
+    assert!(!is_running(pid));
+    assert!(!sandbox.socket().exists());
+}
+
+#[test]
+fn a_replaced_engine_still_holds_the_lock() {
+    let (sandbox, mut engine, client, _) = setup();
+    let _client = replace(&sandbox, client, Path::new(TERMOD));
+    let output = sandbox.command(&[]).output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty());
+    assert!(engine.is_running());
+}
+
+#[test]
+fn what_arrives_during_a_replacement_waits() {
+    for pause in [Paused::in_check, Paused::in_start] {
+        let (sandbox, mut engine, mut client, project) = setup();
+        let mut paused = pause(&sandbox);
+        let id = client.create(&project, "shell");
+        let pid = shell_pid(&sandbox, &mut client, id);
+        let request = paused.begin(&mut client);
+        let mut early = sandbox.connect();
+        let hello = early.send_request("hello", json!({"protocol": 1}));
+        let state = early.send_request("state", json!({}));
+        paused.go_on();
+        assert_replaced(client, request);
+        assert_eq!(early.response(hello)["result"]["pid"], engine.0.id());
+        let state = early.response(state);
+        assert_eq!(state["result"]["sessions"][0]["id"], id);
+
+        // A signal is not lost either.
+        paused.begin(&mut early);
+        engine.signal("-TERM");
+        paused.go_on();
+        early.assert_closed();
+        assert!(engine.wait().success());
+        assert!(!is_running(pid));
+        assert!(!sandbox.socket().exists());
+    }
+}
+
+#[test]
+fn a_program_that_does_not_work_changes_nothing() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let mut other = sandbox.client();
+    let id = client.create(&project, "shell");
+    client.attach(id);
+    let pid = shell_pid(&sandbox, &mut client, id);
+    let state = client.ok("state", json!({}));
+
+    let bad = |name: &str, script: &str| {
+        let path = sandbox.path(name);
+        write_script(&path, script);
+        path
+    };
+    let checked = sandbox.path("checked");
+    let second = |then: &str| {
+        format!(
+            "#!/bin/sh\nif [ -e '{0}' ]; then rm '{0}'; {then}; fi\n: >'{0}'\nexec '{TERMOD}' \"$@\"",
+            checked.display()
+        )
+    };
+    let not_executable = bad("plain", "#!/bin/sh");
+    fs::set_permissions(&not_executable, PermissionsExt::from_mode(0o644)).unwrap();
+    let programs = [
+        sandbox.path("missing"),
+        sandbox.path("work"),
+        not_executable,
+        bad("garbage", "\u{1}\u{2} not a program"),
+        bad("failing", "#!/bin/sh\nexit 101"),
+        bad("silent", "#!/bin/sh"),
+        bad("other", "#!/bin/sh\necho something else, and long enough"),
+        bad("stuck", "#!/bin/sh\nexec sleep 600"),
+        // An engine from before this, which only knows its usage.
+        bad("old", "#!/bin/sh\necho usage >&2\nexit 2"),
+        // These work until they get the real state.
+        bad("late", &second("exit 1")),
+        bad(
+            "vanishing",
+            &second(&format!("rm \"$0\"; exec '{TERMOD}' \"$@\"")),
+        ),
+    ];
+    for program in &programs {
+        assert_eq!(
+            client.err("engine.replace", json!({"binary": program})),
+            "update_failed",
+            "{program:?}"
+        );
+        assert_eq!(client.ok("state", json!({})), state);
+        assert_eq!(shell_pid(&sandbox, &mut client, id), pid, "{program:?}");
+        other.ok("state", json!({}));
+        descriptors(&engine);
+    }
+    for params in [json!({}), json!({"binary": 1}), json!({"binary": "termod"})] {
+        assert_eq!(client.err("engine.replace", params), "invalid_params");
+    }
+
+    // All of it still works.
+    let new = client.create(&project, "shell");
+    client.input(new, "exit 6\n");
+    assert_eq!(wait_exit(&mut client, new), 6);
+    client.output.remove(&id);
+    client.run(id, "true");
+    sandbox.client();
+    engine.signal("-TERM");
+    assert!(engine.wait().success());
+    assert!(!is_running(pid));
+}
+
+#[test]
+fn a_program_that_cannot_go_on_gives_the_place_back() {
+    let (sandbox, engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    let pid = shell_pid(&sandbox, &mut client, id);
+    let state = client.ok("state", json!({}));
+    let build = build_of(Path::new(TERMOD));
+    let other = sandbox.path("other/termod");
+    other_build(&other);
+
+    // It waits for the projects, and gets something that it can neither read nor
+    // put aside.
+    let data = sandbox.path("data");
+    let file = data.join("projects.json");
+    let projects = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    make_fifo(&file);
+    fs::set_permissions(&data, PermissionsExt::from_mode(0o500)).unwrap();
+    let request = ask_replace(&mut client, &other);
+    fs::write(&file, "broken").unwrap();
+    eventually("the failure", || log(&sandbox).contains("cannot go on"));
+    // This is for the engine that comes back.
+    fs::write(&file, &projects).unwrap();
+    assert_replaced(client, request);
+    let (mut client, hello) = hello(&sandbox);
+    fs::set_permissions(&data, PermissionsExt::from_mode(0o700)).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, &projects).unwrap();
+
+    assert_eq!(hello["build"], build);
+    assert_eq!(hello["pid"], engine.0.id());
+    assert_eq!(client.ok("state", json!({})), state);
+    assert_eq!(shell_pid(&sandbox, &mut client, id), pid);
+    let name = fs::read_to_string(format!("/proc/{}/comm", engine.0.id())).unwrap();
+    assert_eq!(name, "termod\n");
+    descriptors(&engine);
+    // The hooks run what they ran before.
+    let new = client.create(&project, "shell");
+    let hook = capture(&sandbox, &mut client, new, "echo $TERMO_HOOK");
+    assert_eq!(Path::new(hook.trim()), Path::new(TERMOD));
+
+    // And the next one may work.
+    let request = ask_replace(&mut client, &other);
+    assert_replaced(client, request);
+    let (mut client, hello) = self::hello(&sandbox);
+    assert_eq!(hello["build"], build_of(&other));
+    assert_eq!(shell_pid(&sandbox, &mut client, id), pid);
+}

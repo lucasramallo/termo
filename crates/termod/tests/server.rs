@@ -19,6 +19,10 @@ use tokio_util::codec::{Decoder, Encoder};
 
 #[path = "server/agents.rs"]
 mod agents;
+// Only there can an engine be replaced.
+#[cfg(target_os = "linux")]
+#[path = "server/handoff.rs"]
+mod handoff;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 /// How long nothing may arrive before a stream counts as stopped.
@@ -60,7 +64,11 @@ impl Sandbox {
     }
 
     fn command(&self, envs: &[(&str, &str)]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_termod"));
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_termod")), envs)
+    }
+
+    fn command_of(&self, program: &Path, envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(program);
         command
             .arg("serve")
             .env_clear()
@@ -445,9 +453,19 @@ fn hello_is_required_first() {
         "protocol_mismatch"
     );
     assert_eq!(client.err("state", json!({})), "hello_required");
+    let build = Command::new(env!("CARGO_BIN_EXE_termod"))
+        .arg("build")
+        .output()
+        .unwrap();
     assert_eq!(
         client.ok("hello", json!({"protocol": 1})),
-        json!({"protocol": 1, "version": env!("CARGO_PKG_VERSION"), "pid": engine.0.id()})
+        json!({
+            "protocol": 1,
+            "version": env!("CARGO_PKG_VERSION"),
+            "pid": engine.0.id(),
+            "build": String::from_utf8(build.stdout).unwrap().trim(),
+            "canReplace": cfg!(target_os = "linux"),
+        })
     );
     assert_eq!(
         client.ok("state", json!({})),
