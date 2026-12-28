@@ -129,6 +129,10 @@ type ItemState = 'stopped' | 'waiting' | 'starting' | 'ready' | 'failed' | 'bloc
 | campo `requests` de `state`, evento `requests.updated` | `{id, sessionId, agent, environment, items: {name, folder, command, port, change: 'new' \| 'changed' \| 'same', previous?}[], newProjects: string[]}[]` |
 | `request.answer` | `{id, accept: boolean}`; aceitar adiciona os projetos, cadastra e inicia |
 
+O pedido também tem `environmentChange` (`new`, `changed`, `same` ou nulo), e cada item, `type`, `files`, `needs` e `restarts` (aceitar reinicia algo que está rodando). `command` é nulo em contêineres. `request.answer` pode responder `request_changed` (algo mudou; nada rodou, e o pedido precisa ser mostrado de novo), `not_found` ou `internal` (nada foi salvo).
+
+A autorização vale para um agent que usa `termod service`. Ela não é uma barreira contra um programa hostil do mesmo usuário, que pode se conectar ao socket como uma janela, e não cobre o conteúdo dos arquivos que o comando executa.
+
 Um pedido some se a sessão do agent terminar ou a configuração for desativada. Um por sessão: o novo substitui o anterior. Enquanto houver um, o agent fica em `needs`.
 
 ### Detecção
@@ -139,6 +143,7 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 - Um programa é detectado se tem `TERMO_SESSION` no ambiente, está fora da sessão de sistema do terminal, não é de um serviço e abre uma porta. Só no Linux; no macOS, só com os descendentes.
 - `detected.stop {id}` e `detected.adopt {id, name, command, folder, port}`, que para o original, cadastra e inicia. Campo `detected` de `state` e evento `detected.updated`.
+- `Detected` também tem `agent` e `stopping`. `detected.adopt` pode falhar com `stop_failed` (nada foi cadastrado) ou `port_in_use` (o original parou, e nada foi cadastrado).
 - `Stop` com tarefas em segundo plano: se todas têm um servidor detectado, o status é `done`. Reavaliado quando uma porta abre ou fecha.
 
 ## Tarefa 1: contêineres e configuração no motor
@@ -170,10 +175,10 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 
 ## Tarefa 5: pedidos do agent e detecção no motor
 
-- [ ] `termod service` e o pedido pendente.
-- [ ] Detecção, parada e conversão em serviço.
-- [ ] Status do agent com servidores detectados.
-- [ ] Testes: chave errada, comando com quebra de linha ou caractere invisível, pasta fora dos projetos, configuração desativada no meio, sessão encerrada no meio.
+- [x] `termod service` e o pedido pendente.
+- [x] Detecção, parada e conversão em serviço.
+- [x] Status do agent com servidores detectados.
+- [x] Testes: chave errada, comando com quebra de linha ou caractere invisível, pasta fora dos projetos, configuração desativada no meio, sessão encerrada no meio.
 
 ## Tarefa 6: ambientes na janela
 
