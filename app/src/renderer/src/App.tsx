@@ -29,10 +29,10 @@ export function App({ store }: { store: Store }) {
       <main>
         <ConnectionBanner />
         <Main />
+        <Alerts />
       </main>
       <Dialogs />
       <Toast />
-      <Alerts />
     </StoreContext>
   )
 }
@@ -101,7 +101,14 @@ function useShortcuts({ api, actions, getState }: Store) {
     const onKeyDown = (event: KeyboardEvent) => {
       const action = keymap(event, api.platform, false)
       const run = action && shortcut(action, actions)
-      if (!run) return
+      if (!run) {
+        // Typed for the session that is on its way, and not for the one that is still there.
+        if (getState().creating > 0 && document.activeElement?.closest('.terminal-view')) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+        }
+        return
+      }
       // In a field, of a dialog or for a name, the arrows select the text.
       const field = document.activeElement instanceof HTMLInputElement ? document.activeElement : undefined
       if (field && event.key.startsWith('Arrow')) return

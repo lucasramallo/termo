@@ -83,4 +83,21 @@ describe('Alerts', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Agora/ }))
     expect(texts()).toEqual([])
   })
+
+  it('shows over Agora the ones of what the area leaves out, without taking the focus', async () => {
+    act(() => termo.changeArea({ name: 'Trabalho', projects: ['api'] }))
+    act(() => store.actions.chooseArea('Trabalho'))
+    fireEvent.click(screen.getByRole('button', { name: /^Agora/ }))
+    const focused = document.activeElement
+    await call(5, 'failed')
+    // Newer, and already in Agora.
+    for (const id of [2, 3, 4]) await call(id, 'needs')
+    expect(texts()).toEqual(['Claude Code falhouweb · s5'])
+    expect(document.activeElement).toBe(focused)
+    act(() => store.actions.chooseArea(null))
+    expect(texts()).toEqual([])
+    act(() => store.actions.chooseArea('Trabalho'))
+    fireEvent.click(list().getByRole('button', { name: /^Claude Code falhou/ }))
+    expect(store.getState()).toMatchObject({ view: 'project', focusedId: 5, layout: { projectId: 'web', area: null } })
+  })
 })

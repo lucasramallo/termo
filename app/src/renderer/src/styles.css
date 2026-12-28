@@ -1646,6 +1646,13 @@ dialog[open]:has(> .search) {
   gap: 8px;
   width: 340px;
 }
+/* Agora has things on every side: they take a place of their own under it. */
+.now ~ .alerts:not(:empty) {
+  position: static;
+  flex: none;
+  align-self: flex-end;
+  margin: 10px 24px 16px;
+}
 .alert {
   display: flex;
   align-items: flex-start;

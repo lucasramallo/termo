@@ -34,9 +34,9 @@ test('runs a shell, on screen and on disk', async ({ termo }) => {
   await page.getByRole('radio', { name: 'Terminal' }).check()
   await page.getByRole('button', { name: 'Abrir sessão' }).click()
   await expect(page.locator('section.pane textarea')).toBeFocused()
-  // What is typed before the terminal is attached is dropped, and these rows
-  // cannot be read to know when that was: a command that does no harm cut in
-  // half is repeated until it runs.
+  // What is typed before the shell is ready may be lost, and these rows cannot
+  // be read to know when that was: a command that does no harm cut in half is
+  // repeated until it runs.
   await expect
     .poll(async () => {
       await termo.run(': > attached')
@@ -72,8 +72,8 @@ test('keeps the session and its screen while the app is closed, typing nothing',
   await expect.poll(() => termo.screen()).toContain('answered')
   await expect.poll(() => termo.screen()).toContain('cat -v > typed')
   await expect(termo.page.locator('section.pane textarea')).toBeFocused()
-  // Input is dropped until the history has been processed, and so are the
-  // replies to it: an echo of the key shows that it is over.
+  // The replies to the history are dropped, and what is typed waits for its end:
+  // an echo of the key shows that it is over.
   await expect
     .poll(async () => {
       await termo.page.keyboard.type('.')
@@ -194,7 +194,7 @@ test('pastes several lines whole after coming back to a long session', async ({ 
   await termo.page.getByRole('navigation').getByRole('button', { name: 'longa', exact: true }).click()
   await expect.poll(() => termo.screen(pane)).toContain('asked')
   await expect(pane.locator('textarea')).toBeFocused()
-  // Input is dropped until the history has been processed.
+  // What is pasted is dropped until the history has been processed.
   await expect
     .poll(async () => {
       await termo.page.keyboard.type('.')
@@ -358,8 +358,8 @@ test('keeps typing in the terminal after clicks on nothing', async ({ termo }) =
 })
 
 /** In the focused terminal, a program that gets every key, even those the tty would take, and writes them to `keys`. */
-async function recordKeys(termo: Termo): Promise<void> {
-  await termo.run(`stty raw -echo; echo re''cording; cat -v > keys`)
+async function recordKeys(termo: Termo, file = 'keys'): Promise<void> {
+  await termo.run(`stty raw -echo; echo re''cording; cat -v > ${file}`)
   await expect.poll(() => termo.screen(termo.page.locator('section.pane').last())).toContain('recording')
 }
 
@@ -1339,11 +1339,32 @@ test('separates the projects by area, hides no agent, and keeps the areas with a
   await page.getByRole('button', { name: 'Agora, 1 sessão precisa de você' }).click()
   await expect(page.getByText('1 sessão espera você em outra área')).toBeVisible()
   await expect(page.getByRole('article', { name: 'deploy' })).toHaveCount(0)
+  // Also in Agora, which leaves room for it, in the smallest window too.
+  await expect(alerts).toHaveText(['Claude Code precisa de vocêapi · deploysh deploy.sh'])
+  await expect(page.getByRole('button', { name: 'Agora, 1 sessão precisa de você' })).toBeFocused()
+  for (const [width, height] of [[1440, 900], [800, 480]] as const) {
+    await termo.app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setContentSize(...size), [width, height] as [number, number])
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width)
+    const [now, alert] = [(await page.locator('.now').boundingBox())!, (await alerts.boundingBox())!]
+    expect(alert.y).toBeGreaterThanOrEqual(now.y + now.height)
+    expect(alert.y + alert.height).toBeLessThanOrEqual(height)
+  }
   await page.keyboard.press('Control+Shift+A')
   await alerts.getByRole('button', { name: /^Claude Code precisa de você/ }).click()
   await expectOn(termo, 'api', 'deploy')
   await expect(selector('Trabalho')).toBeVisible()
   await expect(shown()).toHaveText(['api'])
+
+  // The Enter that chooses the pencil, held down, does not answer the dialog.
+  await page.keyboard.press('Control+Shift+S')
+  await expect(menu().getByRole('menuitemradio', { checked: true })).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  for (let times = 0; times < 5; times += 1) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  const editing = page.getByRole('dialog', { name: 'Editar área' })
+  await expect(editing.getByRole('textbox', { name: 'Nome' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(editing).toBeHidden()
 
   const { projects } = await termo.state()
   expect(projects.map(({ name, area }) => [name, area])).toEqual([
@@ -1413,7 +1434,7 @@ test('types nothing with the new shortcuts, and leaves the keys without Shift to
   await press('PageDown')
   await on('um')
 
-  // Input is dropped until the terminal is attached again.
+  // Input waits until the terminal is attached again.
   await expect
     .poll(async () => {
       await page.keyboard.type('.')
@@ -1494,4 +1515,52 @@ test('gives what is typed right after a shortcut to what it opens', async ({ ter
   await page.keyboard.type('.')
   await expect.poll(() => termo.read('keys')).toMatch(/\.$/)
   expect(termo.read('keys')).toBe('.')
+})
+
+test('gives what is typed right after a switch to the session it brings in, and nothing to the one before', async ({ termo }) => {
+  await termo.addProject()
+  await termo.newSession('Terminal', 'um')
+  await recordKeys(termo, 'um')
+  await termo.newSession('Terminal', 'dois')
+  await recordKeys(termo, 'dois')
+  const { page } = termo
+  const terminal = (title: string) => termo.pane(title).locator('textarea')
+
+  let typed = ''
+  for (const [shortcut, modifiers, keys] of [
+    ['Tab', ['control'], 'abc'],
+    ['O', ['control', 'shift'], 'def']
+  ] as const) {
+    // Out of the grid, where it has no terminal.
+    await page.keyboard.press('Control+Shift+W')
+    await expect(page.locator('section.pane')).toHaveCount(1)
+    await expect(terminal('um')).toBeFocused()
+    await termo.pressAtOnce(shortcut, [...keys], [...modifiers])
+    await expect(terminal('dois')).toBeFocused()
+    typed += keys
+    await expect.poll(() => termo.read('dois'), { message: shortcut }).toBe(typed)
+    expect(termo.read('um'), shortcut).toBe('')
+  }
+  // From another project, whose terminals all leave.
+  await termo.addProject('outro')
+  await termo.newSession('Terminal', 'três')
+  await recordKeys(termo, 'tres')
+  await termo.pressAtOnce('O', [...'ghi'])
+  await expect.poll(() => termo.read('dois')).toBe('abcdefghi')
+  expect(termo.read('../outro/tres')).toBe('')
+
+  // One that is still to be created: what is typed until then goes nowhere.
+  await termo.pressAtOnce('2', [...'xyz'])
+  await expectOn(termo, 'projeto', 'Claude Code')
+  await expect.poll(() => termo.screen(termo.pane('Claude Code'))).toContain('fake claude ready')
+
+  for (const [position, title, before] of [
+    [1, 'um', ''],
+    [2, 'dois', 'abcdefghi']
+  ] as const) {
+    await page.keyboard.press(`Alt+${position}`)
+    await expect(terminal(title)).toBeFocused()
+    await page.keyboard.type('.')
+    await expect.poll(() => termo.read(title)).toBe(`${before}.`)
+  }
 })

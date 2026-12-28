@@ -25,6 +25,8 @@ const COMMANDS = [
   'esac'
 ].join('\n')
 
+type Modifier = 'control' | 'shift'
+
 export interface Options {
   /** The packaged executable. Without it, the build in `out`. */
   executablePath?: string
@@ -324,28 +326,27 @@ export class Termo {
   }
 
   /**
-   * Ctrl+Shift with a letter and then other keys, all of them sent before the
-   * page takes the first one: as from somebody who types fast.
+   * A shortcut, of Ctrl+Shift unless told otherwise, and then other keys, all of
+   * them sent before the page takes the first one: as from somebody who types fast.
    */
-  async pressAtOnce(letter: string, keys: string[]): Promise<void> {
+  async pressAtOnce(shortcut: string, keys: string[], modifiers: Modifier[] = ['control', 'shift']): Promise<void> {
     // Longer than it takes to send them. Nothing waits for it to pass but the page.
     const busy = this.page.evaluate(() => {
       const end = Date.now() + 300
       while (Date.now() < end);
     })
     await this.app.evaluate(
-      ({ BrowserWindow }, { letter, keys }) => {
+      ({ BrowserWindow }, { shortcut, keys, modifiers }) => {
         const { webContents } = BrowserWindow.getAllWindows()[0]!
-        const modifiers: ('control' | 'shift')[] = ['control', 'shift']
-        webContents.sendInputEvent({ type: 'keyDown', keyCode: letter, modifiers })
-        webContents.sendInputEvent({ type: 'keyUp', keyCode: letter, modifiers })
+        webContents.sendInputEvent({ type: 'keyDown', keyCode: shortcut, modifiers })
+        webContents.sendInputEvent({ type: 'keyUp', keyCode: shortcut, modifiers })
         for (const keyCode of keys) {
           webContents.sendInputEvent({ type: 'keyDown', keyCode })
           if (keyCode.length === 1 || keyCode === 'Enter') webContents.sendInputEvent({ type: 'char', keyCode })
           webContents.sendInputEvent({ type: 'keyUp', keyCode })
         }
       },
-      { letter, keys }
+      { shortcut, keys, modifiers }
     )
     await busy
   }

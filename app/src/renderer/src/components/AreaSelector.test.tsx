@@ -287,7 +287,29 @@ describe('the areas in the window', () => {
       expect(box(/^web/).checked).toBe(false)
       expect(box(/^notas/).checked).toBe(true)
       await user.click(screen.getByRole('button', { name: 'Salvar' }))
-      expect(termo.called('setArea')).toEqual([[{ name: 'Essentia', previous: 'Trabalho', projects: ['api', 'notas'] }]])
+      expect(termo.called('setArea')).toEqual([[{ name: 'Trabalho', previous: 'Trabalho', projects: ['api', 'notas'] }]])
+    })
+
+    it('follows a new name given by another window until the person writes one', async () => {
+      await start()
+      act(() => store.actions.openArea('Essentia'))
+      act(() => termo.changeArea({ name: 'Trabalho', previous: 'Essentia', projects: ['api', 'web'] }))
+      expect(nameField().value).toBe('Trabalho')
+      await user.type(nameField(), ' 2')
+      act(() => termo.changeArea({ name: 'Casa', previous: 'Trabalho', projects: ['api', 'web'] }))
+      expect(nameField().value).toBe('Trabalho 2')
+      await user.clear(nameField())
+      expect(nameField().value).toBe('')
+      await user.type(nameField(), 'Fim{Enter}')
+      expect(termo.called('setArea')).toEqual([[{ name: 'Fim', previous: 'Casa', projects: ['api', 'web'] }]])
+    })
+
+    it('does not take the Enter that opened it, still held down', async () => {
+      await start()
+      act(() => store.actions.openArea('Essentia'))
+      expect(fireEvent.keyDown(nameField(), { key: 'Enter', repeat: true })).toBe(false)
+      expect(fireEvent.keyDown(nameField(), { key: 'Enter' })).toBe(true)
+      expect(fireEvent.keyDown(nameField(), { key: 'a', repeat: true })).toBe(true)
     })
 
     it('asks before deleting, and keeps what was typed if the person gives up', async () => {

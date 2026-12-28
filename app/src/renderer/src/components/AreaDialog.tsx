@@ -17,8 +17,9 @@ export function AreaDialog({ area, projectId }: Props) {
   const { projects } = state
   const id = useId()
   const field = useRef<HTMLInputElement>(null)
-  const [name, setName] = useState(area ?? '')
   // Only what the person changed: the rest goes on as in the engine.
+  const [typed, setTyped] = useState<string | null>(null)
+  const name = typed ?? area ?? ''
   const [marks, setMarks] = useState<ReadonlyMap<string, boolean>>(new Map(projectId === null ? [] : [[projectId, true]]))
   const [problem, setProblem] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -51,6 +52,10 @@ export function AreaDialog({ area, projectId }: Props) {
   return (
     <Modal className="area-dialog" labelledBy={`${id}-title`} onDismiss={actions.dismissDialog}>
       <form
+        onKeyDown={(event) => {
+          // The key that opened the dialog may still be held down.
+          if (event.key === 'Enter' && event.repeat) event.preventDefault()
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           const members = projects.filter(isMarked).map((project) => project.id)
@@ -69,7 +74,7 @@ export function AreaDialog({ area, projectId }: Props) {
             data-autofocus
             aria-describedby={problem === null ? undefined : `${id}-problem`}
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => setTyped(event.target.value)}
           />
         </label>
         <fieldset className="area-projects">

@@ -245,6 +245,20 @@ describe('the areas in the store', () => {
       expect(getState()).toMatchObject({ focusedId: null, maximized: false })
     })
 
+    it('keeps the project in Agora when the area is gone', async () => {
+      await start({ area: 'X', projectId: 'b' })
+      actions.openNow()
+      emit({ a: null, b: null, c: 'Y', d: null })
+      expect(place()).toEqual([null, 'b'])
+      actions.chooseArea('Y')
+      // Its last project goes to another area that was there.
+      emit({ a: 'X', b: null, c: 'Y', d: null })
+      emit({ a: 'X', b: null, c: 'X', d: null })
+      expect(place()).toEqual([null, 'c'])
+      actions.toggleNow()
+      expect(focusedPane(getState())).toBe(4)
+    })
+
     it('stays in the area when its project on screen is removed, and leaves it with the last one', async () => {
       await start({ area: 'X' })
       actions.toggleMaximized()
@@ -418,6 +432,37 @@ describe('the areas in the store', () => {
       actions.openSettings()
       expect(await saving).toBeNull()
       expect(getState()).toMatchObject({ dialog: { type: 'settings' }, toast: { text: termo.errors.setArea } })
+    })
+
+    it.each([null, 'X', 'Y'])('leaves alone a dialog opened after the one that asked: %s', async (area) => {
+      await start()
+      const late = async (reply: () => void, request: () => Promise<string | null>) => {
+        actions.openArea('X')
+        const { promise, resolve } = Promise.withResolvers<void>()
+        const setArea = termo.setArea.bind(termo)
+        vi.spyOn(termo, 'setArea').mockImplementationOnce((change) => promise.then(() => setArea(change)))
+        const saving = request()
+        actions.dismissDialog()
+        actions.openArea(area)
+        reply()
+        resolve()
+        expect(await saving).toBeNull()
+      }
+      const save = () => actions.saveArea({ name: 'Z', previous: 'X', projects: ['a', 'b'] })
+      await late(() => (termo.errors.setArea = 'disco cheio'), save)
+      expect(getState()).toMatchObject({ dialog: { type: 'area', area }, toast: { text: 'disco cheio' } })
+      await late(() => delete termo.errors.setArea, save)
+      // Also when it is of the same area, which has another name by then.
+      expect(getState().dialog).toMatchObject({ type: 'area', area: area === 'X' ? 'Z' : area })
+    })
+
+    it('closes the dialog that asked, although the area got another name meanwhile', async () => {
+      await start()
+      actions.openArea('X')
+      emit({ a: 'W', b: 'W', c: 'Y', d: null })
+      termo.projects = getState().projects
+      await actions.saveArea({ name: 'Z', previous: 'W', projects: ['a'] })
+      expect(getState().dialog).toBeNull()
     })
   })
 })

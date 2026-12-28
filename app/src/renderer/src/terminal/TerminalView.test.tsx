@@ -316,6 +316,72 @@ describe('terminals', () => {
       expect(termo.called('input')).toEqual([])
     })
 
+    it('waits, if typed, for the program to be able to take it', async () => {
+      termo.replay = { replayStart: 0, replayEnd: 3 }
+      await open()
+      const type = (key: string, more: object = {}) => fireEvent.keyDown(terminal().textarea!, { key, code: key, ...more })
+      termo.output(1, 0, 'abc')
+      type('l')
+      terminal().say('\x1b[?1;2c')
+      type('Enter', { shiftKey: true })
+      expect(termo.called('input')).toEqual([])
+      terminal().process()
+      expect(termo.called('input')).toEqual([[1, 'l\x1b\r']])
+      type('s')
+      expect(termo.called('input')).toEqual([[1, 'l\x1b\r'], [1, 's']])
+    })
+
+    it('waits for the attach, and is dropped if it fails', async () => {
+      const reply = Promise.withResolvers<void>()
+      const attach = termo.attach.bind(termo)
+      termo.attach = (id) => reply.promise.then(() => attach(id))
+      store = createStore(termo)
+      store.start()
+      render(<App store={store} />)
+      await waitFor(() => expect(terminal(1)?.textarea).toBeTruthy())
+      const type = (index: number, key: string) => fireEvent.keyDown(terminal(index).textarea!, { key, code: key })
+      type(1, 'x')
+      await act(async () => reply.resolve())
+      expect(termo.called('input')).toEqual([[2, 'x']])
+
+      termo.calls.length = 0
+      termo.errors.attach = 'A sessão não existe mais.'
+      act(() => store.actions.hidePane(2))
+      act(() => store.actions.showSession(2))
+      await waitFor(() => expect(terminal(1)?.textarea).toBeTruthy())
+      type(1, 'y')
+      await waitFor(() => expect(store.getState().toast).toBeTruthy())
+      type(1, 'z')
+      delete termo.errors.attach
+      notifyResize()
+      await waitFor(() => expect(termo.called('attach')).toHaveLength(2))
+      await act(async () => {})
+      expect(termo.called('input')).toEqual([])
+    })
+
+    it('goes nowhere while a session that was asked for is on its way', async () => {
+      await open()
+      const reply = Promise.withResolvers<void>()
+      const create = termo.createSession.bind(termo)
+      termo.createSession = (params) => reply.promise.then(() => create(params))
+      const type = (key: string) => fireEvent.keyDown(document.activeElement!, { key, code: key })
+      await waitFor(() => expect(terminalHasFocus()).toBe(true))
+      type('a')
+      chord('!', { code: 'Digit1' })
+      expect(type('b')).toBe(false)
+      expect(termo.called('input')).toEqual([[1, 'a']])
+      await act(async () => reply.resolve())
+      await waitFor(() => expect(focusIn()).toMatch(/^shell/))
+      type('c')
+      expect(termo.called('input')).toEqual([[1, 'a'], [4, 'c']])
+
+      // If it is refused, the terminal that was there has the keys again.
+      termo.errors.createSession = 'Não foi possível abrir a sessão.'
+      await act(async () => void chord('!', { code: 'Digit1' }))
+      type('d')
+      expect(termo.called('input').at(-1)).toEqual([4, 'd'])
+    })
+
     it('has nobody to go to after the session ends, which the pane tells', async () => {
       await open()
       act(() => void termo.update(1, { status: 'exited', exitCode: 127 }))

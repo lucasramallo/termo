@@ -41,8 +41,8 @@ export type DialogState =
   | { type: 'new-session'; projectId: string }
   | { type: 'close-session'; id: number }
   | { type: 'remove-project'; id: string }
-  /** A new one if `area` is null, with `projectId` already in it, if given. */
-  | { type: 'area'; area: string | null; projectId: string | null }
+  /** A new one if `area` is null, with `projectId` already in it, if given. `opening` is another each time. */
+  | { type: 'area'; area: string | null; projectId: string | null; opening: number }
   | { type: 'settings' }
   | { type: 'search' }
   | { type: 'shortcuts' }
@@ -97,6 +97,8 @@ export interface State extends EngineState {
   toast: { id: number; text: string } | null
   /** From the oldest to the newest, one for each session at most. */
   alerts: Alert[]
+  /** How many sessions were asked for and are on their way. */
+  creating: number
   /** Grows when the focus should go to the terminal of the focused pane. */
   focusRequest: number
   /** Grows when the name of the focused pane should turn into a field. */
@@ -128,6 +130,7 @@ const initial: State = {
   dialog: null,
   toast: null,
   alerts: [],
+  creating: 0,
   focusRequest: 0,
   renameRequest: 0,
   areasRequest: 0,
@@ -222,6 +225,7 @@ export function createStore(api: TermoApi) {
   let toastTimer: ReturnType<typeof setTimeout> | undefined
   let toasts = 0
   let alertKeys = 0
+  let openings = 0
 
   /** The last question about the plugins: the answers to others are old. */
   let check: Promise<void> | undefined
@@ -380,8 +384,10 @@ export function createStore(api: TermoApi) {
 
     const { projects, view, dialog } = state
     const followed = followRename(state.layout, projects, engine.projects)
-    // In Agora no project is on screen: the area stays, and not the project that left it.
-    const left = view === 'now' && inArea(engine.projects, followed.area).every(({ id }) => id !== followed.projectId)
+    // In Agora no project is on screen: the area stays, if it still exists, and not the project that left it.
+    const { area: shown } = followed
+    const stays = view === 'now' && shown != null && areaExists(engine.projects, shown)
+    const left = stays && inArea(engine.projects, shown).every(({ id }) => id !== followed.projectId)
     const layout = pruneLayout(left ? { ...followed, projectId: null } : followed, engine)
     const change: Partial<State> = { ...engine, layout }
     if (layout.projectId !== state.layout.projectId) Object.assign(change, { focusedId: null, maximized: false })
@@ -465,10 +471,13 @@ export function createStore(api: TermoApi) {
     }
   }
 
-  /** Null if it was saved, or if there is no dialog any more to tell that it was not. */
+  /** The problem is null if it was saved, or if the dialog that asked is not there any more to tell it. */
   async function changeArea(change: AreaChange): Promise<{ saved: boolean; problem: string | null }> {
+    const openingOf = ({ dialog }: State) => (dialog?.type === 'area' ? dialog.opening : null)
+    const asked = openingOf(state)
     const result = await api.setArea(change)
-    const open = state.dialog?.type === 'area'
+    // Not another one, opened since.
+    const open = asked !== null && openingOf(state) === asked
     if (result.ok) {
       if (open) set({ dialog: null })
       return { saved: true, problem: null }
@@ -547,7 +556,8 @@ export function createStore(api: TermoApi) {
 
     /** To edit an area. With null, to create one, for a project if it comes from it. */
     openArea(area: string | null, projectId: string | null = null): void {
-      const dialog: DialogState = { type: 'area', area, projectId }
+      openings += 1
+      const dialog: DialogState = { type: 'area', area, projectId, opening: openings }
       if (state.phase === 'ready' && knowsAreas(state.projects) && targetExists(dialog, state)) set({ dialog })
     },
 
@@ -684,8 +694,10 @@ export function createStore(api: TermoApi) {
     },
 
     async createSession(projectId: string, kind: SessionKind): Promise<void> {
-      set({ dialog: null })
-      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE }))
+      set({ dialog: null, creating: state.creating + 1 })
+      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE })).finally(() =>
+        set({ creating: state.creating - 1 })
+      )
       if (!created) return
       unseen.add(created.value.id)
       actions.showSession(created.value.id)

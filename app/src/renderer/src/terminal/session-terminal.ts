@@ -69,6 +69,8 @@ export class SessionTerminal {
   /** The one of an agent becomes a shell when the agent ends. */
   private kind: SessionKind = 'shell'
   private disposed = false
+  /** Typed during the attach and its history, until the program can take it. */
+  private held = ''
 
   constructor(options: SessionTerminalOptions) {
     this.options = options
@@ -110,9 +112,14 @@ export class SessionTerminal {
           this.requestRepaint()
         }),
       ack: (offset) => api.ack(id, offset),
-      onReplayed: () => this.requestRepaint(),
+      onReplayed: () => {
+        this.release()
+        this.requestRepaint()
+      },
       onCaughtUp: () => this.reportFocus()
     })
+    // Before `onData`, which does not tell what is typed from what answers the history.
+    terminal.onKey(({ key }) => this.hold(key))
     terminal.onData((data) => {
       // While the screen is behind, the mode may be of a program that is gone,
       // and the shell would show the report as typing.
@@ -256,13 +263,25 @@ export class SessionTerminal {
     if (this.disposed) return
     if (result.ok) {
       this.stream.start(result.value, unseen)
+      this.release()
       return
     }
+    this.held = ''
     // The next fit tries again, without repeating the message.
     this.stopOutput()
     this.stopOutput = undefined
     if (!this.attachFailed) onError(result.message)
     this.attachFailed = true
+  }
+
+  private hold(key: string): void {
+    if (this.stopOutput && !this.stream.acceptsInput && !this.exited) this.held += key
+  }
+
+  private release(): void {
+    if (!this.stream.acceptsInput || this.held === '') return
+    this.options.api.input(this.options.id, this.held)
+    this.held = ''
   }
 
   /** Whether xterm.js should go on with the key. Called for every event of it. */
@@ -273,7 +292,10 @@ export class SessionTerminal {
     if (event.type !== 'keydown') return false
     event.preventDefault()
     if (action.type === 'copy') api.copy(this.terminal.getSelection())
-    if (action.type === 'newline') this.terminal.input('\x1b\r')
+    if (action.type === 'newline') {
+      this.hold('\x1b\r')
+      this.terminal.input('\x1b\r')
+    }
     if (action.type === 'paste' && !event.repeat) void api.paste().then((text) => this.paste(text))
     return false
   }

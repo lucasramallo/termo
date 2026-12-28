@@ -17,6 +17,7 @@ export class FakeTerminal {
   /** Everything written, processed or not. */
   written = ''
   private readonly pending: { text: string; done: () => void }[] = []
+  private onKeyListener = (_: { key: string }) => {}
   private onDataListener = (_: string) => {}
   private onBinaryListener = (_: string) => {}
   /** Draws, as after a change of the scale. */
@@ -32,7 +33,9 @@ export class FakeTerminal {
     // What reaches the program, as far as these tests need.
     for (const type of ['keydown', 'keypress', 'keyup'] as const) {
       this.textarea.addEventListener(type, (event) => {
-        if (this.keyHandler(event)) this.onDataListener(event.key)
+        if (!this.keyHandler(event)) return
+        if (type === 'keydown') this.onKeyListener({ key: event.key })
+        this.onDataListener(event.key)
       })
     }
     for (const type of ['focus', 'blur'] as const) {
@@ -62,6 +65,11 @@ export class FakeTerminal {
       }
       done()
     }
+  }
+
+  /** Told before the data, and also when there is nobody to type to. */
+  onKey(listener: (event: { key: string }) => void): void {
+    this.onKeyListener = listener
   }
 
   onData(listener: (data: string) => void): void {

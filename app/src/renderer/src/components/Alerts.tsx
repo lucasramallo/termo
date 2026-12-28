@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { attentionText } from '../../../shared/attention'
-import { type Alert, useStore } from '../state/store'
+import { type Alert, shownProjects, useStore } from '../state/store'
 import { Icon } from './Icon'
 import { StatusGlyph } from './StatusGlyph'
 
@@ -9,13 +9,15 @@ const ALERT_MS = 8000
 const MOST = 3
 
 /**
- * What the agents of the other sessions did, over the panes. Always on the page:
+ * What the agents of the other sessions did, over the panes or under Agora. Always on the page:
  * screen readers only announce changes to what was there.
  */
 export function Alerts() {
-  const { alerts, view } = useStore().state
-  // Agora already has all of it.
-  const shown = view === 'now' ? [] : alerts.slice(-MOST).reverse()
+  const { state } = useStore()
+  // Agora already has what is in the area on screen.
+  const inAgora = new Set(state.view === 'now' ? shownProjects(state).map(({ id }) => id) : [])
+  const projectOf = ({ id }: Alert) => state.sessions.find((session) => session.id === id)?.projectId ?? ''
+  const shown = state.alerts.filter((alert) => !inAgora.has(projectOf(alert))).slice(-MOST).reverse()
   return (
     <ul className="alerts" aria-label="Notificações" aria-live="polite">
       {shown.map((alert) => (

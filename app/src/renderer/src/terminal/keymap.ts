@@ -111,9 +111,15 @@ const macKeys: Partial<Record<string, Keys>> = {
   'alt+meta': { codes: kindActions, keys: arrowActions }
 }
 
-/** The letter typed or, if the layout has no Latin letters, the one in that place on a US keyboard. */
+/**
+ * The letter typed or, if it is of another script, the one in that place on a US
+ * keyboard. Anything else, as the quote that Dvorak has in the place of Q, is no
+ * letter. A key may type two of them, or the sign of a vowel, as in Arabic.
+ */
 function letterOf({ code, key }: KeyInput): string {
   if (/^[a-z]$/i.test(key)) return key.toLowerCase()
+  // The names of keys, such as `Dead`, are in Latin letters. The micro sign is of no script.
+  if (!/^[\p{L}\p{M}]+$/u.test(key) || /[\p{Script=Latin}µ]/u.test(key)) return ''
   return /^Key([A-Z])$/.exec(code)?.[1]?.toLowerCase() ?? ''
 }
 

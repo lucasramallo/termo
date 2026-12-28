@@ -264,8 +264,49 @@ describe('keymap', () => {
       expect(keymap(press('KeyW', 'Z', 'ctrl', 'shift'), 'linux', false)).toBeNull()
     })
 
-    it('goes by the place of the key if it types no Latin letter', () => {
-      expect(keymap(press('KeyT', 'Е', 'ctrl', 'shift'), 'linux', false)).toEqual({ type: 'new-session' })
+    it('goes by the place of the key if it types a letter that is not Latin', () => {
+      for (const [code, key, type] of [
+        // Cyrillic, Greek, Hebrew, Arabic, with two letters in one key, and Thai.
+        ['KeyT', 'Е', 'new-session'],
+        ['KeyQ', 'Й', 'close-session'],
+        ['KeyR', 'Ρ', 'rename-session'],
+        ['KeyK', 'ל', 'search'],
+        ['KeyT', 'لإ', 'new-session'],
+        ['KeyA', 'ฤ', 'toggle-now'],
+        // The sign of a vowel.
+        ['KeyQ', '\u064e', 'close-session']
+      ] as const) {
+        expect(keymap(press(code, key, 'ctrl', 'shift'), 'linux', false), key).toEqual({ type })
+      }
+      expect(keymap(press('KeyW', 'ц', 'meta'), 'darwin', false)).toEqual({ type: 'hide-pane' })
+      expect(keymap(press('KeyW', 'Ц', 'meta', 'shift'), 'darwin', false)).toEqual({ type: 'close-session' })
+    })
+
+    it('does not go by the place of a key that types something else', () => {
+      const on = (code: string, key: string) => keymap(press(code, key, 'ctrl', 'shift'), 'linux', false)
+      // On Dvorak the quote is in the place of Q, and the comma in that of W.
+      for (const [code, key] of [
+        ['KeyQ', '"'],
+        ['KeyW', '<'],
+        ['KeyE', '>'],
+        ['KeyQ', 'Dead'],
+        ['KeyQ', 'Unidentified'],
+        ['KeyS', 'ß'],
+        ['KeyM', 'µ']
+      ] as const) {
+        expect(on(code, key), key).toBeNull()
+      }
+      // The comma goes by its place, but a letter that is a shortcut comes first.
+      expect(on('Comma', 'W')).toEqual({ type: 'hide-pane' })
+      expect(on('Comma', ';')).toEqual({ type: 'settings' })
+      const onMac = (code: string, key: string, ...held: Modifier[]) => keymap(press(code, key, 'meta', ...held), 'darwin', false)
+      expect(onMac('KeyW', ',')).toBeNull()
+      expect(onMac('KeyM', ',')).toBeNull()
+      expect(onMac('KeyW', '<', 'shift')).toBeNull()
+      // With Option.
+      for (const [code, key] of [['KeyM', 'µ'], ['KeyW', '∑'], ['KeyE', 'Dead']] as const) {
+        expect(onMac(code, key, 'alt'), key).toBeNull()
+      }
     })
 
     it('goes by the place of the digits, which may need Shift', () => {
