@@ -1,8 +1,9 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
 import type { Project, Session } from '../../../shared/api'
-import { exitLabel, folderHint, kindNames, kinds, sessionNotes, shownKind, waitingLabel } from '../labels'
+import { exitLabel, folderHint, kindNames, kinds, percentLabel, sessionNotes, shownKind, waitingLabel } from '../labels'
 import { knowsAreas, listAreas } from '../state/areas'
 import { showsUnread, waitingCount } from '../state/attention'
+import { highestLimit, useLimitsClock } from '../state/limits'
 import { serviceStatus } from '../state/services'
 import { ariaKeysOf, hintProps, keysOf } from '../state/shortcuts'
 import {
@@ -37,6 +38,7 @@ export function Sidebar() {
       {phase === 'ready' && (
         <div className="sidebar-actions">
           <NowButton />
+          <MonitorButton />
           {projects.length > 0 && (
             <button
               className="row"
@@ -120,6 +122,33 @@ function NowButton() {
       <Icon name="now" size={16} />
       <span className="name">Agora</span>
       {waiting > 0 && <span className="badge">{waiting}</span>}
+    </button>
+  )
+}
+
+/** With the highest of the limits, once it is near the end. */
+function MonitorButton() {
+  const { state, actions } = useStore()
+  const { platform } = useStoreContext().api
+  const lists = [...(state.limits ?? []), state.codexLimits.limits]
+  const now = useLimitsClock(lists)
+  const highest = highestLimit(lists, now)
+  const signal = highest && `imite do ${kindNames[highest.agent]} em ${percentLabel(highest.percent)}`
+  return (
+    <button
+      className="row now-button"
+      aria-label={signal ? `Monitor, l${signal}` : 'Monitor'}
+      aria-current={state.view === 'monitor' ? 'page' : undefined}
+      {...hintProps(signal ? `Monitor. L${signal}` : 'Monitor', 'toggle-monitor', platform)}
+      onClick={actions.openMonitor}
+    >
+      <Icon name="monitor" size={16} />
+      <span className="name">Monitor</span>
+      {highest && (
+        <span className="badge" data-level={highest.level}>
+          {percentLabel(highest.percent)}
+        </span>
+      )}
     </button>
   )
 }
@@ -332,7 +361,7 @@ function ServiceMenu({ id, session, anchor, onClose }: ServiceMenuProps) {
   const { toggle, restart } = useServiceControls(id, session)
   const items: MenuItem[] = [
     { id: 'toggle', label: toggle.label, run: toggle.run },
-    { label: restart.label, run: restart.run },
+    ...(restart ? [{ label: restart.label, run: restart.run }] : []),
     { label: 'Editar', run: () => actions.openService(id) }
   ]
   return (

@@ -6,7 +6,7 @@ import type { Direction } from '../state/panes'
 export type Action =
   | { type: 'copy' | 'paste' | 'new-session' | 'hide-pane' | 'toggle-maximized' | 'search' | 'next-waiting' }
   | { type: 'close-session' | 'rename-session' | 'last-session' | 'toggle-now' | 'settings' | 'shortcuts' | 'areas' }
-  | { type: 'toggle-panel' }
+  | { type: 'toggle-panel' | 'toggle-monitor' }
   | { type: 'create-session'; kind: OpenKind }
   /** To the next one, or to the one before. */
   | { type: 'cycle-session' | 'cycle-project'; step: 1 | -1 }
@@ -42,7 +42,8 @@ const shiftedActions: Actions = {
   o: { type: 'last-session' },
   a: { type: 'toggle-now' },
   s: { type: 'areas' },
-  l: { type: 'toggle-panel' }
+  l: { type: 'toggle-panel' },
+  g: { type: 'toggle-monitor' }
 }
 
 /** By place, as the comma: with Shift each layout types something else. */

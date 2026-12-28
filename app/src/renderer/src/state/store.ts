@@ -3,9 +3,11 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type {
+  AgentLimits,
   AgentName,
   AgentStatus,
   AreaChange,
+  CodexLimits,
   ConnectionStatus,
   DaemonEvent,
   Layout,
@@ -85,6 +87,8 @@ interface EngineState {
   settings: Settings
   /** Null for an engine from before there were services. */
   services: Service[] | null
+  /** Of Claude Code. Null for an engine from before there were limits. */
+  limits: AgentLimits[] | null
 }
 
 export interface State extends EngineState {
@@ -96,8 +100,10 @@ export interface State extends EngineState {
   update: UpdateState
   /** Since the click until there is an answer, or while another engine takes the place of this one. */
   updating: boolean
-  /** `now` is the screen with the agents of every project. */
-  view: 'project' | 'now'
+  /** `now` is the screen with the agents of every project, and `monitor` the one with what they use. */
+  view: 'project' | 'now' | 'monitor'
+  /** They come from Codex itself, and not from the engine. */
+  codexLimits: CodexLimits
   /** Projects that show their Painel in the place of the terminals. */
   panels: string[]
   /** The service whose log each project shows, if one was chosen. */
@@ -141,6 +147,7 @@ const initial: State = {
   update: { available: false, failure: null },
   updating: false,
   view: 'project',
+  codexLimits: { status: 'unread', limits: null },
   panels: [],
   logs: {},
   starting: [],
@@ -152,6 +159,7 @@ const initial: State = {
   sessions: [],
   settings: defaultSettings,
   services: null,
+  limits: null,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
   focusedId: null,
   maximized: false,
@@ -181,11 +189,11 @@ export function focusedPane(state: State): number | null {
   return panes.find((id) => id === state.focusedId) ?? panes[0] ?? null
 }
 
-/** The current project has its Painel open, though Agora may be over it. */
+/** The current project has its Painel open, though Agora or the Monitor may be over it. */
 export const showsPanel = ({ services, panels, layout }: State): boolean =>
   services !== null && layout.projectId !== null && panels.includes(layout.projectId)
 
-/** The panes are on screen, and not Agora or a Painel. */
+/** The panes are on screen, and not another screen or a Painel. */
 export const showsPanes = (state: State): boolean => state.view === 'project' && !showsPanel(state)
 
 /** The service whose log the Painel of the current project shows. */
@@ -233,6 +241,8 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
       return { ...engine, settings: data }
     case 'services.updated':
       return { ...engine, services: data.services }
+    case 'limits.updated':
+      return { ...engine, limits: data.limits }
     default:
       // For the terminals, for the notifications, or from a newer engine.
       return engine
@@ -401,7 +411,7 @@ export function createStore(api: TermoApi) {
     const [result, saved] = await Promise.all([api.state(), layoutLoaded ? null : api.loadLayout()])
     if (!isCurrent()) return
     if (!result.ok) return fail(result.message)
-    let engine: EngineState = { settings: defaultSettings, services: null, ...result.value }
+    let engine: EngineState = { settings: defaultSettings, services: null, limits: null, ...result.value }
     let layout = saved ?? state.layout
     for (const event of early) {
       const next = applyEvent(engine, event)
@@ -484,12 +494,13 @@ export function createStore(api: TermoApi) {
     const engine = applyEvent(state, event)
     if (engine === state) return
     if (event.event === 'session.updated' || event.event === 'settings.updated') return set(engine)
+    if (event.event === 'limits.updated') return set(engine)
 
     const { projects, view, dialog } = state
     const followed = followRename(state.layout, projects, engine.projects)
-    // In Agora no project is on screen: the area stays, if it still exists, and not the project that left it.
+    // In Agora and in the Monitor no project is on screen: the area stays, if it still exists, and not the project that left it.
     const { area: shown } = followed
-    const stays = view === 'now' && shown != null && areaExists(engine.projects, shown)
+    const stays = view !== 'project' && shown != null && areaExists(engine.projects, shown)
     const left = stays && inArea(engine.projects, shown).every(({ id }) => id !== followed.projectId)
     const layout = pruneLayout(left ? { ...followed, projectId: null } : followed, engine)
     const change: Partial<State> = { ...engine, layout }
@@ -795,6 +806,21 @@ export function createStore(api: TermoApi) {
       else actions.openNow()
     },
 
+    openMonitor(): void {
+      if (state.phase !== 'ready') return
+      set({ view: 'monitor' })
+      // Without the plugins there are no limits.
+      actions.learnPlugins()
+      api.refreshCodexLimits()
+    },
+
+    /** Opens the Monitor, or goes back from it to the project. */
+    toggleMonitor(): void {
+      if (state.phase !== 'ready') return
+      if (state.view === 'monitor') set({ view: 'project', ...requestFocus() })
+      else actions.openMonitor()
+    },
+
     /** In the current project, which shows it again when the person comes back to it. */
     openPanel(): void {
       const { projectId } = state.layout
@@ -807,7 +833,7 @@ export function createStore(api: TermoApi) {
       if (projectId !== null) set({ view: 'project', ...withPanel(projectId, false), ...requestFocus() })
     },
 
-    /** Not from Agora, where neither is on screen. */
+    /** Not from Agora or the Monitor, where neither is on screen. */
     togglePanel(): void {
       if (state.phase !== 'ready' || state.view !== 'project') return
       if (showsPanel(state)) actions.openTerminals()
@@ -1145,8 +1171,14 @@ export function createStore(api: TermoApi) {
         api.onOpenSession(openRequested),
         api.onPluginActive(markActive),
         api.onUpdateState((update) => set({ update })),
-        api.onConnection(follow)
+        api.onConnection(follow),
+        api.onCodexLimits((codexLimits) => set({ codexLimits }))
       ]
+      const { codexLimits } = state
+      void api.codexLimits().then((result) => {
+        // Unless there is something newer.
+        if (result.ok && state.codexLimits === codexLimits) set({ codexLimits: result.value })
+      })
       void ensureLoaded()
     },
 

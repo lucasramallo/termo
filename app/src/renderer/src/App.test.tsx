@@ -56,7 +56,7 @@ describe('App', () => {
       await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Adicionar projeto' }))
       expect(await screen.findByRole('heading', { level: 1, name: 'api' })).toBeTruthy()
       expect(inSidebar('api').getAttribute('aria-current')).toBe('true')
-      expect(screen.getByText('Nenhuma sessão no painel. Clique em uma na lateral ou abra outra.')).toBeTruthy()
+      expect(screen.getByText('Nenhuma sessão na tela. Clique em uma na lateral ou abra outra.')).toBeTruthy()
       // The button that was clicked is gone.
       const next = within(screen.getByRole('main')).getByRole('button', { name: 'Nova sessão' })
       await waitFor(() => expect(document.activeElement).toBe(next))
@@ -494,7 +494,7 @@ describe('App', () => {
     it('takes one out without ending the session', async () => {
       await openWithSessions()
       const pane = within(screen.getByRole('region', { name: /^deploy/ }))
-      await user.click(pane.getByRole('button', { name: 'Tirar do painel' }))
+      await user.click(pane.getByRole('button', { name: 'Tirar da tela' }))
       expect(panes()).toEqual(['testes'])
       expect(termo.called('closeSession')).toEqual([])
       await user.click(inSidebar(/^deploy/))

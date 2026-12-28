@@ -151,8 +151,8 @@ export function PaneFrame(props: Props) {
           )}
           <button
             className="icon-button"
-            aria-label="Tirar do painel"
-            {...hintProps('Tirar do painel, sem encerrar a sessão', focused ? 'hide-pane' : undefined, platform)}
+            aria-label="Tirar da tela"
+            {...hintProps('Tirar da tela, sem encerrar a sessão', focused ? 'hide-pane' : undefined, platform)}
             onClick={() => actions.hidePane(id)}
           >
             <Icon name="close" size={13} />
@@ -177,14 +177,16 @@ function ServiceButtons({ id, session }: { id: string; session: Session }) {
       >
         <Icon name={toggle.icon} size={13} />
       </button>
-      <button
-        className="icon-button"
-        aria-label={`${restart.label} ${session.title}`}
-        title={restart.label}
-        onClick={restart.run}
-      >
-        <Icon name={restart.icon} size={13} />
-      </button>
+      {restart && (
+        <button
+          className="icon-button"
+          aria-label={`${restart.label} ${session.title}`}
+          title={restart.label}
+          onClick={restart.run}
+        >
+          <Icon name={restart.icon} size={13} />
+        </button>
+      )}
     </>
   )
 }

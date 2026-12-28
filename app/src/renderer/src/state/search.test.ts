@@ -33,6 +33,7 @@ describe('the search', () => {
       'web',
       'api',
       'Abrir Agora',
+      'Abrir Monitor',
       'Nova sessão: Claude Code',
       'Nova sessão: Codex',
       'Nova sessão: Terminal',
@@ -93,8 +94,10 @@ describe('the search', () => {
 
   it('offers only what can be done', () => {
     expect(names('agora', { view: 'now' })).toEqual([])
+    expect(names('monitor', { view: 'monitor' })).toEqual([])
     expect(names('', { projects: [], sessions: [], layout: { ...state().layout, projectId: null } })).toEqual([
       'Abrir Agora',
+      'Abrir Monitor',
       'Adicionar projeto',
       'Atalhos do teclado'
     ])

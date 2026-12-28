@@ -397,9 +397,9 @@ describe('the shortcuts', () => {
       expect(hint(inSidebar('Configurações'))).toEqual(['Configurações (Ctrl+Shift+,)', 'Control+Shift+,'])
       expect(hint(inSidebar('Encerrar logs'))).toEqual(['Encerrar sessão (Ctrl+Shift+Q)', 'Control+Shift+Q'])
       expect(hint(inSidebar('Encerrar testes'))).toEqual(['Encerrar sessão', null])
-      const hide = (name: string) => within(paneOf(name)!).getByRole('button', { name: 'Tirar do painel' })
-      expect(hint(hide('logs'))).toEqual(['Tirar do painel, sem encerrar a sessão (Ctrl+Shift+W)', 'Control+Shift+W'])
-      expect(hint(hide('testes'))).toEqual(['Tirar do painel, sem encerrar a sessão', null])
+      const hide = (name: string) => within(paneOf(name)!).getByRole('button', { name: 'Tirar da tela' })
+      expect(hint(hide('logs'))).toEqual(['Tirar da tela, sem encerrar a sessão (Ctrl+Shift+W)', 'Control+Shift+W'])
+      expect(hint(hide('testes'))).toEqual(['Tirar da tela, sem encerrar a sessão', null])
       const zoom = within(paneOf('logs')!).getByRole('button', { name: 'Focar em uma: logs' })
       expect(hint(zoom)).toEqual(['Focar em uma (Ctrl+Shift+M)', 'Control+Shift+M'])
       expect(within(paneOf('logs')!).getByText('logs').title).toBe('Clique duas vezes ou Ctrl+Shift+R para renomear')
@@ -425,6 +425,7 @@ describe('the shortcuts', () => {
         .filter(([, key]) => key !== undefined)
       expect(found).toEqual([
         ['Abrir Agora', 'Ctrl+Shift+A'],
+        ['Abrir Monitor', 'Ctrl+Shift+G'],
         ['Nova sessão: Claude Code', 'Ctrl+Shift+2'],
         ['Nova sessão: Codex', 'Ctrl+Shift+3'],
         ['Nova sessão: Terminal', 'Ctrl+Shift+1'],

@@ -2,7 +2,7 @@
 
 import type { Service, Session } from '../../../shared/api'
 import { memoryLabel, percentLabel } from '../labels'
-import { HISTORY, useUsage } from '../state/monitor'
+import { HISTORY, type MeasuredUsage, useUsage } from '../state/monitor'
 import { serviceStatus } from '../state/services'
 import { useStore, useStoreContext } from '../state/store'
 import { Icon } from './Icon'
@@ -29,7 +29,10 @@ export function useServiceControls(id: string, session: Session | undefined) {
         if (!stopping) void (active ? actions.stopService(id) : actions.startService(id))
       }
     },
-    restart: { label: 'Reiniciar', icon: 'restart' as const, run: () => void actions.restartService(id) }
+    /** For what is stopped it would be the same as to start it. */
+    restart: active
+      ? { label: 'Reiniciar', icon: 'restart' as const, run: () => void actions.restartService(id) }
+      : null
   }
 }
 
@@ -48,7 +51,7 @@ export function ServiceRow({ service, session, current, title, onOpen }: RowProp
   const { id, name, command } = service
   const { status, toggle, restart } = useServiceControls(id, session)
   const code = session?.exitCode ?? null
-  const live = status === 'running' || status === 'stopping' ? session?.id : undefined
+  const usage = useUsage(status === 'running' || status === 'stopping' ? session?.id : undefined)
   return (
     <article className="service-row" aria-label={name}>
       <StatusGlyph status={status} size={14} />
@@ -63,13 +66,20 @@ export function ServiceRow({ service, session, current, title, onOpen }: RowProp
           <span className="service-command" title={command}>
             {command}
           </span>
-          <Ports name={name} sessionId={live} />
+          <Ports name={name} ports={usage?.ports} />
         </div>
       </div>
-      <Numbers sessionId={live} />
-      <button className="icon-button" aria-label={`Reiniciar ${name}`} title={restart.label} onClick={restart.run}>
-        <Icon name={restart.icon} size={14} />
-      </button>
+      <div className="service-numbers" data-measured={usage !== undefined || undefined}>
+        <Cpu usage={usage} />
+        <Memory usage={usage} />
+      </div>
+      {restart ? (
+        <button className="icon-button" aria-label={`Reiniciar ${name}`} title={restart.label} onClick={restart.run}>
+          <Icon name={restart.icon} size={14} />
+        </button>
+      ) : (
+        <span className="no-action" />
+      )}
       <button
         className="service-toggle"
         aria-label={`${toggle.label} ${name}`}
@@ -91,10 +101,17 @@ export function ServiceRow({ service, session, current, title, onOpen }: RowProp
   )
 }
 
+interface PortsProps {
+  /** Of the service. */
+  name: string
+  ports: number[] | undefined
+  /** Only the numbers, for a column that says what they are. */
+  short?: boolean
+}
+
 /** Each one opens in the browser. */
-function Ports({ name, sessionId }: { name: string; sessionId: number | undefined }) {
+export function Ports({ name, ports = [], short = false }: PortsProps) {
   const { api } = useStoreContext()
-  const ports = useUsage(sessionId)?.ports ?? []
   const more = ports.slice(MAX_PORTS)
   return (
     <>
@@ -108,7 +125,7 @@ function Ports({ name, sessionId }: { name: string; sessionId: number | undefine
             title={`Abrir ${url}`}
             onClick={() => api.openLink(url)}
           >
-            porta {port}
+            {short ? port : `porta ${port}`}
           </button>
         )
       })}
@@ -121,11 +138,14 @@ function Ports({ name, sessionId }: { name: string; sessionId: number | undefine
   )
 }
 
-/** With their places empty while nothing is known: nothing is not zero. */
-function Numbers({ sessionId }: { sessionId: number | undefined }) {
-  const usage = useUsage(sessionId)
+interface MeasureProps {
+  usage: MeasuredUsage | undefined
+}
+
+/** Its place stays empty while nothing is known: nothing is not zero. */
+export function Cpu({ usage }: MeasureProps) {
   return (
-    <div className="service-numbers" data-measured={usage !== undefined || undefined}>
+    <>
       <CpuBars history={usage?.history ?? []} />
       <span className="service-cpu">
         {usage && (
@@ -135,15 +155,20 @@ function Numbers({ sessionId }: { sessionId: number | undefined }) {
           </>
         )}
       </span>
-      <span className="service-memory">
-        {usage && (
-          <>
-            <span className="visually-hidden">Memória </span>
-            {memoryLabel(usage.memory)}
-          </>
-        )}
-      </span>
-    </div>
+    </>
+  )
+}
+
+export function Memory({ usage }: MeasureProps) {
+  return (
+    <span className="service-memory">
+      {usage && (
+        <>
+          <span className="visually-hidden">Memória </span>
+          {memoryLabel(usage.memory)}
+        </>
+      )}
+    </span>
   )
 }
 

@@ -5,8 +5,10 @@ import { AreaDialog } from './components/AreaDialog'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { EmptyState } from './components/EmptyState'
+import { Monitor } from './components/Monitor'
 import { NewSessionDialog } from './components/NewSessionDialog'
-import { Now, NowBar } from './components/Now'
+import { Now } from './components/Now'
+import { PageBar } from './components/PageBar'
 import { PaneGrid } from './components/PaneGrid'
 import { Panel } from './components/Panel'
 import { Search } from './components/Search'
@@ -59,13 +61,15 @@ function Main() {
         </div>
       )
     case 'lost':
-      return state.view === 'now' ? <NowBar /> : <TopBar />
+      if (state.view === 'project') return <TopBar />
+      return <PageBar title={state.view === 'now' ? 'Agora' : 'Monitor'} />
     case 'ready':
       return (
         <>
           {state.view === 'now' && <Now />}
+          {state.view === 'monitor' && <Monitor />}
           {/* Hidden and not gone, so that the terminals stay attached. */}
-          <div className="project-view" hidden={state.view === 'now'}>
+          <div className="project-view" hidden={state.view !== 'project'}>
             {state.projects.length === 0 ? (
               <EmptyState action="Adicionar projeto" onAction={() => void actions.addProject()}>
                 Adicione uma pasta para começar.
@@ -100,6 +104,7 @@ const everywhere = new Set<Action['type']>([
   'last-session',
   'cycle-project',
   'toggle-now',
+  'toggle-monitor',
   'areas'
 ])
 
@@ -124,7 +129,7 @@ function useShortcuts({ api, actions, getState }: Store) {
       // As a dialog does, an open menu waits for an answer.
       const inMenu = document.activeElement?.closest('[role="menu"]')
       const state = getState()
-      // The others are for the panes, which Agora and the Painel hide.
+      // The others are for the panes, which the other screens and the Painel hide.
       const applies =
         everywhere.has(action.type) || showsPanes(state) || (action.type === 'toggle-panel' && state.view === 'project')
       if (event.repeat || state.dialog || inMenu || !applies) return
@@ -181,6 +186,8 @@ function shortcut(action: Action, actions: Store['actions']): (() => void) | und
       return () => actions.cycleProject(action.step)
     case 'toggle-now':
       return actions.toggleNow
+    case 'toggle-monitor':
+      return actions.toggleMonitor
     case 'toggle-panel':
       return actions.togglePanel
     case 'areas':

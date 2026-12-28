@@ -6,18 +6,11 @@ import { agentSessions } from '../state/attention'
 import { hintProps } from '../state/shortcuts'
 import { shownProjects, useStore, useStoreContext } from '../state/store'
 import { AgentSetup } from './AgentSetup'
+import { PageBar } from './PageBar'
 import { Ribs } from './Ribs'
 import { StatusGlyph } from './StatusGlyph'
 
 const REFRESH_MS = 60_000
-
-export function NowBar() {
-  return (
-    <header className="top-bar">
-      <h1>Agora</h1>
-    </header>
-  )
-}
 
 /** The agents of every project, or of those in the area chosen. */
 export function Now() {
@@ -39,7 +32,7 @@ export function Now() {
 
   return (
     <>
-      <NowBar />
+      <PageBar title="Agora" />
       <div ref={page} className="now" tabIndex={-1} role="region" aria-label="Agora">
         <div className="now-page">
           <p className="headline">{headline(sessions, area !== null)}</p>

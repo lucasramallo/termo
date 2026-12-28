@@ -34,6 +34,7 @@ const icons = {
   start: { box: 14, stroke: 1.4, path: 'M4.500 2.800v8.400L11 7z' },
   stop: { box: 14, stroke: 1.4, path: 'M3.500 3.500h7v7h-7z' },
   more: { box: 14, stroke: 1.8, path: 'M2.800 7h0M7 7h0M11.200 7h0' },
+  monitor: { box: 16, stroke: 1.4, path: 'M1.500 8.500h3l2-5 3 9 2-4h3' },
   panel: {
     box: 16,
     stroke: 1.4,

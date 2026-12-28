@@ -18,6 +18,8 @@ export type Monitor = ReturnType<typeof createMonitor>
 export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
   let watchers = 0
   let machine: MonitorSample['machine'] | null = null
+  /** Why nothing is measured. */
+  let failure: string | null = null
   let usages = new Map<number, MeasuredUsage>()
   let stopEvents: (() => void) | undefined
   const listeners = new Set<() => void>()
@@ -27,6 +29,7 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
 
   function take(sample: MonitorSample): void {
     machine = sample.machine
+    failure = null
     // The ones that are not there have ended, and their numbers with them.
     usages = new Map(
       sample.sessions.map((usage) => {
@@ -45,8 +48,13 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
         stopEvents = api.onEvent(({ event, data }) => {
           if (event === 'monitor.sample') take(data)
         })
-        // Refused on Windows and by an engine from before this: there is just nothing to show.
-        void api.watchMonitor(true)
+        const stop = stopEvents
+        void api.watchMonitor(true).then((result) => {
+          // Refused on Windows and by an engine from before this. Another may have come since.
+          if (result.ok || stopEvents !== stop || machine) return
+          failure = result.message
+          tell()
+        })
       }
       let watching = true
       return () => {
@@ -55,9 +63,11 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
         watchers -= 1
         if (watchers > 0) return
         stopEvents?.()
+        stopEvents = undefined
         void api.watchMonitor(false)
         // By the next time they would be old.
         machine = null
+        failure = null
         usages = new Map()
         tell()
       }
@@ -69,7 +79,8 @@ export function createMonitor(api: Pick<TermoApi, 'watchMonitor' | 'onEvent'>) {
     /** The same object until there is another sample. Undefined if nothing is known. */
     usageOf: (sessionId: number | undefined): MeasuredUsage | undefined =>
       sessionId === undefined ? undefined : usages.get(sessionId),
-    getMachine: () => machine
+    getMachine: () => machine,
+    getFailure: () => failure
   }
 }
 
@@ -82,4 +93,13 @@ export function useMeasures(on: boolean): void {
 export function useUsage(sessionId: number | undefined): MeasuredUsage | undefined {
   const { monitor } = useStoreContext()
   return useSyncExternalStore(monitor.subscribe, () => monitor.usageOf(sessionId))
+}
+
+/** The computer, or why it is not measured. Neither, before the first sample. */
+export function useMachine(): { machine: MonitorSample['machine'] | null; failure: string | null } {
+  const { monitor } = useStoreContext()
+  return {
+    machine: useSyncExternalStore(monitor.subscribe, monitor.getMachine),
+    failure: useSyncExternalStore(monitor.subscribe, monitor.getFailure)
+  }
 }

@@ -325,6 +325,10 @@ button.area-name:is(:hover, [aria-expanded='true']) {
   font-weight: 500;
   text-align: center;
 }
+.badge[data-level='critical'] {
+  background: #301614;
+  color: var(--failed);
+}
 .update-notice {
   flex: none;
   margin: auto 12px 0 14px;
@@ -1856,6 +1860,11 @@ dialog[open]:has(> .search) {
   width: 32px;
   height: 32px;
 }
+/* In the place of the button, for the others to stay in line. */
+.no-action {
+  flex: none;
+  width: 32px;
+}
 .service-toggle {
   flex: none;
   width: 62px;
@@ -1925,6 +1934,235 @@ dialog[open]:has(> .search) {
   }
 }
 
+/* Monitor */
+.monitor {
+  container: monitor / inline-size;
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 12px 0;
+  overflow-y: auto;
+}
+.monitor:focus {
+  outline: 0;
+}
+.monitor-top {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.machine {
+  position: relative;
+  min-height: 190px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #0b0b0d;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: #c9ced8;
+}
+.machine :is(.glow, .ribs span) {
+  transition:
+    height 0.8s ease-out,
+    opacity 0.8s ease-out;
+}
+.machine-text {
+  position: relative;
+  padding: 14px 18px;
+  color: var(--ink);
+}
+.machine h2 {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.machine p {
+  max-width: 420px;
+  margin-top: 12px;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+.machine dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 36px;
+  margin: 12px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.machine dt {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 16px;
+}
+.machine dd {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  line-height: 30px;
+}
+.limits {
+  padding: 14px 18px 18px;
+}
+.agent-limits {
+  margin-top: 14px;
+}
+.agent-limits h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: inherit;
+}
+.agent-limits .icon {
+  color: var(--ink-4);
+}
+.limits-age {
+  margin-left: auto;
+  color: var(--ink-4);
+  font-size: 12px;
+}
+.agent-limits p {
+  margin-top: 4px;
+  color: var(--ink-3);
+  text-wrap: pretty;
+}
+.agent-limits .secondary {
+  margin-top: 10px;
+}
+.agent-limits ul {
+  margin-top: 4px;
+  list-style: none;
+}
+.agent-limits li {
+  display: grid;
+  grid-template-columns: minmax(60px, 96px) minmax(40px, 1fr) 40px 128px;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.limit-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #232326;
+}
+.limit-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--ink-2);
+}
+.limit-bar[data-level='high'] span {
+  background: var(--needs);
+}
+.limit-bar[data-level='critical'] span {
+  background: var(--failed);
+}
+.limit-percent {
+  text-align: right;
+}
+.limit-renewal {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.service-table {
+  padding: 14px 10px 6px 18px;
+}
+.service-table .elsewhere {
+  margin: 8px 0;
+  padding: 0;
+}
+.service-table table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+}
+.service-table :is(th, td) {
+  padding: 9px 12px 9px 0;
+  border-bottom: 1px solid #1b1b1e;
+  color: var(--ink-3);
+  font-weight: 400;
+}
+.service-table tbody tr:last-child > :is(th, td) {
+  border-bottom: 0;
+}
+.service-table thead th {
+  padding-block: 8px;
+  color: var(--ink-4);
+  font-size: 12px;
+}
+.service-table th:nth-child(1) {
+  width: 24%;
+}
+.service-table th:nth-child(2) {
+  width: 23%;
+}
+.service-table th:nth-child(3) {
+  width: 12%;
+}
+.service-table th:nth-child(4) {
+  width: 20%;
+}
+.service-table th:nth-child(5) {
+  width: 11%;
+}
+.service-table :is(th, td):last-child {
+  padding-right: 0;
+  text-align: right;
+}
+.service-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px 11px;
+  min-width: 0;
+}
+.service-cell:has(.service-port) {
+  flex-wrap: wrap;
+}
+.service-table .service-cpu {
+  width: auto;
+  color: var(--ink);
+}
+.service-table .cpu-bars {
+  flex: none;
+}
+.service-table .service-memory {
+  white-space: nowrap;
+}
+.service-table .swatch {
+  width: 13px;
+  height: 13px;
+}
+@container monitor (max-width: 760px) {
+  .monitor-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .machine {
+    min-height: 150px;
+  }
+  /* The number says the same. */
+  .service-table .cpu-bars {
+    display: none;
+  }
+  .service-table th:nth-child(1) {
+    width: 25%;
+  }
+  .service-table th:nth-child(2) {
+    width: 19%;
+  }
+  .service-table th:nth-child(3) {
+    width: 15%;
+  }
+  .service-table th:nth-child(4) {
+    width: 11%;
+  }
+  .service-table th:nth-child(5) {
+    width: 16%;
+  }
+}
+
 /* Editing a service */
 .service-dialog {
   max-width: 100%;
@@ -1960,7 +2198,7 @@ dialog[open]:has(> .search) {
   width: 340px;
 }
 /* Agora has things on every side: they take a place of their own under it. */
-.now ~ .alerts:not(:empty) {
+:is(.now, .monitor) ~ .alerts:not(:empty) {
   position: static;
   flex: none;
   align-self: flex-end;
@@ -2048,6 +2286,9 @@ dialog[open]:has(> .search) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .machine :is(.glow, .ribs span) {
+    transition: none;
+  }
   .toast,
   .alert,
   .status-glyph:is([data-status='working'], [data-status='stopping']) circle {

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { AgentStatus } from '../../shared/api'
-import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, memoryLabel, percentLabel, sessionNotes, shownKind, waitingElsewhereLabel } from './labels'
+import { activity, elapsed, exitDescription, exitLabel, folderHint, headline, kindNames, kinds, memoryLabel, memoryOfLabel, percentLabel, servicesElsewhereLabel, sessionNotes, shownKind, waitingElsewhereLabel } from './labels'
 import { project, session, withAgent } from './test-support/fake-termo'
 
 it('folderHint uses as much of the path as needed, and nothing for a unique name', () => {
@@ -38,6 +38,15 @@ it('writes measures as in Brazil', () => {
     '1,0 GB',
     '1,2 GB'
   ])
+  expect(memoryOfLabel(11.24 * 1024 * MB, 32 * 1024 * MB)).toBe('11,2 de 32 GB')
+})
+
+it('counts the services of the other areas', () => {
+  const label = (running: number, failed: number) => servicesElsewhereLabel({ running, failed })
+  expect(label(1, 0)).toBe('1 serviço rodando em outra área')
+  expect(label(3, 0)).toBe('3 serviços rodando em outra área')
+  expect(label(0, 1)).toBe('1 serviço com falha em outra área')
+  expect(label(2, 1)).toBe('2 serviços rodando e 1 com falha em outra área')
 })
 
 it('says once that a session ended, with the code if there is one', () => {

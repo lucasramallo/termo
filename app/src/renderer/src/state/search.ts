@@ -113,6 +113,9 @@ export function searchItems(state: State): SearchItem[] {
     ...(services ?? []).map(ofService),
     ...projects.map(ofProject),
     ...(view === 'now' ? [] : [action('now', 'Abrir Agora', (actions) => actions.openNow(), { shortcut: 'toggle-now' })]),
+    ...(view === 'monitor'
+      ? []
+      : [action('monitor', 'Abrir Monitor', (actions) => actions.openMonitor(), { shortcut: 'toggle-monitor' })]),
     ...(current
       ? kinds.map((kind) =>
           action(

@@ -143,6 +143,7 @@ describe('services in the window', () => {
       expect(termo.called('stopService')).toEqual([['api']])
       expect(within(row('api')).getByRole('img', { name: 'Parando' })).toBeTruthy()
       expect(inRow('api', 'Parar api').getAttribute('aria-disabled')).toBe('true')
+      expect(within(row('api')).queryByRole('button', { name: 'Reiniciar api' })).toBeNull()
       await user.click(inRow('api', 'Parar api'))
       expect(termo.called('stopService')).toHaveLength(1)
       act(() => termo.end('api', true))
@@ -152,6 +153,7 @@ describe('services in the window', () => {
       expect(document.activeElement).toBe(inRow('api', 'Parar api'))
       await user.click(inRow('api', 'Reiniciar api'))
       expect(termo.called('restartService')).toHaveLength(1)
+      expect(document.activeElement).toBe(inRow('api', 'Reiniciar api'))
     })
 
     it('says that there are none, and adds one', async () => {
@@ -241,6 +243,11 @@ describe('services in the window', () => {
       expect(within(item()).getByRole('img', { name: 'Rodando' })).toBeTruthy()
       fireEvent.contextMenu(item())
       expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Parar', 'Reiniciar', 'Editar'])
+      await user.keyboard('{Escape}')
+      act(() => termo.end('api', true))
+      expect(within(pane(/^api/)).queryByRole('button', { name: 'Reiniciar api' })).toBeNull()
+      fireEvent.contextMenu(item())
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Iniciar', 'Editar'])
     })
 
     it('keeps its pane, and the focus, when it starts again', async () => {

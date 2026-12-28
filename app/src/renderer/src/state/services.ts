@@ -1,6 +1,6 @@
 // The services of the projects: what each one is doing, and the names they get.
 
-import type { Service, Session } from '../../../shared/api'
+import type { Project, Service, Session } from '../../../shared/api'
 
 export const MAX_SERVICE_NAME = 40
 export const MAX_COMMAND = 1000
@@ -20,6 +20,16 @@ export const sessionOf = (sessions: Session[], serviceId: string): Session | und
 
 export const servicesOf = (services: Service[] | null, projectId: string | null): Service[] =>
   services?.filter((service) => service.projectId === projectId) ?? []
+
+/** How many services at work, or that failed, are not of these projects. */
+export function activeElsewhere(services: Service[] | null, sessions: Session[], shown: Project[]) {
+  const others = services?.filter(({ projectId }) => shown.every(({ id }) => id !== projectId)) ?? []
+  const statuses = others.map(({ id }) => serviceStatus(sessionOf(sessions, id)))
+  return {
+    running: statuses.filter((status) => status === 'running' || status === 'stopping').length,
+    failed: statuses.filter((status) => status === 'failed').length
+  }
+}
 
 /** What runs other things, whose names say more. */
 const runners = new Set(

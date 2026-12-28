@@ -203,7 +203,7 @@ export class Termo {
   }
 
   /** Changes what the commands about plugins do. */
-  behave(behavior: { trust?: 'trusted' | 'untrusted' | 'by-hand'; fail?: Record<string, string> }): void {
+  behave(behavior: { trust?: 'trusted' | 'untrusted' | 'by-hand'; fail?: Record<string, string>; limits?: object }): void {
     writeFileSync(join(this.home, 'behave'), JSON.stringify(behavior))
   }
 

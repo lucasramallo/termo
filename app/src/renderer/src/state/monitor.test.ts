@@ -39,6 +39,19 @@ it('keeps the last samples of each session, until it ends', () => {
   stop()
 })
 
+it('knows why nothing is measured, until something is', async () => {
+  termo.errors.watchMonitor = 'Sem medidas.'
+  const stop = monitor.watch()
+  await vi.waitFor(() => expect(monitor.getFailure()).toBe('Sem medidas.'))
+  sample([1, 1])
+  expect(monitor.getFailure()).toBeNull()
+  stop()
+  const again = monitor.watch()
+  again()
+  await Promise.resolve()
+  expect(monitor.getFailure()).toBeNull()
+})
+
 it('forgets when nobody watches, and tells who listens', () => {
   const listener = vi.fn()
   const unsubscribe = monitor.subscribe(listener)

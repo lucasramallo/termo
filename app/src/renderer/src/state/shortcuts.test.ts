@@ -55,6 +55,7 @@ const details: Record<string, Action[]> = {
   'previous-project': [{ type: 'cycle-project', step: -1 }],
   'next-project': [{ type: 'cycle-project', step: 1 }],
   'toggle-panel': [{ type: 'toggle-panel' }],
+  'toggle-monitor': [{ type: 'toggle-monitor' }],
   'focus-toward': (['left', 'up', 'down', 'right'] as const).map((direction) => ({ type: 'focus-toward', direction })),
   'focus-pane': [1, 2, 3, 4].map((position) => ({ type: 'focus-pane', position }))
 }

@@ -149,13 +149,13 @@ Horários em milissegundos desde 1970.
 
 ## Tarefa 6: Monitor e limites na janela
 
-- [ ] Tela Monitor com máquina, limites e serviços, respeitando a área.
-- [ ] Sinal de limite alto na lateral.
-- [ ] Atalho do Monitor, conferido contra as teclas dos agents.
+- [x] Tela Monitor com máquina, limites e serviços, respeitando a área.
+- [x] Sinal de limite alto na lateral.
+- [x] Atalho do Monitor, conferido contra as teclas dos agents.
 
 ## Tarefa 7: ponta a ponta, revisão e documentação
 
-- [ ] Cenários: atualizar com um shell vivo; criar, falhar, parar e reiniciar um serviço; ver porta e limites com agents falsos.
+- [x] Cenários: atualizar com um shell vivo; criar, falhar, parar e reiniciar um serviço; ver porta e limites com agents falsos.
 - [ ] Revisão independente do diff inteiro e correção do que ela encontrar.
 - [ ] README, situação da entrega e `lokke check`.
 - [ ] Gerar o pacote e instalar. Avisar a pessoa de que esta primeira atualização ainda encerra as sessões. Não reiniciar por ela.

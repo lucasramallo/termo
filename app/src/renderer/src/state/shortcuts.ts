@@ -124,7 +124,7 @@ export const shortcuts = list([
   {
     id: 'hide-pane',
     group: 'panes',
-    label: 'Tirar do painel, sem encerrar a sessão',
+    label: 'Tirar da tela, sem encerrar a sessão',
     keys: { other: ['Ctrl+Shift+W'], mac: ['Cmd+W'] },
     action: 'hide-pane'
   },
@@ -155,6 +155,13 @@ export const shortcuts = list([
     label: 'Abrir Agora ou voltar ao projeto',
     keys: { other: ['Ctrl+Shift+A'], mac: ['Cmd+Shift+A'] },
     action: 'toggle-now'
+  },
+  {
+    id: 'toggle-monitor',
+    group: 'projects',
+    label: 'Abrir o Monitor, ou voltar ao projeto',
+    keys: { other: ['Ctrl+Shift+G'], mac: ['Cmd+Shift+G'] },
+    action: 'toggle-monitor'
   },
   {
     id: 'toggle-panel',

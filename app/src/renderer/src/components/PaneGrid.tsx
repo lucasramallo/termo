@@ -31,7 +31,7 @@ export function PaneGrid({ renderTerminal }: PaneGridProps) {
   if (panes.length === 0) {
     return (
       <EmptyState action="Nova sessão" shortcut="new-session" onAction={actions.openNewSession}>
-        Nenhuma sessão no painel. Clique em uma na lateral ou abra outra.
+        Nenhuma sessão na tela. Clique em uma na lateral ou abra outra.
       </EmptyState>
     )
   }

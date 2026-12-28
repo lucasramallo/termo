@@ -3,6 +3,7 @@
 
 import type {
   Agent,
+  AgentLimits,
   AgentName,
   AgentStatus,
   AreaChange,
@@ -79,6 +80,8 @@ export class FakeTermo implements TermoApi {
   settings: Settings | undefined
   /** Without them, it is one from before there were services. */
   services: Service[] | undefined
+  /** Those of Claude Code. Without them, it is one from before there were limits. */
+  limits: AgentLimits[] | undefined
   /** What a start or a stop waits for, as those of a real engine do. */
   held: Promise<void> | undefined
   /** What asking for them answers. */
@@ -140,7 +143,8 @@ export class FakeTermo implements TermoApi {
         projects: [...this.projects],
         sessions: [...this.sessions],
         ...(this.settings && { settings: this.settings }),
-        ...(this.services && { services: [...this.services] })
+        ...(this.services && { services: [...this.services] }),
+        ...(this.limits && { limits: [...this.limits] })
       })
     )
   }

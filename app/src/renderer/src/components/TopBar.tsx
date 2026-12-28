@@ -36,7 +36,7 @@ export function TopBar() {
       </span>
       {!panel && total > 0 && (
         <span className="count">
-          {shown} de {total} {total === 1 ? 'sessão' : 'sessões'} no painel
+          {shown} de {total} {total === 1 ? 'sessão' : 'sessões'} na tela
         </span>
       )}
       {!panel && shown > 1 && (

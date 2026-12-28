@@ -623,7 +623,7 @@ describe('terminals', () => {
 
     it('leaves the buttons of a pane within reach', async () => {
       await open()
-      const button = inPane(/^testes/).getByRole('button', { name: 'Tirar do painel' })
+      const button = inPane(/^testes/).getByRole('button', { name: 'Tirar da tela' })
       act(() => button.focus())
       expect(store.getState().focusedId).toBe(2)
       expect(document.activeElement).toBe(button)
@@ -646,9 +646,9 @@ describe('terminals', () => {
 
     it('goes to the neighbour of a pane that leaves, and to the button when none is left', async () => {
       await open()
-      await user.click(inPane(/^deploy/).getByRole('button', { name: 'Tirar do painel' }))
+      await user.click(inPane(/^deploy/).getByRole('button', { name: 'Tirar da tela' }))
       expect([focusIn(), terminalHasFocus()]).toEqual(['testes', true])
-      await user.click(inPane(/^testes/).getByRole('button', { name: 'Tirar do painel' }))
+      await user.click(inPane(/^testes/).getByRole('button', { name: 'Tirar da tela' }))
       expect(document.activeElement).toBe(
         within(screen.getByRole('main')).getByRole('button', { name: 'Nova sessão' })
       )

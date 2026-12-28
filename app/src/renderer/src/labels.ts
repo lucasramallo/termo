@@ -74,6 +74,19 @@ export function memoryLabel(bytes: number): string {
   return `${oneDecimal.format(bytes / (1024 * MB))} GB`
 }
 
+/** As `11,2 de 32 GB`. */
+export function memoryOfLabel(used: number, total: number): string {
+  const gigabytes = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 })
+  return `${gigabytes.format(used / (1024 * MB))} de ${gigabytes.format(total / (1024 * MB))} GB`
+}
+
+export function servicesElsewhereLabel({ running, failed }: { running: number; failed: number }): string {
+  const parts = [running > 0 ? `${running} rodando` : '', failed > 0 ? `${failed} com falha` : ''].filter(Boolean)
+  // The noun goes once, after the first number.
+  const text = parts.join(' e ').replace(/^(\d+)/, (count) => `${count} ${count === '1' ? 'serviço' : 'serviços'}`)
+  return `${text} em outra área`
+}
+
 export const waitingLabel = (count: number): string =>
   count === 1 ? '1 sessão precisa de você' : `${count} sessões precisam de você`
 
