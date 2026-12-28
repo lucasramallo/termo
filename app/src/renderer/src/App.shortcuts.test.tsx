@@ -20,6 +20,7 @@ const keys = {
   r: ['KeyR', 'R'],
   t: ['KeyT', 'T'],
   ',': ['Comma', '<'],
+  '/': ['IntlRo', '?'],
   tab: ['Tab', 'Tab'],
   left: ['ArrowLeft', 'ArrowLeft'],
   right: ['ArrowRight', 'ArrowRight'],
@@ -373,13 +374,14 @@ describe('the shortcuts', () => {
         ['KeyR', 'r'],
         ['KeyO', 'o'],
         ['KeyA', 'a'],
-        ['Comma', ',']
+        ['Comma', ','],
+        ['IntlRo', '/']
       ] as const) {
         fireEvent.keyDown(document.activeElement!, { code, key, ctrlKey: true })
       }
       fireEvent.keyDown(document.activeElement!, { code: 'Digit1', key: '¹', modifierAltGraph: true })
       press('q', { isComposing: true })
-      expect(typed()).toEqual(['q', 'r', 'o', 'a', ',', '¹', 'Q'])
+      expect(typed()).toEqual(['q', 'r', 'o', 'a', ',', '/', '¹', 'Q'])
       expect(screen.queryByRole('dialog')).toBeNull()
     })
   })
@@ -424,7 +426,8 @@ describe('the shortcuts', () => {
         ['Abrir Agora', 'Ctrl+Shift+A'],
         ['Nova sessão: Claude Code', 'Ctrl+Shift+2'],
         ['Nova sessão: Codex', 'Ctrl+Shift+3'],
-        ['Nova sessão: Terminal', 'Ctrl+Shift+1']
+        ['Nova sessão: Terminal', 'Ctrl+Shift+1'],
+        ['Atalhos do teclado', 'Ctrl+Shift+/']
       ])
     })
   })

@@ -3,7 +3,7 @@ import { shownKind } from '../labels'
 import { find, type SearchItem, searchItems } from '../state/search'
 import { keysOf } from '../state/shortcuts'
 import { useStore, useStoreContext } from '../state/store'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { Modal } from './Modal'
 import { StatusGlyph } from './StatusGlyph'
 
@@ -123,9 +123,15 @@ export function Search() {
   )
 }
 
+const actionIcons: Partial<Record<string, IconName>> = {
+  'action-now': 'now',
+  'action-add-project': 'folder',
+  'action-shortcuts': 'keyboard'
+}
+
 function Sign({ item: { session, project, key } }: { item: SearchItem }) {
   if (project) return <span className="swatch" style={{ color: project.color }} />
   if (session?.agent) return <StatusGlyph status={session.agent.status} size={15} />
   if (session) return <Icon name={shownKind(session)} size={15} />
-  return <Icon name={key === 'action-now' ? 'now' : key === 'action-add-project' ? 'folder' : 'plus'} size={15} />
+  return <Icon name={actionIcons[key] ?? 'plus'} size={15} />
 }

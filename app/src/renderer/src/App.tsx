@@ -9,6 +9,7 @@ import { Now, NowBar } from './components/Now'
 import { PaneGrid } from './components/PaneGrid'
 import { Search } from './components/Search'
 import { SettingsDialog } from './components/SettingsDialog'
+import { ShortcutsDialog } from './components/ShortcutsDialog'
 import { Sidebar } from './components/Sidebar'
 import { Toast } from './components/Toast'
 import { TopBar } from './components/TopBar'
@@ -85,6 +86,7 @@ const everywhere = new Set<Action['type']>([
   'create-session',
   'search',
   'settings',
+  'shortcuts',
   'next-waiting',
   'last-session',
   'cycle-project',
@@ -163,6 +165,8 @@ function shortcut(action: Action, actions: Store['actions']): (() => void) | und
       return actions.toggleNow
     case 'settings':
       return actions.openSettings
+    case 'shortcuts':
+      return actions.openShortcuts
     case 'focus-toward':
       return () => actions.focusToward(action.direction)
     case 'hide-pane':
@@ -208,6 +212,8 @@ function Dialogs() {
       return <SettingsDialog />
     case 'search':
       return <Search />
+    case 'shortcuts':
+      return <ShortcutsDialog />
     default:
       return null
   }

@@ -170,8 +170,8 @@ Confirma que as teclas novas não são usadas pelos agents.
 - As teclas aparecem em `kbd`. A lista rola pelo teclado.
 - "Atalhos do teclado" também entra nas ações da busca.
 
-- [ ] Testes: abrir pelo botão, pela tecla e pela busca; filtrar por nome e por tecla; teclas certas em cada sistema; Esc devolve o foco ao terminal.
-- [ ] Conferir capturas de tela em 1440×900 e 800×480, o menor tamanho da janela.
+- [x] Testes: abrir pelo botão, pela tecla e pela busca; filtrar por nome e por tecla; teclas certas em cada sistema; Esc devolve o foco ao terminal, ou ao botão, se foi ele que abriu a janela.
+- [x] Conferir capturas de tela em 1440×900 e 800×480, o menor tamanho da janela.
 
 ## Tarefa 5: áreas na janela
 

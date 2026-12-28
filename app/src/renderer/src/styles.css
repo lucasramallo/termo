@@ -297,9 +297,25 @@ button[aria-disabled] {
   text-align: center;
 }
 .sidebar-end {
+  flex-direction: row;
   margin-top: auto;
   padding-top: 8px;
   padding-bottom: 12px;
+}
+.sidebar-end .row {
+  flex: 1;
+}
+.shortcuts-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  color: #b9b9be;
+}
+.shortcuts-button:hover {
+  background: var(--hover);
 }
 .sidebar h2 {
   padding: 24px 24px 8px;
@@ -1225,6 +1241,73 @@ dialog[open]:has(> .search) {
 }
 .search-keys span:last-child {
   margin-left: auto;
+}
+/* The dictionary of shortcuts, with the looks of the search. */
+.shortcuts header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 14px 0 22px;
+}
+.shortcuts h2 {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+.shortcuts .search-field input {
+  height: 48px;
+  font-size: 14px;
+}
+.shortcut-groups {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 8px 8px 12px;
+  overflow-y: auto;
+}
+.shortcut-groups:focus {
+  outline: 0;
+}
+.shortcuts h3 {
+  padding: 12px 14px 4px;
+  color: var(--ink-4);
+  font-size: 12px;
+  line-height: 16px;
+}
+.shortcuts ul {
+  padding: 0;
+  overflow: visible;
+}
+.shortcuts li {
+  gap: 20px;
+  height: auto;
+  min-height: 34px;
+  padding: 5px 14px;
+  cursor: default;
+}
+.shortcuts li .name {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.shortcuts li .keys {
+  display: flex;
+  flex: none;
+  gap: 12px;
+}
+.shortcuts li .keys > kbd {
+  display: flex;
+  gap: 4px;
+}
+.shortcuts kbd kbd {
+  min-width: 22px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--ink-2);
+  line-height: 18px;
+  text-align: center;
 }
 .new-session {
   display: grid;

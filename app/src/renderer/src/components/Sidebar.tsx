@@ -60,6 +60,15 @@ export function Sidebar() {
             <Icon name="settings" size={16} />
             Configurações
           </button>
+          <button
+            className="shortcuts-button"
+            aria-label="Atalhos do teclado"
+            {...hintProps('Atalhos do teclado', 'shortcuts', platform)}
+            aria-haspopup="dialog"
+            onClick={actions.openShortcuts}
+          >
+            <Icon name="keyboard" size={16} />
+          </button>
         </div>
       )}
     </nav>

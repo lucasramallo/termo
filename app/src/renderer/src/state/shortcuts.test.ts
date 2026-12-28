@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Platform } from '../../../shared/api'
 import { type Action, keymap, type KeyInput } from '../terminal/keymap'
-import { ariaKeysOf, keysOf, shortcuts } from './shortcuts'
+import { ariaKeysOf, findShortcuts, keyGroupsOf, keysOf, shortcuts } from './shortcuts'
 
 const platforms: Platform[] = ['linux', 'win32', 'darwin']
 const combinationsOf = (keys: { other: string[]; mac: string[] }, platform: Platform) =>
@@ -118,5 +118,64 @@ describe('the list of shortcuts', () => {
       'Control+Shift+ArrowLeft Control+Shift+ArrowUp Control+Shift+ArrowDown Control+Shift+ArrowRight'
     )
     expect(ariaKeysOf('settings', 'linux')).toBe('Control+Shift+,')
+  })
+
+  it('gives them key by key, with the modifiers that repeat only once', () => {
+    expect(keyGroupsOf('search', 'linux')).toEqual([['Ctrl', 'Shift', 'K']])
+    expect(keyGroupsOf('rename-selected', 'linux')).toEqual([['F2']])
+    expect(keyGroupsOf('focus-toward', 'win32')).toEqual([['Ctrl', 'Shift', '←', '↑', '↓', '→']])
+    expect(keyGroupsOf('focus-toward', 'darwin')).toEqual([['Cmd', 'Option', '←', '↑', '↓', '→']])
+    expect(keyGroupsOf('focus-pane', 'linux')).toEqual([['Alt', '1', '2', '3', '4']])
+    expect(keyGroupsOf('settings', 'linux')).toEqual([['Ctrl', 'Shift', ',']])
+  })
+})
+
+describe('finding shortcuts', () => {
+  const found = (query: string, platform: Platform = 'linux') => findShortcuts(query, platform).map(({ id }) => id)
+
+  it('has all of them without a text, in the order of the list', () => {
+    for (const query of ['', '  ', '+']) expect(found(query)).toEqual(shortcuts.map(({ id }) => id))
+  })
+
+  it('goes by the name, without accents or case, from the start of its words', () => {
+    expect(found('ULTIMA sessao')).toEqual(['last-session'])
+    expect(found('área nenhuma')).toEqual([])
+    expect(found('configurações')).toEqual(['settings'])
+    expect(found('sessão renomear')).toEqual(['rename-session', 'rename-selected'])
+    // And not what has `voltar` in its name.
+    expect(found('alt')).toEqual(['focus-pane'])
+  })
+
+  it.each(['ctrl+shift+t', 'Ctrl Shift T', 'ctrl + shift + t', 'shift+ctrl+t', 'control shift t'])(
+    'goes by the keys: %s',
+    (query) => expect(found(query)).toEqual(['new-session'])
+  )
+
+  it('goes by a key that is still being typed, if none is that one', () => {
+    expect(found('ctrl+shift+ta')).toEqual(['previous-session'])
+    expect(found('ctrl+shift+p')).toEqual(['previous-project', 'next-project'])
+    expect(found('page up')).toEqual(['previous-project'])
+  })
+
+  it.each([
+    ['setas', 'focus-toward'],
+    ['ctrl+seta', 'focus-toward'],
+    ['←', 'focus-toward'],
+    ['ctrl+shift+/', 'shortcuts'],
+    ['ctrl+shift+?', 'shortcuts'],
+    ['barra', 'shortcuts'],
+    ['vírgula', 'settings'],
+    ['ctrl+shift+,', 'settings'],
+    ['f2', 'rename-selected'],
+    ['shift enter', 'newline'],
+    ['ctrl clique', 'open-link'],
+    ['ctrl+shift+2', 'new-claude']
+  ])('knows the names of the keys: %s', (query, id) => expect(found(query)).toEqual([id]))
+
+  it('goes only by the keys of the system', () => {
+    expect(found('cmd')).toEqual([])
+    expect(found('cmd+k', 'darwin')).toEqual(['search'])
+    expect(found('ctrl+shift+k', 'darwin')).toEqual([])
+    expect(found('cmd+setas', 'darwin')).toEqual(['focus-toward', 'previous-project', 'next-project'])
   })
 })

@@ -22,7 +22,7 @@ export interface SearchItem {
 }
 
 /** Without case or accents. */
-const plain = (text: string) => text.normalize('NFD').replaceAll(/\p{M}/gu, '').toLowerCase()
+export const plain = (text: string) => text.normalize('NFD').replaceAll(/\p{M}/gu, '').toLowerCase()
 
 /** All there is to find, in the order it has without a text. */
 export function searchItems(state: State): SearchItem[] {
@@ -98,7 +98,8 @@ export function searchItems(state: State): SearchItem[] {
           )
         )
       : []),
-    action('add-project', 'Adicionar projeto', (actions) => void actions.addProject())
+    action('add-project', 'Adicionar projeto', (actions) => void actions.addProject()),
+    action('shortcuts', 'Atalhos do teclado', (actions) => actions.openShortcuts(), { shortcut: 'shortcuts' })
   ]
 }
 

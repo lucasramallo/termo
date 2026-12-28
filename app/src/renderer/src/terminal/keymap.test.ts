@@ -223,6 +223,35 @@ describe('keymap', () => {
       expect(keymap(press('KeyQ', '/', 'ctrl', 'alt', 'shift', 'altgr'), 'win32', false)).toBeNull()
     })
 
+    it('goes by what the key of the slash types, wherever it is', () => {
+      const shortcuts = { type: 'shortcuts' }
+      for (const [code, key] of [
+        ['Slash', '?'],
+        // On ABNT2.
+        ['IntlRo', '?'],
+        // On AZERTY, where by its place it would be an M.
+        ['KeyM', '?'],
+        // On QWERTZ.
+        ['Digit7', '/'],
+        ['NumpadDivide', '/']
+      ] as const) {
+        for (const platform of ['linux', 'win32'] as const) {
+          expect(keymap(press(code, key, 'ctrl', 'shift'), platform, false), code).toEqual(shortcuts)
+          expect(keymap(press(code, key, 'ctrl'), platform, false), code).toBeNull()
+          expect(keymap(press(code, key, 'shift'), platform, false), code).toBeNull()
+        }
+      }
+      expect(keymap(press('IntlRo', '/', 'meta'), 'darwin', false)).toEqual(shortcuts)
+      expect(keymap(press('Digit7', '/', 'meta', 'shift'), 'darwin', false)).toEqual(shortcuts)
+      expect(keymap(press('Slash', '?', 'meta', 'shift'), 'darwin', false)).toBeNull()
+      expect(keymap(press('Slash', '/', 'ctrl'), 'darwin', false)).toBeNull()
+      expect(keymap(press('Slash', '?', 'ctrl', 'shift'), 'darwin', false)).toBeNull()
+      // On ABNT2 the place it has on a US keyboard types another character.
+      expect(keymap(press('Slash', ':', 'ctrl', 'shift'), 'linux', false)).toBeNull()
+      expect(keymap(press('Slash', ';', 'meta'), 'darwin', false)).toBeNull()
+      expect(keymap(press('KeyW', '?', 'ctrl', 'shift', 'altgr'), 'linux', false)).toBeNull()
+    })
+
     it('leaves dead keys to the program', () => {
       expect(keymap(press('BracketLeft', 'Dead', 'shift'), 'linux', false)).toBeNull()
       expect(keymap(press('Quote', 'Dead', 'alt'), 'linux', false)).toBeNull()

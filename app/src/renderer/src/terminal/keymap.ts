@@ -5,7 +5,7 @@ import type { Direction } from '../state/panes'
 
 export type Action =
   | { type: 'copy' | 'paste' | 'new-session' | 'hide-pane' | 'toggle-maximized' | 'search' | 'next-waiting' }
-  | { type: 'close-session' | 'rename-session' | 'last-session' | 'toggle-now' | 'settings' }
+  | { type: 'close-session' | 'rename-session' | 'last-session' | 'toggle-now' | 'settings' | 'shortcuts' }
   | { type: 'create-session'; kind: SessionKind }
   /** To the next one, or to the one before. */
   | { type: 'cycle-session' | 'cycle-project'; step: 1 | -1 }
@@ -63,8 +63,16 @@ const arrowActions: Actions = {
   ArrowDown: { type: 'focus-toward', direction: 'down' }
 }
 
-/** What each combination of modifiers does, by the letter typed, by `code` and by `key`. */
+/**
+ * The slash, by what is typed, as each layout has it in another place. It comes
+ * first: on AZERTY `?` is in the place of M.
+ */
+const slash: Actions = { '/': { type: 'shortcuts' } }
+const slashOrShifted: Actions = { ...slash, '?': { type: 'shortcuts' } }
+
+/** What each combination of modifiers does, by the character typed, by its letter, by `code` and by `key`. */
 interface Keys {
+  characters?: Actions
   letters?: Actions
   codes?: Actions
   keys?: Actions
@@ -77,6 +85,7 @@ const otherKeys: Partial<Record<string, Keys>> = {
   ctrl: next,
   alt: { codes: paneActions },
   'ctrl+shift': {
+    characters: slashOrShifted,
     letters: { ...letterActions, ...shiftedActions, q: { type: 'close-session' } },
     codes: { ...kindActions, ...commaActions },
     keys: {
@@ -91,8 +100,10 @@ const otherKeys: Partial<Record<string, Keys>> = {
 const macKeys: Partial<Record<string, Keys>> = {
   ctrl: next,
   'ctrl+shift': previous,
-  meta: { letters: letterActions, codes: { ...paneActions, ...commaActions } },
+  meta: { characters: slash, letters: letterActions, codes: { ...paneActions, ...commaActions } },
   'shift+meta': {
+    // Where the slash itself needs Shift, as on QWERTZ.
+    characters: slash,
     letters: { ...shiftedActions, w: { type: 'close-session' } },
     keys: { ArrowUp: { type: 'cycle-project', step: -1 }, ArrowDown: { type: 'cycle-project', step: 1 } }
   },
@@ -115,6 +126,10 @@ export function keymap(event: KeyInput, platform: Platform, hasSelection: boolea
     .join('+')
   if (held === 'shift' && event.key === 'Enter') return { type: 'newline' }
   const taken = (platform === 'darwin' ? macKeys : otherKeys)[held]
-  const action = taken?.letters?.[letterOf(event)] ?? taken?.codes?.[event.code] ?? taken?.keys?.[event.key]
+  const action =
+    taken?.characters?.[event.key] ??
+    taken?.letters?.[letterOf(event)] ??
+    taken?.codes?.[event.code] ??
+    taken?.keys?.[event.key]
   return action?.type === 'copy' && !hasSelection ? { type: 'none' } : (action ?? null)
 }

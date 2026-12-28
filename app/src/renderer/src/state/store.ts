@@ -41,6 +41,7 @@ export type DialogState =
   | { type: 'remove-project'; id: string }
   | { type: 'settings' }
   | { type: 'search' }
+  | { type: 'shortcuts' }
 
 /** Something that an agent did in a session that is not in front of the person. */
 export interface Alert {
@@ -172,7 +173,7 @@ function applyEvent(engine: EngineState, { event, data }: DaemonEvent): EngineSt
 }
 
 function targetExists(dialog: DialogState, { projects, sessions }: EngineSnapshot): boolean {
-  if (dialog.type === 'settings' || dialog.type === 'search') return true
+  if (dialog.type === 'settings' || dialog.type === 'search' || dialog.type === 'shortcuts') return true
   if (dialog.type === 'close-session') return sessions.some(({ id }) => id === dialog.id)
   const projectId = dialog.type === 'new-session' ? dialog.projectId : dialog.id
   return projects.some(({ id }) => id === projectId)
@@ -505,6 +506,10 @@ export function createStore(api: TermoApi) {
 
     openSearch(): void {
       if (state.phase === 'ready') set({ dialog: { type: 'search' } })
+    },
+
+    openShortcuts(): void {
+      if (state.phase === 'ready') set({ dialog: { type: 'shortcuts' } })
     },
 
     /** Goes around the sessions that wait, from the one on screen. */

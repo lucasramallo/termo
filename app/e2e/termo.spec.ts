@@ -1072,7 +1072,7 @@ test('searches from a terminal, and types into a session of another project', as
   await expect(active).toHaveAttribute('id', (await search.getByRole('option').nth(3).getAttribute('id'))!)
   const count = await search.getByRole('option').count()
   for (let at = 4; at < count; at += 1) await page.keyboard.press('ArrowDown')
-  await expect(active).toHaveText(/^Adicionar projeto/)
+  await expect(active).toHaveText(/^Atalhos do teclado/)
   await expect(active).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('ArrowDown')
   await expect(active).toHaveText(/^Migração/)

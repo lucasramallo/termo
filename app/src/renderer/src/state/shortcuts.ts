@@ -3,6 +3,7 @@
 
 import type { Platform } from '../../../shared/api'
 import type { Action } from '../terminal/keymap'
+import { plain } from './search'
 
 export type ShortcutGroup = 'sessions' | 'panes' | 'projects' | 'terminal' | 'general'
 
@@ -188,6 +189,13 @@ export const shortcuts = list([
     label: 'Abrir Configurações',
     keys: { other: ['Ctrl+Shift+,'], mac: ['Cmd+,'] },
     action: 'settings'
+  },
+  {
+    id: 'shortcuts',
+    group: 'general',
+    label: 'Abrir os atalhos do teclado',
+    keys: { other: ['Ctrl+Shift+/'], mac: ['Cmd+/'] },
+    action: 'shortcuts'
   }
 ])
 
@@ -200,6 +208,53 @@ const combinations = (id: ShortcutId, platform: Platform): string[] => {
 
 /** As the person reads them. */
 export const keysOf = (id: ShortcutId, platform: Platform): string => combinations(id, platform).join(', ')
+
+/**
+ * Key by key. The combinations that differ only in the last key are one group:
+ * the modifiers and then each of those keys.
+ */
+export function keyGroupsOf(id: ShortcutId, platform: Platform): string[][] {
+  const groups = new Map<string, string[]>()
+  for (const combination of combinations(id, platform)) {
+    const keys = combination.split('+')
+    const last = keys.pop()!
+    const held = keys.join('+')
+    const group = groups.get(held)
+    if (group) group.push(last)
+    else groups.set(held, [...keys, last])
+  }
+  return [...groups.values()]
+}
+
+/** What else a person may call a key, as `plain` leaves it. */
+const otherNames: Partial<Record<string, string[]>> = {
+  Ctrl: ['control'],
+  '←': ['setas', 'esquerda'],
+  '↑': ['setas', 'cima'],
+  '↓': ['setas', 'baixo'],
+  '→': ['setas', 'direita'],
+  '/': ['?', 'barra'],
+  ',': ['virgula'],
+  PageUp: ['pgup', 'up'],
+  PageDown: ['pgdn', 'down']
+}
+
+/** The ones with all the words of `query` in the name, or all of them in the keys. */
+export function findShortcuts(query: string, platform: Platform): Shortcut[] {
+  const words = plain(query).split(/[\s+]+/).filter(Boolean)
+  const byName = ({ label }: Shortcut) => words.every((word) => ` ${plain(label)}`.includes(` ${word}`))
+  const byKeys = (same: (name: string, word: string) => boolean) =>
+    shortcuts.filter(({ id }) =>
+      keyGroupsOf(id, platform).some((group) => {
+        const names = group.flatMap((key) => [plain(key), ...(otherNames[key] ?? [])])
+        return words.every((word) => names.some((name) => same(name, word)))
+      })
+    )
+  // With `T`, not the ones with Tab too. Without such a key, it is still being typed.
+  const exact = byKeys((name, word) => name === word)
+  const withKeys = exact.length > 0 ? exact : byKeys((name, word) => name.startsWith(word))
+  return shortcuts.filter((shortcut) => byName(shortcut) || withKeys.includes(shortcut))
+}
 
 /** The names of `KeyboardEvent`, where they are others. */
 const ariaNames: Partial<Record<string, string>> = {

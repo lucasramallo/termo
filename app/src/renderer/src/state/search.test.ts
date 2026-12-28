@@ -36,7 +36,8 @@ describe('the search', () => {
       'Nova sessão: Claude Code',
       'Nova sessão: Codex',
       'Nova sessão: Terminal',
-      'Adicionar projeto'
+      'Adicionar projeto',
+      'Atalhos do teclado'
     ]
     expect(names('')).toEqual(all)
     expect(names('  ')).toEqual(all)
@@ -94,7 +95,8 @@ describe('the search', () => {
     expect(names('agora', { view: 'now' })).toEqual([])
     expect(names('', { projects: [], sessions: [], layout: { ...state().layout, projectId: null } })).toEqual([
       'Abrir Agora',
-      'Adicionar projeto'
+      'Adicionar projeto',
+      'Atalhos do teclado'
     ])
   })
 
@@ -105,9 +107,10 @@ describe('the search', () => {
       focusTerminal: vi.fn(),
       openNow: vi.fn(),
       createSession: vi.fn(),
-      addProject: vi.fn()
+      addProject: vi.fn(),
+      openShortcuts: vi.fn()
     }
-    for (const query of ['deploy', 'projeto web', 'agora', 'nova terminal', 'adicionar']) {
+    for (const query of ['deploy', 'projeto web', 'agora', 'nova terminal', 'adicionar', 'atalhos']) {
       find(searchItems(state()), query)[0]!.run(actions as never)
     }
     expect(actions.showSession).toHaveBeenCalledWith(3)
@@ -116,5 +119,6 @@ describe('the search', () => {
     expect(actions.openNow).toHaveBeenCalledTimes(1)
     expect(actions.createSession).toHaveBeenCalledWith('web', 'shell')
     expect(actions.addProject).toHaveBeenCalledTimes(1)
+    expect(actions.openShortcuts).toHaveBeenCalledTimes(1)
   })
 })
