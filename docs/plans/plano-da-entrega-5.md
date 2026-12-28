@@ -196,7 +196,7 @@ interface Detected { id: string; sessionId: number | null; projectId: string; na
 ## Tarefa 8: ponta a ponta, revisão, documentação e pacote
 
 - [x] Cenário completo com agent e Docker falsos: pedido, autorização, ordem, logs, sessão fechada e parar tudo.
-- [ ] Um teste com o Docker real, opcional.
+- [x] Um teste com o Docker real, opcional.
 - [x] Revisão independente do diff inteiro e correção do que ela encontrar.
-- [ ] README, situação da entrega e `lokke check`.
-- [ ] Gerar o pacote e instalar, sem reiniciar pela pessoa.
+- [x] README, situação da entrega e `lokke check`.
+- [x] Gerar o pacote e instalar, sem reiniciar pela pessoa.

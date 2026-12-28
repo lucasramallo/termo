@@ -17,7 +17,7 @@ Levar o Termo do protótipo ao uso diário em 7 entregas. Cada uma terá design 
 | 2. Atenção | Saber qual agent precisa de você | Implementada, em teste no uso diário: [design](design-da-entrega-2.md) e [plano](../plans/plano-da-entrega-2.md) |
 | 3. Organização e atalhos | Separar os projetos por área e fazer o dia a dia pelo teclado | Implementada, em teste no uso diário: [design](design-da-entrega-3.md) e [plano](../plans/plano-da-entrega-3.md) |
 | 4. Operação local | Acompanhar serviços e limites dos agents, e atualizar o Termo só reiniciando | Implementada, em teste no uso diário: [design](design-da-entrega-4.md) e [plano](../plans/plano-da-entrega-4.md) |
-| 5. Ambiente local | Pedir a um agent que suba um sistema inteiro e acompanhar cada parte no Termo | Em implementação: [design](design-da-entrega-5.md) e [plano](../plans/plano-da-entrega-5.md) |
+| 5. Ambiente local | Pedir a um agent que suba um sistema inteiro e acompanhar cada parte no Termo | Implementada, em teste no uso diário: [design](design-da-entrega-5.md) e [plano](../plans/plano-da-entrega-5.md) |
 | 6. Trabalho em paralelo | Tocar várias tarefas sem misturar mudanças | Não iniciada |
 | 7. Máquinas remotas | Trabalhar em outras máquinas sem sair do Termo | Não iniciada |
 
