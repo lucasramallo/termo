@@ -24,6 +24,8 @@ const api: TermoApi = {
   pluginStates: () => ipcRenderer.invoke(channels.pluginStates),
   installPlugin: (agent) => ipcRenderer.invoke(channels.installPlugin, agent),
   removePlugin: (agent) => ipcRenderer.invoke(channels.removePlugin, agent),
+  codexLimits: () => ipcRenderer.invoke(channels.codexLimits),
+  refreshCodexLimits: () => ipcRenderer.send(channels.refreshCodexLimits),
   seen: (id) => ipcRenderer.send(channels.seen, id),
   resize: (id, cols, rows) => ipcRenderer.send(channels.resize, id, cols, rows),
   attach: (id) => ipcRenderer.invoke(channels.attach, id),
@@ -55,6 +57,7 @@ const api: TermoApi = {
     }
   },
   onPluginActive: (callback) => listen(channels.pluginActive, callback),
+  onCodexLimits: (callback) => listen(channels.codexLimitsRead, callback),
   onOpenSession(callback) {
     const take = async () => {
       const id: number | undefined = await ipcRenderer.invoke(channels.requestedSession)

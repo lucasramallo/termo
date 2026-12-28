@@ -108,6 +108,12 @@ const commands = {
         record('requests', method)
         if (method === 'initialize') { ready = 1; say({ method: 'some/notice', params: {} }); say({ id, result: {} }) }
         if (method === 'initialized' && ready === 1) ready = 2
+        if (method === 'account/rateLimits/read') {
+          const { limits } = behavior
+          if (limits === 'exit') process.exit(1)
+          if (limits !== 'silent') say({ id, ...limits })
+          return
+        }
         if (method !== 'hooks/list') return
         if (trust === 'silent') return
         if (ready !== 2) return say({ id, error: { message: 'Not initialized' } })

@@ -6,7 +6,7 @@ import type { DaemonEvent, EngineSnapshot, Session } from '../shared/protocol'
 import { type Agent, type AgentPlugins, reportingAgent } from './agent-plugins'
 
 export interface AgentActivationOptions {
-  plugins: AgentPlugins
+  plugins: Omit<AgentPlugins, 'codexLimits'>
   /** Once for each agent, after its state was asked for or its plugin changed. */
   onActive(agent: Agent): void
 }

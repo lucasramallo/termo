@@ -116,9 +116,9 @@ Horários em milissegundos desde 1970.
 
 ## Tarefa 2: leitura dos limites na janela e no plugin
 
-- [ ] Versão do plugin por agent, e módulo que envia só os limites do Claude Code.
-- [ ] Leitura dos limites do Codex, com prazo e intervalo mínimo de 1 minuto.
-- [ ] Testes com `codex` falso: resposta, sem login, chave de API, versão antiga, prazo esgotado, janelas ausentes.
+- [x] Versão do plugin por agent, e módulo que envia só os limites do Claude Code.
+- [x] Leitura dos limites do Codex, com prazo e intervalo mínimo de 1 minuto.
+- [x] Testes com `codex` falso: resposta, sem login, chave de API, versão antiga, prazo esgotado, janelas ausentes.
 
 ## Tarefa 3: serviços, medidas e limites no motor
 

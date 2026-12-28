@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { channels } from '../shared/api'
 import { AgentActivation } from './agent-activation'
 import { createAgentPlugins } from './agent-plugins'
+import { CodexLimitsReader } from './codex-limits'
 import { DaemonLink } from './daemon-link'
 import { daemonPath, ensureDaemon } from './daemon-process'
 import { registerIpc } from './ipc'
@@ -13,6 +14,7 @@ import { isAllowedNavigation, windowOptions } from './window'
 
 let mainWindow: BrowserWindow | undefined
 let activation: AgentActivation | undefined
+let codexLimits: CodexLimitsReader | undefined
 
 function send(channel: string, ...args: unknown[]): void {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args)
@@ -53,6 +55,7 @@ const link = new DaemonLink({
     if (status === 'lost') {
       notifications.forget()
       activation?.forget()
+      codexLimits?.forget()
     }
     send(channels.connection, status)
   },
@@ -60,6 +63,7 @@ const link = new DaemonLink({
     send(channels.event, event)
     notifications.receive(event)
     activation?.receive(event)
+    codexLimits?.receive(event)
   },
   onState: (state) => {
     notifications.learn(state)
@@ -103,9 +107,14 @@ function start(): void {
     // macOS has one of ours, since copy, paste and quit depend on it there.
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate(macMenu()) : null)
 
+    const plugins = createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env })
     activation = new AgentActivation({
-      plugins: createAgentPlugins({ dataDir: app.getPath('userData'), env: process.env }),
+      plugins,
       onActive: (agent) => send(channels.pluginActive, agent)
+    })
+    codexLimits = new CodexLimitsReader({
+      read: () => plugins.codexLimits(),
+      onChange: (limits) => send(channels.codexLimitsRead, limits)
     })
     registerIpc({
       ipcMain,
@@ -113,12 +122,14 @@ function start(): void {
       link,
       notifications,
       plugins: activation,
+      codexLimits,
       dataDir: app.getPath('userData'),
       dialog,
       shell,
       clipboard
     })
     void link.connect()
+    codexLimits.refresh()
     createWindow()
 
     app.on('activate', () => {

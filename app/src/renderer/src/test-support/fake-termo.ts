@@ -6,6 +6,7 @@ import type {
   AgentName,
   AgentStatus,
   AreaChange,
+  CodexLimits,
   ConnectionStatus,
   DaemonEvent,
   EngineSnapshot,
@@ -64,6 +65,7 @@ export class FakeTermo implements TermoApi {
   settings: Settings | undefined
   /** What asking for them answers. */
   plugins: PluginStates = { claude: 'absent', codex: 'absent' }
+  codex: CodexLimits = { status: 'unread', limits: null }
   status: ConnectionStatus = 'connected'
   /** What the folder picker gives. */
   picked: Project | null = null
@@ -80,6 +82,7 @@ export class FakeTermo implements TermoApi {
   readonly outputListeners = new Set<(id: number, offset: number, data: Uint8Array) => void>()
   private readonly openListeners = new Set<(id: number) => void>()
   private readonly activeListeners = new Set<(agent: AgentName) => void>()
+  private readonly limitListeners = new Set<(limits: CodexLimits) => void>()
   private readonly statusListeners = new Set<(s: ConnectionStatus) => void>()
 
   called(name: keyof TermoApi): unknown[][] {
@@ -195,6 +198,21 @@ export class FakeTermo implements TermoApi {
     })
   }
 
+  codexLimits() {
+    return this.answer('codexLimits', [], () => this.codex)
+  }
+
+  onCodexLimits(callback: (limits: CodexLimits) => void) {
+    this.limitListeners.add(callback)
+    return () => void this.limitListeners.delete(callback)
+  }
+
+  /** As when Codex was asked. */
+  readCodexLimits(limits: CodexLimits): void {
+    this.codex = limits
+    for (const listener of this.limitListeners) listener(limits)
+  }
+
   onPluginActive(callback: (agent: AgentName) => void) {
     this.activeListeners.add(callback)
     return () => void this.activeListeners.delete(callback)
@@ -267,6 +285,7 @@ export class FakeTermo implements TermoApi {
     return this.clipboard
   }
 
+  readonly refreshCodexLimits = this.record('refreshCodexLimits')
   readonly seen = this.record('seen')
   readonly resize = this.record('resize')
   readonly detach = this.record('detach')

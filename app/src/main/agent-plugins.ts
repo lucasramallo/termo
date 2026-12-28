@@ -10,6 +10,8 @@ import { dirname, join, resolve } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import type { PluginState, PluginStates, Result } from '../shared/api'
 import type { AgentName, DaemonEvent } from '../shared/protocol'
+import { LIMITS_MODULE, LIMITS_SOURCE } from './claude-limits-mod'
+import { type CodexReading, codexReading } from './codex-limits'
 
 export type Agent = AgentName
 
@@ -20,6 +22,8 @@ export interface AgentPlugins {
   remove(agent: Agent): Promise<Result<void>>
   /** To be called on the notices of each agent. */
   markActive(agent: Agent): void
+  /** Asks Codex for the limits of the plan, only if the plugin is there. */
+  codexLimits(): Promise<CodexReading>
 }
 
 export interface AgentPluginsOptions {
@@ -45,10 +49,11 @@ const LIST: Record<Agent, string[]> = {
 }
 
 /**
- * Of the plugins, not of Termo. Change it whenever a file changes, and only
- * then: any difference makes Codex ask the person for a new approval.
+ * Of the plugins, not of Termo. Change the one of an agent whenever a file of
+ * its plugin changes, and only then: any difference makes Codex ask the person
+ * for a new approval.
  */
-export const PLUGIN_VERSION = '1.0.0'
+export const PLUGIN_VERSIONS: Record<Agent, string> = { claude: '1.1.0', codex: '1.0.0' }
 
 const AGENT_NAMES: Record<Agent, string> = { claude: 'Claude Code', codex: 'Codex' }
 
@@ -85,12 +90,13 @@ function hooksOf(agent: Agent): object {
       }
     ]
   ])
-  return { hooks: Object.fromEntries(groups) }
+  // A Claude Code from before 2.1.287 has no modules, and only the hooks work.
+  return { hooks: Object.fromEntries(groups), ...(agent === 'claude' && { modules: [LIMITS_MODULE] }) }
 }
 
 /** The files of the marketplace of `agent`, by relative path. The same bytes every time. */
 export function pluginFiles(agent: Agent): Record<string, string> {
-  const manifest = { name: PLUGIN, version: PLUGIN_VERSION, description: 'Mostra no Termo o status do agent' }
+  const manifest = { name: PLUGIN, version: PLUGIN_VERSIONS[agent], description: 'Mostra no Termo o status do agent' }
   const files: Record<string, object> =
     agent === 'claude'
       ? {
@@ -116,7 +122,9 @@ export function pluginFiles(agent: Agent): Record<string, string> {
           [`${PLUGIN}/.codex-plugin/plugin.json`]: manifest
         }
   files[`${PLUGIN}/hooks/hooks.json`] = hooksOf(agent)
-  return Object.fromEntries(Object.entries(files).map(([path, value]) => [path, `${JSON.stringify(value, null, 2)}\n`]))
+  const texts = Object.entries(files).map(([path, value]) => [path, `${JSON.stringify(value, null, 2)}\n`])
+  if (agent === 'claude') texts.push([join(PLUGIN, 'hooks', LIMITS_MODULE), LIMITS_SOURCE])
+  return Object.fromEntries(texts)
 }
 
 const failure = (code: string, message: string) => ({ ok: false as const, code, message })
@@ -217,34 +225,52 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
     }
     const { plugin } = found
     if (!plugin?.enabled) return 'available'
-    if (plugin.version !== PLUGIN_VERSION || !isOurs(plugin)) return 'outdated'
+    if (plugin.version !== PLUGIN_VERSIONS[agent] || !isOurs(plugin)) return 'outdated'
     if (agent === 'codex' && (await needsApproval())) return 'needs-approval'
     return active.has(agent) ? 'active' : 'installed'
   }
 
-  /** Asks a Codex process of our own, which ends here. False if it does not tell. */
+  /** False if Codex does not tell. */
   async function needsApproval(): Promise<boolean> {
-    let pending = false
+    // Of no thread, whose list could be from before a change.
+    const answer = await askCodex({ method: 'hooks/list', params: {} })
+    if (!answer) return false
+    return hooksIn(answer).some((hook) => hook.trustStatus === 'untrusted' || hook.trustStatus === 'modified')
+  }
+
+  async function codexLimits(): Promise<CodexReading> {
+    const found = await inspect('codex')
+    if (!found.ok) return { status: found.code === 'agent_not_found' ? 'off' : 'failed' }
+    if (!found.plugin?.enabled) return { status: 'off' }
+    // Without parameters: Codex 0.139 refuses any, and none is needed.
+    return codexReading(await askCodex({ method: 'account/rateLimits/read' }))
+  }
+
+  /** Asks a Codex process of our own, which ends here. Undefined without an answer. */
+  async function askCodex(request: { method: string; params?: object }): Promise<Json | undefined> {
+    let answered: Json | undefined
     // Without a subcommand it serves only us, by its input and output: `daemon`
     // and `proxy` are what reaches the shared server.
     await run('codex', ['app-server'], (line, send) => {
       if (line === null) {
-        send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'termo', version: PLUGIN_VERSION } } })
+        send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'termo', version: PLUGIN_VERSIONS.codex } } })
         return false
       }
       const answer = parseObject(line)
       if (answer?.['method'] !== undefined) return false
       if (answer?.['id'] === 1) {
-        if (answer['error'] !== undefined) return true
+        if (answer['error'] !== undefined) {
+          answered = answer
+          return true
+        }
         send({ method: 'initialized' })
-        // Of no thread, whose list could be from before a change.
-        send({ id: 2, method: 'hooks/list', params: {} })
+        send({ id: 2, ...request })
       }
       if (answer?.['id'] !== 2) return false
-      pending = hooksIn(answer).some((hook) => hook.trustStatus === 'untrusted' || hook.trustStatus === 'modified')
+      answered = answer
       return true
     })
-    return pending
+    return answered
   }
 
   async function install(agent: Agent): Promise<Result<void>> {
@@ -261,7 +287,7 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
 
     const after = await inspect(agent)
     if (!after.ok) return failure(after.code, after.message)
-    if (after.plugin?.enabled && after.plugin.version === PLUGIN_VERSION) return done
+    if (after.plugin?.enabled && after.plugin.version === PLUGIN_VERSIONS[agent]) return done
     return failure('not_confirmed', `O ${AGENT_NAMES[agent]} não confirmou a instalação.`)
   }
 
@@ -273,7 +299,7 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
       (moved ? await command('claude', 'uninstall', PLUGIN_ID) : undefined)
     if (failed) return failed
     if (!plugin || moved) return command('claude', 'install', PLUGIN_ID)
-    if (plugin.version !== PLUGIN_VERSION) {
+    if (plugin.version !== PLUGIN_VERSIONS.claude) {
       const notUpdated = await command('claude', 'update', PLUGIN_ID)
       if (notUpdated) return notUpdated
     }
@@ -331,7 +357,8 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
       states: async () => ({ claude: 'absent', codex: 'absent' }),
       install: refused,
       remove: refused,
-      markActive: () => {}
+      markActive: () => {},
+      codexLimits: async () => ({ status: 'off' })
     }
   }
   return {
@@ -343,7 +370,8 @@ export function createAgentPlugins(options: AgentPluginsOptions): AgentPlugins {
     },
     install: (agent) => inLine(agent, 'install', () => install(agent)),
     remove: (agent) => inLine(agent, 'remove', () => remove(agent)),
-    markActive: (agent) => setActive(agent, true)
+    markActive: (agent) => setActive(agent, true),
+    codexLimits
   }
 }
 

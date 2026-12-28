@@ -5,6 +5,7 @@ import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainIn
 import { channels, type Result } from '../shared/api'
 import type { AgentName, Project, SessionKind, Settings } from '../shared/protocol'
 import type { AgentActivation } from './agent-activation'
+import type { CodexLimitsReader } from './codex-limits'
 import { connectionLost } from './daemon-client'
 import type { DaemonLink } from './daemon-link'
 import { isLayout, loadLayout, saveLayout } from './layout-store'
@@ -16,6 +17,7 @@ export interface IpcDependencies {
   link: DaemonLink
   notifications: Pick<Notifications, 'requestedSession' | 'opened'>
   plugins: Pick<AgentActivation, 'states' | 'install' | 'remove'>
+  codexLimits: Pick<CodexLimitsReader, 'current' | 'refresh'>
   /** Where the layout is kept. */
   dataDir: string
   dialog: Pick<Dialog, 'showOpenDialog'>
@@ -100,8 +102,10 @@ export function registerIpc(deps: IpcDependencies): void {
   handle(channels.pluginStates, invalid, async () => ({ ok: true, value: await deps.plugins.states() }))
   handle(channels.installPlugin, invalid, (agent) => (isAgent(agent) ? deps.plugins.install(agent) : invalid))
   handle(channels.removePlugin, invalid, (agent) => (isAgent(agent) ? deps.plugins.remove(agent) : invalid))
+  handle(channels.codexLimits, invalid, () => ({ ok: true, value: deps.codexLimits.current }))
   handle(channels.attach, invalid, (id) => (isId(id) ? link.attach(id) : invalid))
 
+  on(channels.refreshCodexLimits, () => deps.codexLimits.refresh())
   on(channels.detach, (id) => {
     if (isId(id)) link.detach(id)
   })

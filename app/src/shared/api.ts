@@ -3,17 +3,31 @@
 
 import type {
   Agent,
+  AgentLimits,
   AgentName,
   AgentStatus,
   DaemonEvent,
   EngineSnapshot,
+  LimitWindow,
   Project,
   Session,
   SessionKind,
   Settings
 } from './protocol'
 
-export type { Agent, AgentName, AgentStatus, DaemonEvent, EngineSnapshot, Project, Session, SessionKind, Settings }
+export type {
+  Agent,
+  AgentLimits,
+  AgentName,
+  AgentStatus,
+  DaemonEvent,
+  EngineSnapshot,
+  LimitWindow,
+  Project,
+  Session,
+  SessionKind,
+  Settings
+}
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: string; message: string }
 
@@ -29,6 +43,23 @@ export type Result<T> = { ok: true; value: T } | { ok: false; code: string; mess
  */
 export type PluginState = 'absent' | 'available' | 'installed' | 'needs-approval' | 'outdated' | 'active'
 export type PluginStates = Record<AgentName, PluginState>
+
+/**
+ * How the last reading of the limits of Codex went:
+ *
+ * - `unread`: there was none yet
+ * - `read`: `limits` is what came, maybe without any window
+ * - `off`: Codex or its plugin is not there, so it is not asked
+ * - `unavailable`: Codex refuses: no login, an API key, or a version without this
+ * - `failed`: it may work the next time, as when there is no network
+ */
+export type CodexLimitsStatus = 'unread' | 'read' | 'off' | 'unavailable' | 'failed'
+
+export interface CodexLimits {
+  status: CodexLimitsStatus
+  /** The last ones that came, which may be from before `status`. Null without any, and when `off`. */
+  limits: AgentLimits | null
+}
 
 /** What an attach will send before what is new. Offsets count from the start of the session. */
 export interface Replay {
@@ -97,6 +128,10 @@ export interface TermoApi {
   /** Also updates it. */
   installPlugin(agent: AgentName): Promise<Result<void>>
   removePlugin(agent: AgentName): Promise<Result<void>>
+  /** What is known now, without asking Codex. Those of Claude Code come from the engine. */
+  codexLimits(): Promise<Result<CodexLimits>>
+  /** Asks Codex, at most once a minute: sooner than that, it waits. The answer goes to `onCodexLimits`. */
+  refreshCodexLimits(): void
   /** The person is looking at the session. */
   seen(id: number): void
   resize(id: number, cols: number, rows: number): void
@@ -115,6 +150,8 @@ export interface TermoApi {
   onConnection(cb: (s: ConnectionStatus) => void): () => void
   /** The first notice from the plugin of an agent, since its state was last asked for. */
   onPluginActive(cb: (agent: AgentName) => void): () => void
+  /** After each time that Codex was asked. */
+  onCodexLimits(cb: (limits: CodexLimits) => void): () => void
   /** A click on a notification, even one from before the page was there. */
   onOpenSession(cb: (id: number) => void): () => void
 }
@@ -138,7 +175,9 @@ export const channels = {
   pluginStates: 'termo:plugin-states',
   installPlugin: 'termo:install-plugin',
   removePlugin: 'termo:remove-plugin',
+  codexLimits: 'termo:codex-limits',
   // Fire and forget.
+  refreshCodexLimits: 'termo:refresh-codex-limits',
   openedSession: 'termo:opened-session',
   seen: 'termo:seen',
   resize: 'termo:resize',
@@ -153,6 +192,7 @@ export const channels = {
   output: 'termo:output',
   connection: 'termo:connection',
   pluginActive: 'termo:plugin-active',
+  codexLimitsRead: 'termo:codex-limits-read',
   /** Without the id, which the page asks for: one that is loading would miss it. */
   openSession: 'termo:open-session'
 } as const

@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '../shared/protocol'
-import { type Agent, createAgentPlugins, PLUGIN_VERSION, pluginFiles, reportingAgent } from './agent-plugins'
+import { type Agent, createAgentPlugins, PLUGIN_VERSIONS, pluginFiles, reportingAgent } from './agent-plugins'
 import { isAlive, unix, until } from './test-support/engine'
 import { FAKE_AGENT } from './test-support/fake-agent'
 
@@ -57,7 +57,8 @@ describe('the files of the plugins', () => {
     ['claude', [...common, ...claudeOnly]],
     ['codex', common]
   ])('have exactly the planned hooks for %s', (agent, events) => {
-    const { hooks } = JSON.parse(pluginFiles(agent)['termo-status/hooks/hooks.json']!)
+    const { hooks, modules } = JSON.parse(pluginFiles(agent)['termo-status/hooks/hooks.json']!)
+    expect(modules).toEqual(agent === 'claude' ? ['./limits.js'] : undefined)
     expect(Object.keys(hooks)).toEqual(events)
     for (const event of events) {
       const command = `sh -c 'test -z "$TERMO_HOOK" || "$TERMO_HOOK" hook ${agent} 2>/dev/null || true'`
@@ -69,10 +70,10 @@ describe('the files of the plugins', () => {
   it('change only with the version, since Codex asks for a new approval', () => {
     const digest = (agent: Agent) => createHash('sha256').update(JSON.stringify(pluginFiles(agent))).digest('hex')
     // If this fails, everybody will have to approve the hooks again in `/hooks`.
-    // If that is intended, change PLUGIN_VERSION too, or nobody gets the update.
-    expect([PLUGIN_VERSION, digest('claude'), digest('codex')]).toEqual([
-      '1.0.0',
-      '7b9d1010516c12f6c658b87c9caab03546c6ae066d7f48beccac79b168339ffa',
+    // If that is intended, change the one in PLUGIN_VERSIONS too, or nobody gets the update.
+    expect([PLUGIN_VERSIONS, digest('claude'), digest('codex')]).toEqual([
+      { claude: '1.1.0', codex: '1.0.0' },
+      '783a169fb59b18f85540a23636de59524ea6dad71272ba4a1c3c235c05c82c10',
       'a80d315a1aff08f68cf2c8b1db760f1b7407e34aa391fbbf6e3d2aa6d1e1bd1b'
     ])
   })
@@ -253,7 +254,7 @@ describe.runIf(unix)('createAgentPlugins', () => {
   })
 
   it('leaves alone a plugin that is only in a project', async () => {
-    const list = [{ id: 'termo-status@termo', version: PLUGIN_VERSION, scope: 'project', enabled: true }]
+    const list = [{ id: 'termo-status@termo', version: PLUGIN_VERSIONS.claude, scope: 'project', enabled: true }]
     behave({ print: { 'plugin list --json': JSON.stringify(list) } })
     expect((await plugins().states()).claude).toBe('available')
   })
@@ -269,6 +270,70 @@ describe.runIf(unix)('createAgentPlugins', () => {
     // Asks, and never approves.
     expect(new Set(lines('requests'))).toEqual(new Set(['initialize', 'initialized', 'hooks/list']))
     expect(lines<number>('servers').filter(isAlive)).toEqual([])
+  })
+
+  describe('the limits of Codex', () => {
+    const window = (usedPercent: number, windowDurationMins: number | null, resetsAt: number | null) => ({
+      usedPercent,
+      windowDurationMins,
+      resetsAt
+    })
+    const answer = async (limits: unknown) => {
+      const agents = plugins()
+      await agents.install('codex')
+      behave({ limits })
+      return agents.codexLimits()
+    }
+
+    it('are what Codex answers, asked by a process of its own that ends', async () => {
+      const rateLimits = { limitId: 'codex', primary: window(25, 300, 1_800_000_000), secondary: window(40, 10080, null) }
+      expect(await answer({ result: { rateLimits, rateLimitsByLimitId: null } })).toEqual({
+        status: 'read',
+        windows: [
+          { kind: 'primary', minutes: 300, percentUsed: 25, resetsAt: 1_800_000_000_000 },
+          { kind: 'secondary', minutes: 10080, percentUsed: 40, resetsAt: null }
+        ]
+      })
+      expect(lines('requests')).toEqual(['initialize', 'initialized', 'account/rateLimits/read'])
+      expect(lines<number>('servers').filter(isAlive)).toEqual([])
+    })
+
+    it('are not available when Codex refuses, and otherwise failed', async () => {
+      const refused = [
+        'codex account authentication required to read rate limits',
+        'chatgpt authentication required to read rate limits',
+        'Invalid request: unknown variant `account/rateLimits/read`'
+      ]
+      for (const message of refused) {
+        expect(await answer({ error: { code: -32600, message } })).toEqual({ status: 'unavailable' })
+      }
+      expect(await answer({ error: { code: -32603, message: 'failed to fetch codex rate limits' } })).toEqual({
+        status: 'failed'
+      })
+      expect(await answer('exit')).toEqual({ status: 'failed' })
+    })
+
+    it('fail when the time is over, and nothing is left running', async () => {
+      const agents = plugins({ timeoutMs: 5000 })
+      await agents.install('codex')
+      behave({ limits: 'silent' })
+      expect(await agents.codexLimits()).toEqual({ status: 'failed' })
+      const servers = lines<number>('servers')
+      expect(servers).toHaveLength(1)
+      await until(() => !isAlive(servers[0]!), 'the server to end')
+    })
+
+    it('are not asked for without the plugin', async () => {
+      const agents = plugins()
+      expect(await agents.codexLimits()).toEqual({ status: 'off' })
+      await agents.install('codex')
+      setState('codex', { ...state('codex'), plugin: { ...state('codex').plugin, enabled: false } })
+      expect(await agents.codexLimits()).toEqual({ status: 'off' })
+      rmSync(join(home, 'bin', 'codex'))
+      expect(await agents.codexLimits()).toEqual({ status: 'off' })
+      expect(await plugins({ platform: 'win32' }).codexLimits()).toEqual({ status: 'off' })
+      expect(lines('servers')).toEqual([])
+    })
   })
 
   it('ends a Codex that does not tell about the hooks', async () => {

@@ -21,6 +21,26 @@ export interface Agent {
   detail: string | null
 }
 
+/** One of the periods in which an agent limits how much it can be used. */
+export interface LimitWindow {
+  /** How long it is, if known. */
+  minutes: number | null
+  /** The name that the agent gives it, such as `five_hour` or `primary`. */
+  kind: string
+  /** May pass 100. */
+  percentUsed: number
+  /** In milliseconds since the Unix epoch. */
+  resetsAt: number | null
+}
+
+export interface AgentLimits {
+  agent: AgentName
+  /** Only those that the plan has. */
+  windows: LimitWindow[]
+  /** In milliseconds since the Unix epoch. */
+  readAt: number
+}
+
 export interface Settings {
   /** Run Codex without the server that all the terminals share. */
   codexOwnProcess: boolean
@@ -59,6 +79,8 @@ export interface EngineSnapshot {
   sessions: Session[]
   /** An engine from before an update does not send it. */
   settings?: Settings
+  /** What the plugins told. Not of Codex, and not from an engine from before an update. */
+  limits?: AgentLimits[]
 }
 
 export type DaemonEvent =
@@ -72,6 +94,8 @@ export type DaemonEvent =
   /** After the `session.updated` with the same status. */
   | { event: 'session.attention'; data: { id: number; status: AgentStatus } }
   | { event: 'settings.updated'; data: Settings }
+  /** All of them. */
+  | { event: 'limits.updated'; data: { limits: AgentLimits[] } }
   /**
    * Only to a client attached to it that fell behind: the next output starts at
    * `offset`, with the modes that `prelude` sets.

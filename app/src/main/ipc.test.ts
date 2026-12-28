@@ -16,6 +16,7 @@ describe('ipc', () => {
   let clipboard: { readText(): Promise<string>; writeText(text: string): Promise<void> }
   let currentLink: { pid: number | undefined }
 
+  const limits = { status: 'failed', limits: null }
   const states = { claude: 'active', codex: 'absent' }
   const mainFrame = {}
   const webContents = { mainFrame }
@@ -57,6 +58,7 @@ describe('ipc', () => {
       link: currentLink as DaemonLink,
       notifications: { requestedSession: record('requestedSession', 7), opened: record('opened') },
       plugins: { states: record('states', states), install: record('install', ok), remove: record('remove', ok) },
+      codexLimits: { current: limits, refresh: record('refreshLimits') },
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
       shell: { openExternal: async (url: string) => void calls.push(['open', url]) },
@@ -173,6 +175,13 @@ describe('ipc', () => {
       ['remove', 'codex'],
       ['request', 'settings.set', { codexOwnProcess: false }]
     ])
+  })
+
+  it('gives the limits of Codex that are known, and asks for new ones', async () => {
+    expect(await invoke(channels.codexLimits)).toEqual({ ok: true, value: limits })
+    expect(calls).toEqual([])
+    invoke(channels.refreshCodexLimits)
+    expect(calls).toEqual([['refreshLimits']])
   })
 
   it('copies, pastes and keeps the layout', async () => {
