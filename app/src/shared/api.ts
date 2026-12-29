@@ -6,6 +6,7 @@ import type {
   AgentLimits,
   AgentName,
   AgentStatus,
+  Color,
   Container,
   ContainerUsage,
   DaemonEvent,
@@ -36,6 +37,7 @@ export type {
   AgentLimits,
   AgentName,
   AgentStatus,
+  Color,
   Container,
   ContainerUsage,
   DaemonEvent,
@@ -197,6 +199,8 @@ export interface TermoApi {
   setArea(change: AreaChange): Promise<Result<void>>
   createSession(p: { projectId: string; kind: OpenKind; cols: number; rows: number }): Promise<Result<Session>>
   renameSession(id: number, title: string): Promise<Result<Session>>
+  /** Null takes it away. Only for an engine that has colors. */
+  colorSession(id: number, color: Color | null): Promise<Result<Session>>
   closeSession(id: number): Promise<Result<void>>
   /** It does not start by itself. */
   addService(p: { projectId: string; name: string; command: string } & ServicePlace): Promise<Result<Service>>
@@ -293,6 +297,7 @@ export const channels = {
   setArea: 'termo:set-area',
   createSession: 'termo:create-session',
   renameSession: 'termo:rename-session',
+  colorSession: 'termo:color-session',
   closeSession: 'termo:close-session',
   addService: 'termo:add-service',
   updateService: 'termo:update-service',

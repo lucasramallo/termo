@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type MouseEvent, useEffect, useEffectEvent, useLayoutEffect, useRef } from 'react'
+import type { Color } from '../../../shared/api'
 import { useStoreContext } from '../state/store'
 import { Icon, type IconName } from './Icon'
 
@@ -20,6 +21,10 @@ export interface MenuItem {
   id?: string
   label: string
   icon?: IconName
+  /** A mark in the place of the icon. */
+  swatch?: Color | null
+  /** The keys that do the same, only to be seen. */
+  keys?: string
   /** Shown as a number, and heard as the label. */
   count?: { value: number; label: string }
   /** In a list to choose one from: if it is the one chosen. */
@@ -137,7 +142,7 @@ export function Menu({ className, label, title, anchor, items, end, onClose }: P
     }
   })
   const row = (item: MenuItem) => {
-    const { id, label, icon, count, checked, side } = item
+    const { id, label, icon, swatch, keys, count, checked, side } = item
     return (
       <div key={id ?? label} className="menu-row" role="none">
         <button
@@ -149,7 +154,13 @@ export function Menu({ className, label, title, anchor, items, end, onClose }: P
           {...button(item)}
         >
           {icon && <Icon name={icon} size={14} />}
+          {swatch !== undefined && <span className="mark" data-color={swatch ?? undefined} />}
           <span className="name">{label}</span>
+          {keys && (
+            <span className="menu-keys" aria-hidden="true">
+              {keys}
+            </span>
+          )}
           {count && <span className="menu-count">{count.value}</span>}
         </button>
         {side && (

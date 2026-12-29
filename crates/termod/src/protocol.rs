@@ -169,6 +169,18 @@ pub enum SessionKind {
     Logs,
 }
 
+/// What the person tells a session or a service apart by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
 /// A command of a project, whether it is running or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +195,8 @@ pub struct Service {
     /// Where it takes connections once it is ready, if it does.
     #[serde(default)]
     pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
 }
 
 /// What starts and stops together.
@@ -494,6 +508,10 @@ pub struct Session {
     /// ended well by itself. One that exited without this has failed.
     #[serde(default)]
     pub stopped: bool,
+    /// The one of a service is kept with it. Sent even without one: it tells
+    /// the window that there are colors.
+    #[serde(default)]
+    pub color: Option<Color>,
 }
 
 /// One of the periods in which an agent limits how much it can be used.
@@ -669,6 +687,7 @@ mod tests {
             service_id: None,
             stopping: false,
             stopped: false,
+            color: None,
         };
         assert_eq!(
             serde_json::to_value(session).unwrap(),
@@ -676,7 +695,7 @@ mod tests {
                 "id": 1, "projectId": "p", "kind": "claude", "title": "t", "cwd": "/",
                 "status": "running", "exitCode": null, "cols": 80, "rows": 24, "createdAt": 5,
                 "agent": {"name": "codex", "status": "needs", "since": 7, "detail": null},
-                "unread": true, "serviceId": null, "stopping": false, "stopped": false
+                "unread": true, "serviceId": null, "stopping": false, "stopped": false, "color": null
             })
         );
     }

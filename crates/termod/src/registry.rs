@@ -37,7 +37,7 @@ use crate::handoff::{self, Writer};
 use crate::process::{Identity, Processes};
 use crate::program::{CAN_REPLACE, Program};
 use crate::protocol::{
-    Agent, AgentLimits, AgentName, AgentStatus, Project, Service, Session, SessionKind,
+    Agent, AgentLimits, AgentName, AgentStatus, Color, Project, Service, Session, SessionKind,
     SessionStatus, Settings,
 };
 #[cfg(unix)]
@@ -904,6 +904,14 @@ struct RenameSession {
 }
 
 #[derive(Deserialize)]
+struct ColorSession {
+    id: u32,
+    /// `null` takes it away. It has to be said.
+    #[serde(deserialize_with = "Option::deserialize")]
+    color: Option<Color>,
+}
+
+#[derive(Deserialize)]
 struct ResizeSession {
     id: u32,
     cols: u16,
@@ -1071,6 +1079,7 @@ impl Registry {
             "project.remove" => self.remove_project(&reply, params).await,
             "session.create" => self.create_session(&reply, params).await,
             "session.rename" => self.rename_session(&reply, params),
+            "session.color" => self.color_session(&reply, params).await,
             "session.close" => self.close_session(&reply, params),
             "session.resize" => self.resize_session(&reply, params),
             "session.attach" => self.attach_session(&reply, params),
@@ -1443,6 +1452,7 @@ impl Registry {
                 command,
                 folder,
                 port,
+                color: None,
             };
             let mut services = state.services.clone();
             services.push(service.clone());
@@ -1712,6 +1722,7 @@ impl Registry {
             service_id: Some(id.clone()),
             stopping: false,
             stopped: false,
+            color: service.color,
         };
         self.insert_session(&mut state, info.clone(), pty, key, process);
         if is_old {
@@ -2013,6 +2024,7 @@ impl Registry {
             service_id: None,
             stopping: false,
             stopped: false,
+            color: None,
         };
         self.insert_session(&mut state, info.clone(), pty, key, process);
         reply.ok(info);
@@ -2533,6 +2545,43 @@ impl Registry {
             return Err(invalid("O título é o nome do contêiner."));
         }
         entry.info.title = title.into();
+        let info = entry.info.clone();
+        state.update_session(&info);
+        reply.ok(info);
+        Ok(())
+    }
+
+    /// The color of the session of a service is the one of the service, so that
+    /// the next one has it too.
+    async fn color_session(self: &Arc<Self>, reply: &Reply<'_>, params: Value) -> Result<()> {
+        let ColorSession { id, color } = parse(params)?;
+        let _saving = self.saving.lock().await;
+        let services = {
+            let mut state = lock(&self.state);
+            let info = &state.entry(id)?.info;
+            if info.kind == SessionKind::Logs {
+                return Err(invalid("Os logs de um contêiner não têm cor."));
+            }
+            info.service_id.clone().map(|service| {
+                let mut services = state.services.clone();
+                for each in services.iter_mut().filter(|each| each.id == service) {
+                    each.color = color;
+                }
+                services
+            })
+        };
+        if let Some(services) = &services {
+            self.save_services(services.clone()).await?;
+        }
+
+        let mut state = lock(&self.state);
+        if let Some(services) = services {
+            state.services = services;
+            state.broadcast_services();
+        }
+        // It may have been closed while the services were saved.
+        let entry = state.entry(id)?;
+        entry.info.color = color;
         let info = entry.info.clone();
         state.update_session(&info);
         reply.ok(info);

@@ -3,7 +3,17 @@
 
 import type { BrowserWindow, Clipboard, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron'
 import { channels, type PluginName, type Result, type ServicePlace } from '../shared/api'
-import type { Container, Environment, EnvironmentItem, OpenKind, Project, Service, Settings } from '../shared/protocol'
+import {
+  COLORS,
+  type Color,
+  type Container,
+  type Environment,
+  type EnvironmentItem,
+  type OpenKind,
+  type Project,
+  type Service,
+  type Settings
+} from '../shared/protocol'
 import type { AgentActivation } from './agent-activation'
 import type { CodexLimitsReader } from './codex-limits'
 import { connectionLost } from './daemon-client'
@@ -35,6 +45,7 @@ const isId = (value: unknown) => isInteger(value, 0, 0xffff_ffff)
 const isSize = (value: unknown) => isInteger(value, 1, 0xffff)
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isKind = (value: unknown): value is OpenKind => value === 'shell' || value === 'claude' || value === 'codex'
+const isColor = (value: unknown) => value === null || COLORS.includes(value as Color)
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(isString)
 /** Where a service runs and its port, without what was left out. Undefined if they make no sense. */
 function placeOf({ folder, port }: Record<string, unknown>): ServicePlace | undefined {
@@ -117,6 +128,9 @@ export function registerIpc(deps: IpcDependencies): void {
   })
   handle(channels.renameSession, invalid, (id, title) =>
     isId(id) && isString(title) ? link.request('session.rename', { id, title }) : invalid
+  )
+  handle(channels.colorSession, invalid, (id, color) =>
+    isId(id) && isColor(color) ? link.request('session.color', { id, color }) : invalid
   )
   handle(channels.closeSession, invalid, (id) => (isId(id) ? voided(link.request('session.close', { id })) : invalid))
   handle(channels.addService, invalid, (params) => {

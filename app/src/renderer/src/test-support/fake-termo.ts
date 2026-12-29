@@ -6,6 +6,7 @@ import type {
   Agent,
   AgentLimits,
   AgentName,
+  Color,
   AgentStatus,
   AreaChange,
   CodexLimits,
@@ -316,6 +317,10 @@ export class FakeTermo implements TermoApi {
 
   renameSession(id: number, title: string) {
     return this.answer('renameSession', [id, title], () => this.update(id, { title }))
+  }
+
+  colorSession(id: number, color: Color | null) {
+    return this.answer('colorSession', [id, color], () => this.update(id, { color }))
   }
 
   closeSession(id: number) {

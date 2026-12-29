@@ -1,6 +1,7 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react'
-import type { Project, Session } from '../../../shared/api'
-import { exitLabel, folderHint, kindNames, kinds, percentLabel, sessionNotes, shownKind, waitingLabel } from '../labels'
+import { type Project, type Session } from '../../../shared/api'
+import { COLORS } from '../../../shared/protocol'
+import { colorNames, exitLabel, folderHint, kindNames, kinds, percentLabel, sessionNotes, shownKind, waitingLabel } from '../labels'
 import { knowsAreas, listAreas } from '../state/areas'
 import { showsUnread, waitingCount } from '../state/attention'
 import { highestLimit, useLimitsClock } from '../state/limits'
@@ -283,6 +284,8 @@ function SessionItem({ session }: { session: Session }) {
   const current =
     showsPanes(state) && currentProject(state)?.id === session.projectId && focusedPane(state) === id
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
+  /** The list of colors, which takes the place of the menu. */
+  const [colors, setColors] = useState<MenuAnchor | null>(null)
   const button = useRef<HTMLButtonElement>(null)
   const refocus = useRef(false)
   const exited = status === 'exited'
@@ -297,9 +300,13 @@ function SessionItem({ session }: { session: Session }) {
     refocus.current = false
   }, [rename.editing])
 
+  // None with an engine that would not keep it.
+  const colorEntry = (anchor: MenuAnchor): MenuItem[] =>
+    session.color === undefined ? [] : [{ label: 'Cor…', run: () => setColors(anchor) }]
+
   if (rename.editing) {
     return (
-      <li className="row session">
+      <li className="row session" data-color={session.color ?? undefined}>
         <Icon name={kind} size={13} />
         <RenameField
           title={title}
@@ -317,6 +324,7 @@ function SessionItem({ session }: { session: Session }) {
       className="row session"
       data-exited={exited || undefined}
       data-status={calls}
+      data-color={session.color ?? undefined}
       onContextMenu={(event) => setMenu(anchorOf(event, button.current!))}
     >
       <button
@@ -337,6 +345,14 @@ function SessionItem({ session }: { session: Session }) {
         {service && <StatusGlyph status={service} size={13} />}
       </button>
       <button
+        className="icon-button reveal rename-button"
+        aria-label={`${service ? 'Editar' : 'Renomear'} ${title}`}
+        title={service ? 'Editar serviço' : 'Renomear sessão'}
+        onClick={rename.start}
+      >
+        <Icon name="pencil" size={12} />
+      </button>
+      <button
         className="icon-button reveal"
         aria-label={`${exited ? 'Fechar' : 'Encerrar'} ${title}`}
         {...hintProps(exited ? 'Fechar sessão' : 'Encerrar sessão', current ? 'close-session' : undefined, platform)}
@@ -345,14 +361,34 @@ function SessionItem({ session }: { session: Session }) {
         <Icon name="close" size={12} />
       </button>
       {menu && session.serviceId != null && (
-        <ServiceMenu id={session.serviceId} session={session} anchor={menu} onClose={() => setMenu(null)} />
+        <ServiceMenu
+          id={session.serviceId}
+          session={session}
+          anchor={menu}
+          extra={colorEntry(menu)}
+          onClose={() => setMenu(null)}
+        />
       )}
       {menu && session.serviceId == null && (
         <Menu
           label={`Ações de ${title}`}
           anchor={menu}
-          items={[{ label: 'Renomear', run: rename.start }]}
+          items={[{ label: 'Renomear', run: rename.start }, ...colorEntry(menu)]}
           onClose={() => setMenu(null)}
+        />
+      )}
+      {colors && (
+        <Menu
+          label={`Cor de ${title}`}
+          title="Cor"
+          anchor={colors}
+          items={[null, ...COLORS].map((color) => ({
+            label: color ? colorNames[color] : 'Sem cor',
+            swatch: color,
+            checked: color === session.color,
+            run: () => void actions.colorSession(id, color)
+          }))}
+          onClose={() => setColors(null)}
         />
       )}
     </li>
@@ -363,16 +399,19 @@ interface ServiceMenuProps {
   id: string
   session: Session
   anchor: MenuAnchor
+  /** After what is of the service. */
+  extra: MenuItem[]
   onClose: () => void
 }
 
-function ServiceMenu({ id, session, anchor, onClose }: ServiceMenuProps) {
+function ServiceMenu({ id, session, anchor, extra, onClose }: ServiceMenuProps) {
   const { actions } = useStoreContext()
   const { toggle, restart } = useServiceControls(id, session)
   const items: MenuItem[] = [
     { id: 'toggle', label: toggle.label, run: toggle.run },
     ...(restart ? [{ label: restart.label, run: restart.run }] : []),
-    { label: 'Editar', run: () => actions.openService(id) }
+    { label: 'Editar', run: () => actions.openService(id) },
+    ...extra
   ]
   return (
     <Menu

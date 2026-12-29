@@ -579,6 +579,7 @@ impl Registry {
             service_id: None,
             stopping: false,
             stopped: false,
+            color: None,
         };
         self.insert_session(&mut state, info.clone(), pty, key, process);
         if state.clients.contains_key(&reply.client.id) {

@@ -117,6 +117,8 @@ describe('ipc', () => {
     [channels.createSession, [{ projectId: 'p', kind: 'vim', cols: 80, rows: 24 }]],
     [channels.createSession, [{ projectId: 'p', kind: 'shell', cols: 0, rows: 24 }]],
     [channels.renameSession, [1, 2]],
+    [channels.colorSession, [1, '#fff']],
+    [channels.colorSession, [1]],
     [channels.closeSession, ['1']],
     [channels.attach, [-1]],
     [channels.setSettings, [null]],

@@ -530,6 +530,7 @@ impl Registry {
                 command: new.command,
                 folder: new.folder,
                 port: new.port,
+                color: None,
             };
             let mut services = state.services.clone();
             services.push(service.clone());

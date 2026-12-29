@@ -369,6 +369,32 @@ fn a_service_and_its_session_have_the_same_name() {
     assert_eq!(wait_end(&mut client, next)["exitCode"], 0);
 }
 
+#[test]
+fn the_color_of_a_service_is_kept_with_it() {
+    let (sandbox, mut engine, mut client, project) = setup();
+    let (service, id) = run(&mut client, &project, "sleep 1000");
+    client.events.clear();
+    let session = client.ok("session.color", json!({"id": id, "color": "green"}));
+    assert_eq!(session["color"], "green");
+    assert_eq!(
+        client.event("services.updated")["services"][0]["color"],
+        "green"
+    );
+    // The next session of it has it too.
+    let next = number(&client.ok("service.restart", sized(&service)));
+    let state = client.ok("state", json!({}));
+    let sessions = state["sessions"].as_array().unwrap();
+    let again = sessions.iter().find(|session| session["id"] == next);
+    assert_eq!(again.unwrap()["color"], "green");
+    drop(client);
+    engine.signal("-TERM");
+    engine.wait();
+
+    let _engine = sandbox.start();
+    let state = sandbox.client().ok("state", json!({}));
+    assert_eq!(state["services"][0]["color"], "green");
+}
+
 // Stopping
 
 #[test]

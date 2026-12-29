@@ -52,6 +52,10 @@ export interface Settings {
   autoServices?: boolean
 }
 
+/** What the person tells a session or a service apart by. */
+export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'] as const
+export type Color = (typeof COLORS)[number]
+
 export interface Project {
   id: string
   name: string
@@ -62,6 +66,8 @@ export interface Project {
 }
 
 export interface Session {
+  /** Null without one. An engine from before there were colors does not send it. */
+  color?: Color | null
   id: number
   projectId: string
   kind: SessionKind
@@ -95,6 +101,7 @@ export interface Service {
   folder?: string
   /** Where it takes connections once it is ready. Null if it does not. */
   port?: number | null
+  color?: Color | null
 }
 
 /** Services and containers, of any project, that start and stop together. */

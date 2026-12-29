@@ -396,6 +396,7 @@ impl State {
                     command: command.into(),
                     folder,
                     port,
+                    color: None,
                 };
                 built.services.push(service.clone());
                 (service, Change::New, None)

@@ -905,7 +905,7 @@ fn sessions_are_created_with_the_documented_fields() {
                 "id": id, "projectId": project, "kind": kind, "title": title,
                 "cwd": sandbox.path("work"), "status": "running", "exitCode": null,
                 "cols": 90, "rows": 25, "createdAt": null, "agent": null, "unread": false,
-                "serviceId": null, "stopping": false, "stopped": false
+                "serviceId": null, "stopping": false, "stopped": false, "color": null
             })
         );
     }
@@ -982,6 +982,24 @@ fn sessions_are_renamed_and_resized() {
         client.err("session.resize", json!({"id": id, "cols": 0, "rows": 30})),
         "invalid_params"
     );
+}
+
+#[test]
+fn sessions_are_colored() {
+    let (_sandbox, _engine, mut client, project) = setup();
+    let id = client.create(&project, "shell");
+    for color in [json!("purple"), json!(null)] {
+        let session = client.ok("session.color", json!({"id": id, "color": color}));
+        assert_eq!(session["color"], color);
+        assert_eq!(client.event("session.updated"), session);
+    }
+    for params in [
+        json!({"id": id}),
+        json!({"id": id, "color": "#fff"}),
+        json!({"id": id, "color": 1}),
+    ] {
+        assert_eq!(client.err("session.color", params), "invalid_params");
+    }
 }
 
 #[test]

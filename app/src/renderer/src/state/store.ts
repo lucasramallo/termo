@@ -3,6 +3,7 @@
 
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type {
+  Color,
   AgentLimits,
   AgentName,
   AgentStatus,
@@ -1567,6 +1568,10 @@ export function createStore(api: TermoApi) {
 
     async renameSession(id: number, title: string): Promise<void> {
       await ask(api.renameSession(id, title))
+    },
+
+    async colorSession(id: number, color: Color | null): Promise<void> {
+      await ask(api.colorSession(id, color))
     },
 
     /** Its pane has the field for the name. */

@@ -36,6 +36,7 @@ const api: TermoApi = {
   setArea: (change) => ipcRenderer.invoke(channels.setArea, change),
   createSession: (params) => ipcRenderer.invoke(channels.createSession, params),
   renameSession: (id, title) => ipcRenderer.invoke(channels.renameSession, id, title),
+  colorSession: (id, color) => ipcRenderer.invoke(channels.colorSession, id, color),
   closeSession: (id) => ipcRenderer.invoke(channels.closeSession, id),
   addService: (params) => ipcRenderer.invoke(channels.addService, params),
   updateService: (params) => ipcRenderer.invoke(channels.updateService, params),

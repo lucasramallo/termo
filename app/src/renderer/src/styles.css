@@ -468,6 +468,11 @@ button.area-name:is(:hover, [aria-expanded='true']) {
 .pane-bar:focus-within .pane-actions {
   opacity: 1;
 }
+/* It takes room from the name only while it is in sight. */
+.session:not(:hover, :focus-within) > .rename-button {
+  width: 0;
+  overflow: hidden;
+}
 .sessions {
   display: flex;
   flex-direction: column;
@@ -525,6 +530,60 @@ button.area-name:is(:hover, [aria-expanded='true']) {
 }
 .rename:focus-visible {
   outline: 0;
+}
+
+/* The color that the person gave to a session or a service. */
+[data-color='red'] {
+  --mark: #f2777a;
+}
+[data-color='orange'] {
+  --mark: #f5964f;
+}
+[data-color='yellow'] {
+  --mark: #e8d06a;
+}
+[data-color='green'] {
+  --mark: #7ccf8a;
+}
+[data-color='blue'] {
+  --mark: #6aa8f7;
+}
+[data-color='purple'] {
+  --mark: #b794f6;
+}
+.session[data-color] {
+  position: relative;
+}
+.session[data-color]::before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  left: 2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--mark);
+}
+.session[data-color] .icon:first-child {
+  color: var(--mark);
+}
+.mark {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--line-focused);
+  border-radius: 4px;
+}
+.mark[data-color] {
+  border-color: transparent;
+  background: var(--mark);
+}
+.menu-keys {
+  margin-left: auto;
+  padding-left: 14px;
+  color: var(--ink-4);
+  font-size: 12px;
+  font-weight: 400;
 }
 
 /* Menus. Fixed, so that the side bar does not cut them, and above what xterm.js

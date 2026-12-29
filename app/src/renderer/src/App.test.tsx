@@ -298,6 +298,28 @@ describe('App', () => {
     const field = () => screen.queryByRole('textbox', { name: 'Nome da sessão' })
     const terminalOf = (name: RegExp) => screen.getByRole('region', { name }).querySelector('textarea')
 
+    it('gives a session a color, and takes it away', async () => {
+      await openWithSessions()
+      await act(async () => termo.update(2, { color: null }))
+      const row = () => inSidebar(/^testes/).closest('li')!
+      for (const [name, color] of [
+        ['Roxo', 'purple'],
+        ['Sem cor', null]
+      ] as const) {
+        await rightClick(inSidebar(/^testes/))
+        await user.click(item('Cor…'))
+        await user.click(screen.getByRole('menuitemradio', { name }))
+        expect(termo.called('colorSession').at(-1)).toEqual([2, color])
+        expect(row().getAttribute('data-color')).toBe(color)
+      }
+    })
+
+    it('renames with the button of the row', async () => {
+      await openWithSessions()
+      await user.click(inSidebar('Renomear testes'))
+      expect(document.activeElement).toBe(field())
+    })
+
     it('renames with a right click, only the session clicked', async () => {
       await openWithSessions()
       await rightClick(inSidebar(/^testes/))

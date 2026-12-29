@@ -1,6 +1,7 @@
 // Names shown for projects and sessions.
 
-import type { AgentStatus, OpenKind, Project, RequestChange, RequestedItem, ServiceRequest, Session, SessionKind } from '../../shared/api'
+import type {
+  Color, AgentStatus, OpenKind, Project, RequestChange, RequestedItem, ServiceRequest, Session, SessionKind } from '../../shared/api'
 import type { ContainerStatus } from './state/containers'
 import type { EnvironmentState, ItemStatus, ItemView } from './state/environments'
 import { type ServiceStatus, serviceStatus } from './state/services'
@@ -211,4 +212,13 @@ export function elapsed(since: number, now: number): string {
 export function updateQuestion(running: number): string {
   if (running === 1) return 'Atualizar encerra 1 sessão em andamento. Ela não pode ser recuperada.'
   return `Atualizar encerra ${running} sessões em andamento. Elas não podem ser recuperadas.`
+}
+
+export const colorNames: Record<Color, string> = {
+  red: 'Vermelho',
+  orange: 'Laranja',
+  yellow: 'Amarelo',
+  green: 'Verde',
+  blue: 'Azul',
+  purple: 'Roxo'
 }
