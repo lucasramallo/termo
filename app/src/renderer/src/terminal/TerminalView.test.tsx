@@ -66,6 +66,57 @@ describe('terminals', () => {
       ...more
     })
 
+  describe('menu', () => {
+    const rightClick = (index = 0) => {
+      fireEvent.contextMenu(terminal(index).textarea!, { button: 2, clientX: 20, clientY: 30 })
+    }
+    const items = () => screen.queryAllByRole('menuitem').map((item) => item.querySelector('.name')!.textContent)
+    const choose = (name: RegExp) => user.click(screen.getByRole('menuitem', { name }))
+
+    it('copies the selection, as it is or without what the agent added', async () => {
+      await open()
+      terminal().selection = '● Done.  \n  Bye.'
+      rightClick()
+      expect(items()).toEqual(['Copiar', 'Copiar limpo', 'Colar', 'Selecionar tudo'])
+      await choose(/^Copiar limpo/)
+      expect(termo.called('copy')).toEqual([['Done.\nBye.']])
+      expect(terminalHasFocus()).toBe(true)
+      rightClick()
+      await choose(/^Copiar$/)
+      expect(termo.called('copy')[1]).toEqual(['● Done.  \n  Bye.'])
+      expect(screen.queryByRole('menu')).toBeNull()
+    })
+
+    it('offers only what there is to do', async () => {
+      await open()
+      rightClick()
+      expect(items()).toEqual(['Colar', 'Selecionar tudo'])
+      await user.keyboard('{Escape}')
+      terminal().selection = 'npm test'
+      rightClick()
+      expect(items()).toEqual(['Copiar', 'Colar', 'Selecionar tudo'])
+    })
+
+    it('pastes', async () => {
+      await open()
+      termo.clipboard = 'echo hi'
+      rightClick()
+      await choose(/^Colar/)
+      await waitFor(() => expect(terminal().pasted).toEqual(['echo hi']))
+    })
+
+    it('keeps the right button from a program that follows the mouse', async () => {
+      await open()
+      const reached = vi.fn()
+      terminal().textarea!.addEventListener('mousedown', reached)
+      fireEvent.mouseDown(terminal().textarea!, { button: 2 })
+      terminal().modes.mouseTrackingMode = 'vt200'
+      fireEvent.mouseDown(terminal().textarea!, { button: 2 })
+      fireEvent.mouseDown(terminal().textarea!, { button: 0 })
+      expect(reached).toHaveBeenCalledTimes(2)
+    })
+  })
+
   describe('attaching', () => {
     it('attaches each pane once, after telling its size, even in StrictMode', async () => {
       await open()

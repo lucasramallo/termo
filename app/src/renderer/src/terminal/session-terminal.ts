@@ -8,6 +8,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
 import type { SessionKind, TermoApi } from '../../../shared/api'
 import { keysOf } from '../state/shortcuts'
+import { cleanCopy } from './clean-copy'
 import { keymap } from './keymap'
 import { OutputStream } from './output-stream'
 import { PtySize } from './pty-size'
@@ -39,6 +40,22 @@ export interface SessionTerminalOptions {
   onError: (message: string) => void
   /** It could not attach, for this reason. */
   onRefused: (message: string) => void
+  /** The person asked for the menu, at the cursor. */
+  onMenu: (menu: TerminalMenu) => void
+}
+
+/** What can be done where the menu was asked for, with what was there then. */
+export interface TerminalMenu {
+  /** The terminal, which had the focus and takes it back. */
+  opener: HTMLElement
+  left: number
+  top: number
+  /** Empty without a selection. */
+  selection: string
+  /** The selection without what an agent adds to what it says. */
+  cleaned: string
+  link: string | null
+  canPaste: boolean
 }
 
 let fonts: Promise<unknown> | undefined
@@ -77,6 +94,8 @@ export class SessionTerminal {
   private disposed = false
   /** Typed during the attach and its history, until the program can take it. */
   private held = ''
+  /** Under the mouse. */
+  private link: string | null = null
 
   constructor(options: SessionTerminalOptions) {
     this.options = options
@@ -85,9 +104,13 @@ export class SessionTerminal {
       if (api.platform === 'darwin' ? event.metaKey : event.ctrlKey) api.openLink(url)
     }
     const hover = (_: MouseEvent, url: string) => {
+      this.link = url
       options.container.title = `${url}\n${keysOf('open-link', api.platform)} para abrir`
     }
-    const leave = () => options.container.removeAttribute('title')
+    const leave = () => {
+      this.link = null
+      options.container.removeAttribute('title')
+    }
 
     const terminal = new Terminal({
       ...appearance,
@@ -145,6 +168,8 @@ export class SessionTerminal {
     })
     // Before xterm.js, so that every way of pasting has the same limit.
     options.container.addEventListener('paste', this.handlePaste, true)
+    options.container.addEventListener('mousedown', this.handleMouseDown, true)
+    options.container.addEventListener('contextmenu', this.handleContextMenu)
 
     void this.open()
   }
@@ -174,6 +199,8 @@ export class SessionTerminal {
     clearTimeout(this.fitTimer)
     this.observer.disconnect()
     this.options.container.removeEventListener('paste', this.handlePaste, true)
+    this.options.container.removeEventListener('mousedown', this.handleMouseDown, true)
+    this.options.container.removeEventListener('contextmenu', this.handleContextMenu)
     this.size.dispose()
     this.stream.dispose()
     if (this.stopOutput) {
@@ -182,6 +209,15 @@ export class SessionTerminal {
     }
     this.releaseWebgl()
     this.terminal.dispose()
+  }
+
+  selectAll(): void {
+    this.terminal.selectAll()
+  }
+
+  /** What the clipboard has. */
+  pasteClipboard(): void {
+    void this.options.api.paste().then((text) => this.paste(text))
   }
 
   private async open(): Promise<void> {
@@ -317,8 +353,32 @@ export class SessionTerminal {
       this.hold('\x1b\r')
       this.terminal.input('\x1b\r')
     }
-    if (action.type === 'paste' && !event.repeat) void api.paste().then((text) => this.paste(text))
+    if (action.type === 'paste' && !event.repeat) this.pasteClipboard()
     return false
+  }
+
+  /** A program that follows the mouse would take the right button, and the selection with it. */
+  private readonly handleMouseDown = (event: MouseEvent): void => {
+    if (event.button !== 2 || this.terminal.modes.mouseTrackingMode === 'none') return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  private readonly handleContextMenu = (event: MouseEvent): void => {
+    event.preventDefault()
+    const { textarea, cols } = this.terminal
+    if (!textarea) return
+    const selection = this.terminal.getSelection()
+    const column = this.terminal.getSelectionPosition()?.start.x ?? 0
+    this.options.onMenu({
+      opener: textarea,
+      left: event.clientX,
+      top: event.clientY,
+      selection,
+      cleaned: selection === '' ? '' : cleanCopy(selection, column, cols),
+      link: this.link,
+      canPaste: !this.options.readOnly && !this.exited
+    })
   }
 
   private readonly handlePaste = (event: ClipboardEvent): void => {

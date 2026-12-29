@@ -1,8 +1,10 @@
 import '@xterm/xterm/css/xterm.css'
-import { memo, useEffect, useEffectEvent, useRef } from 'react'
+import { memo, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { Session } from '../../../shared/api'
+import { Menu, type MenuItem } from '../components/Menu'
+import { keysOf, type ShortcutId } from '../state/shortcuts'
 import { useSelector, useStoreContext } from '../state/store'
-import { SessionTerminal } from './session-terminal'
+import { SessionTerminal, type TerminalMenu } from './session-terminal'
 
 interface Props {
   session: Session
@@ -23,6 +25,7 @@ export const TerminalView = memo(function TerminalView({ session, focused, log =
   const terminal = useRef<SessionTerminal>(null)
   const ofContainer = kind === 'logs'
   const seenRequest = useRef(focusRequest)
+  const [menu, setMenu] = useState<TerminalMenu | null>(null)
 
   const takeFocus = useEffectEvent((requested: boolean) => {
     if (!focused || getState().dialog) return
@@ -45,6 +48,7 @@ export const TerminalView = memo(function TerminalView({ session, focused, log =
       claimUnseen: () => claimUnseen(id),
       onOpen: () => takeFocus(false),
       onError: actions.notify,
+      onMenu: setMenu,
       // Another one takes its place.
       onRefused: ofContainer ? () => actions.loseLog(id) : actions.notify
     })
@@ -67,5 +71,40 @@ export const TerminalView = memo(function TerminalView({ session, focused, log =
     wasUpdating.current = updating
   }, [updating])
 
-  return <div className="terminal-view" ref={container} />
+  const keys = (id: ShortcutId) => keysOf(id, api.platform)
+  const items = (): MenuItem[] => {
+    const { selection, cleaned, link, canPaste } = menu!
+    return [
+      ...(selection === ''
+        ? []
+        : [
+            { label: 'Copiar', keys: keys('copy'), run: () => api.copy(selection) },
+            ...(cleaned === '' || cleaned === selection
+              ? []
+              : [{ label: 'Copiar limpo', run: () => api.copy(cleaned) }])
+          ]),
+      ...(link === null
+        ? []
+        : [
+            { label: 'Abrir link', run: () => api.openLink(link) },
+            { label: 'Copiar link', run: () => api.copy(link) }
+          ]),
+      ...(canPaste ? [{ label: 'Colar', keys: keys('paste'), run: () => terminal.current?.pasteClipboard() }] : []),
+      { label: 'Selecionar tudo', run: () => terminal.current?.selectAll() }
+    ]
+  }
+
+  return (
+    <>
+      <div className="terminal-view" ref={container} />
+      {menu && (
+        <Menu
+          label="Ações do terminal"
+          anchor={{ opener: menu.opener, left: menu.left, top: menu.top, bottom: menu.top }}
+          items={items()}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
+  )
 })

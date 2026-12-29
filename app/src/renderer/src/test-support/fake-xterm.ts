@@ -12,7 +12,9 @@ export class FakeTerminal {
   textarea: HTMLTextAreaElement | undefined
   selection = ''
   readonly unicode = { activeVersion: '6' }
-  readonly modes = { sendFocusMode: false }
+  readonly modes = { sendFocusMode: false, mouseTrackingMode: 'none' }
+  /** Where the selection starts. */
+  selectionColumn = 0
   readonly pasted: string[] = []
   /** Everything written, processed or not. */
   written = ''
@@ -112,6 +114,14 @@ export class FakeTerminal {
 
   getSelection(): string {
     return this.selection
+  }
+
+  getSelectionPosition() {
+    return this.hasSelection() ? { start: { x: this.selectionColumn, y: 0 } } : undefined
+  }
+
+  selectAll(): void {
+    this.selection = this.written
   }
 
   focus(): void {
