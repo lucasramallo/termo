@@ -2,7 +2,7 @@
 
 Terminal de desktop para trabalhar com agents de código: projetos na lateral, até quatro painéis com terminal, Claude Code ou Codex, e sessões que continuam vivas quando a janela fecha. A janela é feita com Electron, React e xterm.js; o motor, `termod`, é escrito em Rust.
 
-![Termo com quatro painéis de um projeto: dois do Claude Code, um do Codex e um terminal, cada agent com o seu status](docs/assets/termo.png)
+![Demonstração do Termo: um projeto é adicionado, um agent pede para subir banco, API e web, a pessoa autoriza, acompanha no Monitor e responde a quem espera](docs/assets/demo.webp)
 
 ## Destaques
 
@@ -10,6 +10,8 @@ Terminal de desktop para trabalhar com agents de código: projetos na lateral, a
 - **[Status dos agents](#status-dos-agents):** veja quem precisa de você, quem trabalha e quem terminou.
 - **[Sessões que continuam vivas](#sessões):** fechar a janela não encerra nada.
 - **[Serviços](#serviços), [ambientes](#ambientes) e [limites](#limites-dos-agents):** porta, CPU, memória, logs e o uso do seu plano. Se você quiser, os agents [criam os serviços](#serviços-automáticos) com a sua autorização.
+
+![Termo com quatro painéis de um projeto: dois do Claude Code, um do Codex e um terminal, cada agent com o seu status](docs/assets/termo.png)
 
 A tela **Agora** reúne o que espera por você em todos os projetos:
 
