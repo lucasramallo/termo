@@ -249,6 +249,18 @@ const panesOf = (layout: Layout): number[] => layout.panes[layout.projectId ?? '
 /** The ones of the area on screen, or all of them. */
 export const shownProjects = ({ projects, layout }: State): Project[] => inArea(projects, layout.area)
 
+const orderKey = ({ serviceId, createdAt }: Session): string => serviceId ?? String(createdAt)
+
+/** As the person put them. The ones that were never moved come after, as they were created. */
+export function sessionsOf({ sessions, layout }: State, projectId: string | null): Session[] {
+  const order = layout.order?.[projectId ?? ''] ?? []
+  const rank = (session: Session) => {
+    const at = order.indexOf(orderKey(session))
+    return at === -1 ? order.length : at
+  }
+  return sessions.filter((session) => session.projectId === projectId).sort((a, b) => rank(a) - rank(b))
+}
+
 /** Sessions in the grid of the current project, in order. */
 export const currentPanes = (state: State): number[] => panesOf(state.layout)
 
@@ -1616,11 +1628,22 @@ export function createStore(api: TermoApi) {
 
     /** Goes around the sessions of the project, in the order of the side bar. */
     cycleSession(step: 1 | -1): void {
-      const sessions = state.sessions.filter(({ projectId }) => projectId === state.layout.projectId)
+      const sessions = sessionsOf(state, state.layout.projectId)
       const focused = focusedPane(state)
       const at = sessions.findIndex(({ id }) => id === focused)
       const next = around(sessions, at, step)
       if (next) actions.showSession(next.id)
+    },
+
+    /** To the place, from 0, that another of its project has in the side bar. */
+    moveSession(id: number, to: number): void {
+      const moved = state.sessions.find((session) => session.id === id)
+      if (!moved) return
+      const keys = sessionsOf(state, moved.projectId).map(orderKey)
+      const from = keys.indexOf(orderKey(moved))
+      if (to === from || to < 0 || to >= keys.length) return
+      keys.splice(to, 0, ...keys.splice(from, 1))
+      set({ layout: { ...state.layout, order: { ...state.layout.order, [moved.projectId]: keys } } })
     },
 
     /** The one used before the one on screen, in any project. From Agora, the one that was on screen. */

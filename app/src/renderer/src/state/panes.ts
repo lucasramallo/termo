@@ -96,6 +96,9 @@ export function pruneLayout(layout: Layout, state: { projects: Project[]; sessio
     open: layout.open.filter((id) => projects.has(id)),
     panes,
     split: clampSplit(layout.split),
+    ...(layout.order && {
+      order: Object.fromEntries(Object.entries(layout.order).filter(([id]) => projects.has(id)))
+    }),
     // As they were, missing, in a layout from before there were areas.
     ...(layout.area !== undefined && { area }),
     ...(layout.areaProjects && {

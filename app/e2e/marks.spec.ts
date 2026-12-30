@@ -28,3 +28,17 @@ test('names and colors a session, and copies from its menu', async ({ termo }) =
     .poll(() => termo.app.evaluate(({ clipboard }) => clipboard.readText()))
     .toContain('The engine keeps sessions alive')
 })
+
+test('keeps the order that the person gave to the sessions', async ({ termo }) => {
+  await termo.addProject()
+  await termo.newSession('Terminal', 'um')
+  await termo.newSession('Terminal', 'dois')
+  const names = () => termo.page.locator('.sessions .session-name .name').allTextContents()
+  const row = (name: string) => termo.page.locator('.sessions li', { hasText: name })
+  await row('dois').dragTo(row('um'))
+  await expect.poll(names).toEqual(['dois', 'um'])
+
+  await termo.close()
+  await termo.launch()
+  await expect.poll(names).toEqual(['dois', 'um'])
+})

@@ -302,12 +302,12 @@ describe('services in the window', () => {
       const item = () => sidebar().getByRole('button', { name: /^api/ })
       expect(within(item()).getByRole('img', { name: 'Rodando' })).toBeTruthy()
       fireEvent.contextMenu(item())
-      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Parar', 'Reiniciar', 'Editar'])
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Parar', 'Reiniciar', 'Editar', 'Mover para cima'])
       await user.keyboard('{Escape}')
       act(() => termo.end('api', true))
       expect(within(pane(/^api/)).queryByRole('button', { name: 'Reiniciar api' })).toBeNull()
       fireEvent.contextMenu(item())
-      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Iniciar', 'Editar'])
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Iniciar', 'Editar', 'Mover para cima'])
     })
 
     it('does only the first of two quick clicks in the bar of the pane and in the menu', async () => {

@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react'
+import { type DragEvent, type MouseEvent, useEffect, useRef, useState } from 'react'
 import { type Project, type Session } from '../../../shared/api'
 import { COLORS } from '../../../shared/protocol'
 import { colorNames, exitLabel, folderHint, kindNames, kinds, percentLabel, sessionNotes, shownKind, waitingLabel } from '../labels'
@@ -14,6 +14,7 @@ import {
   focusedPane,
   showsPanel,
   showsPanes,
+  sessionsOf,
   shownProjects,
   useStore,
   useStoreContext,
@@ -165,7 +166,9 @@ function MonitorButton() {
 function ProjectItem({ project }: { project: Project }) {
   const { state, actions } = useStore()
   const { id, name, path, color } = project
-  const sessions = state.sessions.filter(({ projectId }) => projectId === id)
+  const sessions = sessionsOf(state, id)
+  /** The one being dragged in this list, and the one under it. */
+  const [drag, setDrag] = useState<{ id: number; over?: number } | null>(null)
   const open = state.layout.open.includes(id)
   const current = currentProject(state)?.id === id
   // Open, each session shows its own.
@@ -241,9 +244,32 @@ function ProjectItem({ project }: { project: Project }) {
       </div>
       {open && sessions.length > 0 && (
         <ul className="sessions">
-          {sessions.map((session) => (
-            <SessionItem key={session.id} session={session} />
-          ))}
+          {sessions.map((session, at) => {
+            const from = drag ? sessions.findIndex((other) => other.id === drag.id) : -1
+            const moves = from !== -1 && from !== at
+            return (
+              <SessionItem
+                key={session.id}
+                session={session}
+                at={at}
+                count={sessions.length}
+                drop={moves && drag!.over === session.id ? (from < at ? 'after' : 'before') : undefined}
+                onDragStart={() => setDrag({ id: session.id })}
+                onDragOver={(event) => {
+                  // Not what comes from another list, a pane or outside the window.
+                  if (from === -1) return
+                  event.preventDefault()
+                  if (drag!.over !== session.id) setDrag({ ...drag!, over: session.id })
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  if (moves) actions.moveSession(drag!.id, at)
+                  setDrag(null)
+                }}
+                onDragEnd={() => setDrag(null)}
+              />
+            )
+          })}
         </ul>
       )}
     </li>
@@ -275,7 +301,21 @@ function NewSessionButton({ projectId, label }: { projectId: string; label: stri
   return <MenuButton className="reveal" label={label} title="Nova sessão neste projeto" icon="plus" items={items} />
 }
 
-function SessionItem({ session }: { session: Session }) {
+interface SessionItemProps {
+  session: Session
+  /** From 0, among the `count` of its project. */
+  at: number
+  count: number
+  /** Where the one being dragged would go. */
+  drop: 'before' | 'after' | undefined
+  onDragStart: () => void
+  onDragOver: (event: DragEvent) => void
+  onDrop: (event: DragEvent) => void
+  onDragEnd: () => void
+}
+
+function SessionItem(props: SessionItemProps) {
+  const { session, at, count, drop } = props
   const { state, actions } = useStore()
   const { platform } = useStoreContext().api
   const { id, title, status, agent } = session
@@ -304,6 +344,11 @@ function SessionItem({ session }: { session: Session }) {
   const colorEntry = (anchor: MenuAnchor): MenuItem[] =>
     session.color === undefined ? [] : [{ label: 'Cor…', run: () => setColors(anchor) }]
 
+  const moveEntries: MenuItem[] = [
+    ...(at > 0 ? [{ label: 'Mover para cima', run: () => actions.moveSession(id, at - 1) }] : []),
+    ...(at < count - 1 ? [{ label: 'Mover para baixo', run: () => actions.moveSession(id, at + 1) }] : [])
+  ]
+
   if (rename.editing) {
     return (
       <li className="row session" data-color={session.color ?? undefined}>
@@ -325,6 +370,16 @@ function SessionItem({ session }: { session: Session }) {
       data-exited={exited || undefined}
       data-status={calls}
       data-color={session.color ?? undefined}
+      data-drop={drop}
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-termo-session', String(id))
+        props.onDragStart()
+      }}
+      onDragOver={props.onDragOver}
+      onDrop={props.onDrop}
+      onDragEnd={props.onDragEnd}
       onContextMenu={(event) => setMenu(anchorOf(event, button.current!))}
     >
       <button
@@ -365,7 +420,7 @@ function SessionItem({ session }: { session: Session }) {
           id={session.serviceId}
           session={session}
           anchor={menu}
-          extra={colorEntry(menu)}
+          extra={[...colorEntry(menu), ...moveEntries]}
           onClose={() => setMenu(null)}
         />
       )}
@@ -373,7 +428,7 @@ function SessionItem({ session }: { session: Session }) {
         <Menu
           label={`Ações de ${title}`}
           anchor={menu}
-          items={[{ label: 'Renomear', run: rename.start }, ...colorEntry(menu)]}
+          items={[{ label: 'Renomear', run: rename.start }, ...colorEntry(menu), ...moveEntries]}
           onClose={() => setMenu(null)}
         />
       )}

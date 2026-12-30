@@ -468,6 +468,13 @@ button.area-name:is(:hover, [aria-expanded='true']) {
 .pane-bar:focus-within .pane-actions {
   opacity: 1;
 }
+/* Where the session being dragged would go. */
+.session[data-drop='before'] {
+  box-shadow: 0 -2px 0 var(--ink-3);
+}
+.session[data-drop='after'] {
+  box-shadow: 0 2px 0 var(--ink-3);
+}
 /* It takes room from the name only while it is in sight. */
 .session:not(:hover, :focus-within) > .rename-button {
   width: 0;

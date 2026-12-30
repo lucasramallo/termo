@@ -150,6 +150,11 @@ export interface Layout {
   open: string[]
   panes: Record<string, number[]>
   split: number
+  /**
+   * The sessions of each project that the person put in order: a service by its id, and
+   * another session by when it was created, which no restart of the engine gives again.
+   */
+  order?: Record<string, string[]>
   /** The area on screen. Null or missing: all of them. */
   area?: string | null
   /** The last project used in each area. */

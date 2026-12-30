@@ -540,7 +540,10 @@ test('renames with a right click, and from the keyboard', async ({ termo }) => {
     await page.keyboard.press(open)
     await expect(item).toBeFocused()
     const row = (await session('dois').or(session('três')).boundingBox())!
-    expect((await page.getByRole('menu').boundingBox())!.y).toBeGreaterThanOrEqual(row.y + row.height)
+    // By the row: below it, or above if it does not fit there.
+    const opened = (await page.getByRole('menu').boundingBox())!
+    const gap = Math.min(Math.abs(opened.y - (row.y + row.height)), Math.abs(opened.y + opened.height - row.y))
+    expect(gap).toBeLessThan(2)
     await page.keyboard.press(choose)
     await expect(field).toBeFocused()
     await page.keyboard.type(name)

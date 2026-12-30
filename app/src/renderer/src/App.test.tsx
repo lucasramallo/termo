@@ -314,6 +314,33 @@ describe('App', () => {
       }
     })
 
+    const order = () =>
+      [...document.querySelectorAll('.sessions .session-name .name')].map(({ textContent }) => textContent)
+
+    it('moves a session up and down, and offers only where it can go', async () => {
+      await openWithSessions()
+      await rightClick(inSidebar(/^deploy/))
+      expect(screen.queryByRole('menuitem', { name: 'Mover para cima' })).toBeNull()
+      await user.click(item('Mover para baixo'))
+      expect(order()).toEqual(['testes', 'deploy', 'build'])
+      await rightClick(inSidebar(/^build/))
+      expect(screen.queryByRole('menuitem', { name: 'Mover para baixo' })).toBeNull()
+      await user.click(item('Mover para cima'))
+      expect(order()).toEqual(['testes', 'build', 'deploy'])
+    })
+
+    it('moves a session by dragging it', async () => {
+      await openWithSessions()
+      const row = (name: RegExp) => inSidebar(name).closest('li')!
+      const dataTransfer = { setData: () => {} }
+      fireEvent.dragStart(row(/^build/), { dataTransfer })
+      fireEvent.dragOver(row(/^deploy/))
+      expect(row(/^deploy/).dataset['drop']).toBe('before')
+      fireEvent.drop(row(/^deploy/))
+      expect(order()).toEqual(['build', 'deploy', 'testes'])
+      expect(row(/^deploy/).dataset['drop']).toBeUndefined()
+    })
+
     it('renames with the button of the row', async () => {
       await openWithSessions()
       await user.click(inSidebar('Renomear testes'))
@@ -323,7 +350,7 @@ describe('App', () => {
     it('renames with a right click, only the session clicked', async () => {
       await openWithSessions()
       await rightClick(inSidebar(/^testes/))
-      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Renomear'])
+      expect(screen.getAllByRole('menuitem').map(({ textContent }) => textContent)).toEqual(['Renomear', 'Mover para cima', 'Mover para baixo'])
       await user.click(item('Renomear'))
       expect(menu()).toBeNull()
       expect(document.activeElement).toBe(field())
