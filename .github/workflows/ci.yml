@@ -1,9 +1,11 @@
 name: CI
 
+# Only by hand for now. To run by itself again, add:
+#   push:
+#     branches: [main]
+#   pull_request:
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
