@@ -43,7 +43,8 @@ use crate::protocol::{
 #[cfg(unix)]
 use crate::session;
 use crate::session::{
-    PtySession, SessionError, SpawnSpec, WriteError, command_for, service_command,
+    PtySession, SessionError, SpawnSpec, WriteError, command_for, is_conversation, resume_command,
+    service_command,
 };
 use crate::store::{ServiceStore, SettingsStore, Store};
 #[cfg(unix)]
@@ -730,8 +731,16 @@ impl State {
         {
             (*status, *detail) = (AgentStatus::Needs, Some(asking));
         }
+        let conversation = match &entry.owner {
+            Some(owner) => owner.activity.conversation().map(Into::into),
+            // Without the plugin, all that is known is what it was opened with.
+            None if entry.info.kind == SessionKind::Claude => entry.info.conversation.clone(),
+            None => None,
+        };
+        let moved = entry.info.conversation != conversation;
+        entry.info.conversation = conversation;
         let (changed, attention) = entry.show_agent(shown, asked);
-        if changed {
+        if changed || moved {
             let info = entry.info.clone();
             self.update_session(&info);
         }
@@ -890,6 +899,10 @@ struct CreateSession {
     kind: SessionKind,
     cols: u16,
     rows: u16,
+    /// A conversation of Claude Code to go on with.
+    resume: Option<String>,
+    /// Without it, the one of the kind.
+    title: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1260,6 +1273,8 @@ impl Registry {
             "environmentProgress": progress,
             "requests": requests,
             "detected": detected,
+            // Tells the window that `session.create` takes a conversation.
+            "canResume": true,
         }));
     }
 
@@ -1723,6 +1738,7 @@ impl Registry {
             stopping: false,
             stopped: false,
             color: service.color,
+            conversation: None,
         };
         self.insert_session(&mut state, info.clone(), pty, key, process);
         if is_old {
@@ -1952,8 +1968,16 @@ impl Registry {
             kind,
             cols,
             rows,
+            resume,
+            title,
         } = parse(params)?;
         check_size(cols, rows)?;
+        let title = title.as_deref().map(session_title).transpose()?;
+        if let Some(conversation) = &resume
+            && (kind != SessionKind::Claude || !is_conversation(conversation))
+        {
+            return Err(invalid("Essa conversa não pode ser retomada."));
+        }
         if kind == SessionKind::Service {
             return Err(invalid("Um serviço é iniciado pelo cadastro dele."));
         }
@@ -1983,7 +2007,11 @@ impl Registry {
             let own_process = state.settings.codex_own_process;
             (id, cwd, own_process, self.processes.enter())
         };
-        let mut command = command_for(kind, &std::env::vars_os().collect(), own_process);
+        let env = std::env::vars_os().collect();
+        let mut command = match &resume {
+            Some(conversation) => resume_command(conversation, &env),
+            None => command_for(kind, &env, own_process),
+        };
         if let Some(hook) = &self.hook {
             let socket = paths::endpoint();
             // The session runs in another directory.
@@ -2012,7 +2040,7 @@ impl Registry {
             id,
             project_id,
             kind,
-            title: initial_title(kind).into(),
+            title: title.unwrap_or_else(|| initial_title(kind).into()),
             cwd,
             status: SessionStatus::Running,
             exit_code: None,
@@ -2025,6 +2053,7 @@ impl Registry {
             stopping: false,
             stopped: false,
             color: None,
+            conversation: resume,
         };
         self.insert_session(&mut state, info.clone(), pty, key, process);
         reply.ok(info);
@@ -2209,6 +2238,7 @@ impl Registry {
             return Ok(());
         }
         entry.owner = None;
+        entry.info.conversation = None;
         entry.info.kind = SessionKind::Shell;
         if entry.info.title == initial_title(kind) {
             entry.info.title = initial_title(SessionKind::Shell).into();
@@ -2530,12 +2560,7 @@ impl Registry {
 
     fn rename_session(&self, reply: &Reply, params: Value) -> Result<()> {
         let RenameSession { id, title } = parse(params)?;
-        let title = title.trim();
-        if !(1..=MAX_TITLE).contains(&title.chars().count()) {
-            return Err(invalid(format!(
-                "O título precisa ter de 1 a {MAX_TITLE} caracteres."
-            )));
-        }
+        let title = session_title(&title)?;
         let mut state = lock(&self.state);
         let entry = state.entry(id)?;
         if entry.info.kind == SessionKind::Service {
@@ -2544,7 +2569,7 @@ impl Registry {
         if entry.info.kind == SessionKind::Logs {
             return Err(invalid("O título é o nome do contêiner."));
         }
-        entry.info.title = title.into();
+        entry.info.title = title;
         let info = entry.info.clone();
         state.update_session(&info);
         reply.ok(info);
@@ -2891,6 +2916,16 @@ fn new_project(existing: &[Project], path: String, area: Option<String>) -> Proj
         // Not a second area that differs only in case.
         area: area.map(|area| find_area(existing, &area).map_or(area.clone(), Into::into)),
     }
+}
+
+fn session_title(title: &str) -> Result<String> {
+    let title = title.trim();
+    if !(1..=MAX_TITLE).contains(&title.chars().count()) {
+        return Err(invalid(format!(
+            "O título precisa ter de 1 a {MAX_TITLE} caracteres."
+        )));
+    }
+    Ok(title.into())
 }
 
 fn initial_title(kind: SessionKind) -> &'static str {

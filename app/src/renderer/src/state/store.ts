@@ -11,12 +11,14 @@ import type {
   CodexLimits,
   ConnectionStatus,
   Container,
+  Conversation,
   DaemonEvent,
   Detected,
   Environment,
   EnvironmentItem,
   EnvironmentProgress,
   Layout,
+  NewSession,
   OpenKind,
   PluginName,
   PluginStates,
@@ -49,6 +51,7 @@ import {
   showSession,
   swapPanes
 } from './panes'
+import { sessionWith } from './history'
 import { folderOf, keepSame, placeOfServices, requestOf } from './requests'
 import { readPlace, serviceProblem, servicesOf, sessionOf, type TypedPlace } from './services'
 
@@ -62,6 +65,8 @@ const REPEATED_MS = 2000
 const NEWS_MS = 2000
 /** Until a terminal is attached and tells its own. */
 const INITIAL_SIZE = { cols: 80, rows: 24 }
+/** The most that the engine takes. */
+const MAX_TITLE = 80
 const NO_PROJECT = 'Adicione um projeto antes de abrir uma sessão.'
 
 export type DialogState =
@@ -130,6 +135,8 @@ interface EngineState {
   knowsPlaces: boolean
   /** Of Claude Code. Null for an engine from before there were limits. */
   limits: AgentLimits[] | null
+  /** A session can go on with a conversation. */
+  canResume: boolean
 }
 
 export interface State extends EngineState {
@@ -143,8 +150,10 @@ export interface State extends EngineState {
   update: UpdateState
   /** Since the click until there is an answer, or while another engine takes the place of this one. */
   updating: boolean
-  /** `now` is the screen with the agents of every project, and `monitor` the one with what they use. */
-  view: 'project' | 'now' | 'monitor'
+  /** `now` is the screen with the agents of every project, and `monitor` the one with what they use. `history` has the conversations to go back to. */
+  view: 'project' | 'now' | 'monitor' | 'history'
+  /** As they were when the Histórico was opened. Null until they are read. */
+  conversations: Conversation[] | null
   /** They come from Codex itself, and not from the engine. */
   codexLimits: CodexLimits
   /** Projects that show their Painel in the place of the terminals. */
@@ -203,6 +212,7 @@ const initial: State = {
   update: { available: false, failure: null },
   updating: false,
   view: 'project',
+  conversations: null,
   codexLimits: { status: 'unread', limits: null },
   panels: [],
   logs: {},
@@ -228,6 +238,7 @@ const initial: State = {
   detected: [],
   knowsPlaces: false,
   limits: null,
+  canResume: false,
   layout: { version: 1, projectId: null, open: [], panes: {}, split: DEFAULT_SPLIT },
   focusedId: null,
   maximized: false,
@@ -547,6 +558,9 @@ export function createStore(api: TermoApi) {
   }
 
   /** The value of a request, or undefined after telling the person what went wrong. */
+  /** Conversations on their way to a session. */
+  const resuming = new Set<string>()
+
   async function ask<T>(request: Promise<Result<T>>): Promise<{ value: T } | undefined> {
     const result = await request
     if (result.ok) return { value: result.value }
@@ -585,6 +599,7 @@ export function createStore(api: TermoApi) {
       detected: [],
       knowsPlaces: result.value.environments !== undefined,
       limits: null,
+      canResume: false,
       ...result.value
     }
     // The engine has none there, and refuses to make any.
@@ -1143,6 +1158,23 @@ export function createStore(api: TermoApi) {
       api.refreshCodexLimits()
     },
 
+    openHistory(): void {
+      if (state.phase !== 'ready' || !state.canResume) return
+      set({ view: 'history' })
+      void ask(api.conversations()).then((read) => set({ conversations: read?.value ?? state.conversations ?? [] }))
+    },
+
+    /** In a session of its own, or in the one where it is open. */
+    async resumeConversation({ id, projectId, title }: Conversation): Promise<void> {
+      const open = sessionWith(state.sessions, id)
+      if (open) return actions.showSession(open.id)
+      // The second of two quick clicks.
+      if (resuming.has(id)) return
+      resuming.add(id)
+      const name = [...title].slice(0, MAX_TITLE).join('')
+      await actions.createSession(projectId, 'claude', { resume: id, title: name }).finally(() => resuming.delete(id))
+    },
+
     /** Opens the Monitor, or goes back from it to the project. */
     toggleMonitor(): void {
       if (state.phase !== 'ready') return
@@ -1562,9 +1594,13 @@ export function createStore(api: TermoApi) {
       set({ dialog: null })
     },
 
-    async createSession(projectId: string, kind: OpenKind): Promise<void> {
+    async createSession(
+      projectId: string,
+      kind: OpenKind,
+      more: Pick<NewSession, 'resume' | 'title'> = {}
+    ): Promise<void> {
       set({ dialog: null, creating: state.creating + 1 })
-      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE }))
+      const created = await ask(api.createSession({ projectId, kind, ...INITIAL_SIZE, ...more }))
         .then(async (created) => {
           if (created) await untilTold(created.value.id)
           return created

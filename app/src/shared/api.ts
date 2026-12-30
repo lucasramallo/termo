@@ -161,6 +161,26 @@ export interface Layout {
   areaProjects?: Record<string, string>
 }
 
+/** One that Claude Code keeps, and that a session can go on with. */
+export interface Conversation {
+  id: string
+  projectId: string
+  title: string
+  /** When something was last said, in milliseconds since the Unix epoch. */
+  at: number
+}
+
+export interface NewSession {
+  projectId: string
+  kind: OpenKind
+  cols: number
+  rows: number
+  /** The id of a conversation. Only of Claude Code, and for an engine that can resume. */
+  resume?: string
+  /** The same. Without it, the one of the kind. */
+  title?: string
+}
+
 export interface AreaChange {
   name: string
   /** The name of the area to change. Without it, the area is a new one. */
@@ -202,7 +222,9 @@ export interface TermoApi {
   removeProject(id: string): Promise<Result<void>>
   /** Only for an engine that has areas. */
   setArea(change: AreaChange): Promise<Result<void>>
-  createSession(p: { projectId: string; kind: OpenKind; cols: number; rows: number }): Promise<Result<Session>>
+  createSession(p: NewSession): Promise<Result<Session>>
+  /** Those of the projects, from the newest to the oldest. Read from the files of Claude Code at each call. */
+  conversations(): Promise<Result<Conversation[]>>
   renameSession(id: number, title: string): Promise<Result<Session>>
   /** Null takes it away. Only for an engine that has colors. */
   colorSession(id: number, color: Color | null): Promise<Result<Session>>
@@ -301,6 +323,7 @@ export const channels = {
   removeProject: 'termo:remove-project',
   setArea: 'termo:set-area',
   createSession: 'termo:create-session',
+  conversations: 'termo:conversations',
   renameSession: 'termo:rename-session',
   colorSession: 'termo:color-session',
   closeSession: 'termo:close-session',

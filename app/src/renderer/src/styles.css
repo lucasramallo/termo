@@ -896,6 +896,39 @@ main {
   background: #222225;
   color: var(--ink);
 }
+/* The conversations to go back to */
+.history-field {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 40px;
+  margin-bottom: 18px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink-4);
+  cursor: text;
+}
+.history-field:focus-within {
+  border-color: var(--ink-4);
+}
+.history-field input {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+.history-field input:focus-visible {
+  outline: 0;
+}
+.history-field input::placeholder {
+  color: var(--ink-4);
+}
+.history-note {
+  color: var(--ink-3);
+}
+.history-group + .history-group {
+  padding-top: 20px;
+}
 .now h2 {
   padding: 0 2px 10px;
   font-size: 14px;

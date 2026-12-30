@@ -43,6 +43,17 @@ export function Sidebar() {
         <div className="sidebar-actions">
           <NowButton />
           <MonitorButton />
+          {state.canResume && (
+            <button
+              className="row"
+              aria-current={state.view === 'history' ? 'page' : undefined}
+              title="Voltar a uma conversa do Claude Code"
+              onClick={actions.openHistory}
+            >
+              <Icon name="history" size={16} />
+              Histórico
+            </button>
+          )}
           {projects.length > 0 && (
             <button
               className="row"

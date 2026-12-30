@@ -99,6 +99,14 @@ O botão de teclado, no rodapé da lateral, abre esta lista no Termo, com um fil
 
 Encerrar pergunta antes se a sessão ainda roda. No Linux e no Windows, as combinações com Ctrl+Shift desta lista ficam com o Termo e não chegam ao programa do terminal; as mesmas letras só com Ctrl, como Ctrl+R, chegam.
 
+## Histórico
+
+O **Histórico**, na lateral, lista as conversas do Claude Code nos seus projetos, também as abertas fora do Termo. Clique em uma para continuar de onde parou, em uma sessão nova. Se ela já está aberta no Termo, o clique leva até ela.
+
+- A lista vem dos arquivos do próprio Claude Code, lidos só ao abrir a tela. Conversas que ele apagar somem daqui.
+- Vale para conversas iniciadas na pasta do projeto, até as 100 mais recentes de cada um. As do Codex ainda não aparecem.
+- Saber que uma conversa está aberta depende dos avisos do Claude Code, ativados em **Agora**, a não ser nas que foram abertas pelo Histórico.
+
 ## Áreas
 
 Uma área separa projetos, como os do trabalho e os pessoais. Com pelo menos um projeto, o topo da lateral mostra a área escolhida. Clique nele para trocar de área, criar uma em "Nova área" ou editar uma pelo lápis. Para mover um só projeto, clique nele com o botão direito.

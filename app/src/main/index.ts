@@ -8,6 +8,7 @@ import { CodexLimitsReader } from './codex-limits'
 import { DaemonLink } from './daemon-link'
 import { buildOf, daemonPath, endDaemon, ensureDaemon, findDaemon } from './daemon-process'
 import { Installation } from './installation'
+import { Conversations } from './conversations'
 import { registerIpc } from './ipc'
 import { macMenu } from './menu'
 import { Notifications } from './notifications'
@@ -175,6 +176,7 @@ function start(): void {
       updater,
       plugins: activation,
       codexLimits,
+      conversations: new Conversations(process.env),
       dataDir: app.getPath('userData'),
       dialog,
       shell,

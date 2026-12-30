@@ -512,6 +512,9 @@ pub struct Session {
     /// the window that there are colors.
     #[serde(default)]
     pub color: Option<Color>,
+    /// The one that the agent has open, by the id that the agent gives it.
+    #[serde(default)]
+    pub conversation: Option<String>,
 }
 
 /// One of the periods in which an agent limits how much it can be used.
@@ -688,6 +691,7 @@ mod tests {
             stopping: false,
             stopped: false,
             color: None,
+            conversation: Some("c".into()),
         };
         assert_eq!(
             serde_json::to_value(session).unwrap(),
@@ -695,7 +699,8 @@ mod tests {
                 "id": 1, "projectId": "p", "kind": "claude", "title": "t", "cwd": "/",
                 "status": "running", "exitCode": null, "cols": 80, "rows": 24, "createdAt": 5,
                 "agent": {"name": "codex", "status": "needs", "since": 7, "detail": null},
-                "unread": true, "serviceId": null, "stopping": false, "stopped": false, "color": null
+                "unread": true, "serviceId": null, "stopping": false, "stopped": false, "color": null,
+                "conversation": "c"
             })
         );
     }

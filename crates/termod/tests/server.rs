@@ -487,7 +487,7 @@ fn hello_is_required_first() {
         json!({
             "projects": [], "services": [], "sessions": [], "limits": [], "containers": [],
             "environments": [], "environmentProgress": [], "requests": [], "detected": [],
-            "settings": {"codexOwnProcess": true, "autoServices": false},
+            "settings": {"codexOwnProcess": true, "autoServices": false}, "canResume": true,
         })
     );
     assert_eq!(client.err("nope", json!({})), "unknown_method");
@@ -905,7 +905,8 @@ fn sessions_are_created_with_the_documented_fields() {
                 "id": id, "projectId": project, "kind": kind, "title": title,
                 "cwd": sandbox.path("work"), "status": "running", "exitCode": null,
                 "cols": 90, "rows": 25, "createdAt": null, "agent": null, "unread": false,
-                "serviceId": null, "stopping": false, "stopped": false, "color": null
+                "serviceId": null, "stopping": false, "stopped": false, "color": null,
+                "conversation": null
             })
         );
     }
@@ -915,6 +916,49 @@ fn sessions_are_created_with_the_documented_fields() {
     }
     let state = client.ok("state", json!({}));
     assert_eq!(state["sessions"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_session_goes_on_with_a_conversation() {
+    let (sandbox, _engine, mut client, project) = setup();
+    fs::write(
+        sandbox.path("home/bin/claude"),
+        "#!/bin/sh\necho \"got $*.\"\nread _\n",
+    )
+    .unwrap();
+    let params = |kind: &str, resume: &str, title: &str| {
+        json!({
+            "projectId": project, "kind": kind, "cols": 80, "rows": 24,
+            "resume": resume, "title": title,
+        })
+    };
+    for (kind, resume, title) in [
+        ("shell", "0a-1b", "t"),
+        ("codex", "0a-1b", "t"),
+        ("claude", "a; b", "t"),
+        ("claude", "--help", "t"),
+        ("claude", "0a-1b", " "),
+    ] {
+        let params = params(kind, resume, title);
+        assert_eq!(client.err("session.create", params), "invalid_params");
+    }
+
+    let session = client.ok("session.create", params("claude", "0a-1b", " deploy "));
+    assert_eq!(session["title"], "deploy");
+    assert_eq!(session["conversation"], "0a-1b");
+    let id = session["id"].as_u64().unwrap() as u32;
+    client.attach(id);
+    client.wait_text(id, "got --resume 0a-1b.");
+    // Once the agent ends, the conversation is not open there any more.
+    client.input(id, "\n");
+    loop {
+        let session = client.event("session.updated");
+        if session["kind"] == "shell" {
+            assert_eq!(session["conversation"], Value::Null);
+            assert_eq!(session["title"], "deploy");
+            break;
+        }
+    }
 }
 
 #[test]

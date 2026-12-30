@@ -277,6 +277,7 @@ fn reports_change_the_session_and_call_for_attention() {
     assert_eq!(started["agent"]["status"], "idle");
     assert_eq!(started["agent"]["detail"], Value::Null);
     assert!(started["agent"]["since"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!(started["conversation"], "c");
     agent.report(&sandbox, "SessionStart", json!({}));
     assert_eq!(news(&mut client), [""; 0], "nothing changed");
 

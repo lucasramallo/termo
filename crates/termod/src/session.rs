@@ -146,6 +146,10 @@ macro_rules! then_shell {
 #[cfg(unix)]
 const RUN_CLAUDE: &str = then_shell!("claude", "command claude");
 
+/// With the id in the place of `CONVERSATION`.
+#[cfg(unix)]
+const RUN_RESUMED_CLAUDE: &str = then_shell!("claude", "command claude --resume CONVERSATION");
+
 #[cfg(unix)]
 const RUN_CODEX: &str = then_shell!("codex", "command codex");
 
@@ -172,6 +176,29 @@ pub fn command_for(kind: SessionKind, env: &Env, codex_own_process: bool) -> Com
         args: args.iter().map(Into::into).collect(),
         env,
     }
+}
+
+/// Whether it can be the id of a conversation, and is safe in a command line.
+pub fn is_conversation(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Builds the command that opens Claude Code in a conversation from before,
+/// which has to be [one](is_conversation).
+pub fn resume_command(conversation: &str, env: &Env) -> CommandSpec {
+    let mut command = command_for(SessionKind::Claude, env, false);
+    #[cfg(unix)]
+    {
+        let run = RUN_RESUMED_CLAUDE.replace("CONVERSATION", conversation);
+        *command.args.last_mut().expect("it has a script") = run.into();
+    }
+    #[cfg(windows)]
+    command
+        .args
+        .extend(["--resume".into(), conversation.into()]);
+    command
 }
 
 /// Builds the command of a service, which ends along with it.
@@ -795,6 +822,26 @@ mod tests {
         for script in [RUN_CLAUDE, RUN_CODEX, RUN_OWN_CODEX] {
             assert!(!script.contains('\\'), "{script}");
             assert_eq!(script.matches('\'').count(), 2, "{script}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_conversation_is_resumed_in_the_same_way_as_a_new_one() {
+        let env = env(&[("SHELL", "/bin/zsh")]);
+        let new = command_for(SessionKind::Claude, &env, false);
+        let resumed = resume_command("0a-1b", &env);
+        assert_eq!((&resumed.program, &resumed.env), (&new.program, &new.env));
+        let script = RUN_CLAUDE.replace("command claude", "command claude --resume 0a-1b");
+        assert_eq!(resumed.args, ["-l", "-i", "-c", &script]);
+    }
+
+    #[test]
+    fn only_ids_are_conversations() {
+        assert!(is_conversation("6f1c2a9e-0b7d-4c55-9f0e-1a2b3c4d5e6f"));
+        let long = "a".repeat(65);
+        for id in ["", "-p", "a b", "a;b", "a'b", "$a", "a\nb", "é", &long] {
+            assert!(!is_conversation(id), "{id}");
         }
     }
 

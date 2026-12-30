@@ -7,6 +7,7 @@ import { AdoptDialog } from './components/Detected'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { EnvironmentDialog } from './components/EnvironmentDialog'
 import { EmptyState } from './components/EmptyState'
+import { History } from './components/History'
 import { Monitor } from './components/Monitor'
 import { NewSessionDialog } from './components/NewSessionDialog'
 import { Now } from './components/Now'
@@ -47,6 +48,8 @@ export function App({ store }: { store: Store }) {
   )
 }
 
+const pageNames = { now: 'Agora', monitor: 'Monitor', history: 'Histórico' }
+
 function Main() {
   const { state, actions } = useStore()
   switch (state.phase) {
@@ -66,12 +69,13 @@ function Main() {
       )
     case 'lost':
       if (state.view === 'project') return <TopBar />
-      return <PageBar title={state.view === 'now' ? 'Agora' : 'Monitor'} />
+      return <PageBar title={pageNames[state.view]} />
     case 'ready':
       return (
         <>
           {state.view === 'now' && <Now />}
           {state.view === 'monitor' && <Monitor />}
+          {state.view === 'history' && <History />}
           {/* Hidden and not gone, so that the terminals stay attached. */}
           <div className="project-view" hidden={state.view !== 'project'}>
             {state.projects.length === 0 ? (

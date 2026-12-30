@@ -15,6 +15,7 @@ import {
   type Settings
 } from '../shared/protocol'
 import type { AgentActivation } from './agent-activation'
+import type { Conversations } from './conversations'
 import type { CodexLimitsReader } from './codex-limits'
 import { connectionLost } from './daemon-client'
 import type { DaemonLink } from './daemon-link'
@@ -30,6 +31,7 @@ export interface IpcDependencies {
   updater: Pick<Updater, 'state' | 'update'>
   plugins: Pick<AgentActivation, 'states' | 'install' | 'remove'>
   codexLimits: Pick<CodexLimitsReader, 'current' | 'refreshInSight'>
+  conversations: Pick<Conversations, 'list'>
   /** Where the layout is kept. */
   dataDir: string
   dialog: Pick<Dialog, 'showOpenDialog'>
@@ -122,9 +124,21 @@ export function registerIpc(deps: IpcDependencies): void {
     return voided(link.request('area.set', { name, ...(previous !== undefined && { previous }), projects }))
   })
   handle(channels.createSession, invalid, (params) => {
-    const { projectId, kind, cols, rows } = (params ?? {}) as Record<string, unknown>
+    const { projectId, kind, cols, rows, resume, title } = (params ?? {}) as Record<string, unknown>
     if (!isString(projectId) || !isKind(kind) || !isSize(cols) || !isSize(rows)) return invalid
-    return link.request('session.create', { projectId, kind, cols, rows })
+    if ((resume !== undefined && !isString(resume)) || (title !== undefined && !isString(title))) return invalid
+    return link.request('session.create', {
+      projectId,
+      kind,
+      cols,
+      rows,
+      ...(resume !== undefined && { resume }),
+      ...(title !== undefined && { title })
+    })
+  })
+  handle(channels.conversations, invalid, async () => {
+    const state = await link.state()
+    return state.ok ? { ok: true, value: await deps.conversations.list(state.value.projects) } : state
   })
   handle(channels.renameSession, invalid, (id, title) =>
     isId(id) && isString(title) ? link.request('session.rename', { id, title }) : invalid

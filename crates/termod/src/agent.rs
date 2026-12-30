@@ -262,6 +262,11 @@ impl Activity {
         self.name
     }
 
+    /// The one that is open, if any.
+    pub fn conversation(&self) -> Option<&str> {
+        (!self.ended).then_some(self.conversation.as_str())
+    }
+
     /// Tasks that keep it from being done.
     pub fn left(&self) -> u32 {
         self.left

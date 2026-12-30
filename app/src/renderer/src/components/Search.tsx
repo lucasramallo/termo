@@ -127,6 +127,7 @@ export function Search() {
 const actionIcons: Partial<Record<string, IconName>> = {
   'action-now': 'now',
   'action-monitor': 'monitor',
+  'action-history': 'history',
   'action-add-project': 'folder',
   'action-shortcuts': 'keyboard',
   'action-panel': 'panel',

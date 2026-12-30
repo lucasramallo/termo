@@ -62,6 +62,7 @@ describe('ipc', () => {
       updater: { state: update, update: record('update', ok) },
       plugins: { states: record('states', states), install: record('install', ok), remove: record('remove', ok) },
       codexLimits: { current: limits, refreshInSight: record('refreshLimits') },
+      conversations: { list: async (projects: unknown) => [{ of: projects }] },
       dataDir: dir,
       dialog: { showOpenDialog: async () => ({ canceled: chosen.length === 0, filePaths: chosen }) },
       shell: { openExternal: async (url: string) => void calls.push(['open', url]) },
@@ -114,6 +115,8 @@ describe('ipc', () => {
     [channels.setArea, [{ name: 'x', projects: ['p', 1] }]],
     [channels.setArea, [{ name: 'x', previous: null, projects: [] }]],
     [channels.createSession, [null]],
+    [channels.createSession, [{ projectId: 'p', kind: 'claude', cols: 80, rows: 24, resume: 1 }]],
+    [channels.createSession, [{ projectId: 'p', kind: 'claude', cols: 80, rows: 24, title: null }]],
     [channels.createSession, [{ projectId: 'p', kind: 'vim', cols: 80, rows: 24 }]],
     [channels.createSession, [{ projectId: 'p', kind: 'shell', cols: 0, rows: 24 }]],
     [channels.renameSession, [1, 2]],
@@ -179,6 +182,15 @@ describe('ipc', () => {
     invoke(channels.saveLayout, { version: 2 })
     expect(calls).toEqual([])
     expect(invoke(channels.loadLayout)).toBeNull()
+  })
+
+  it('lists the conversations of the projects that the engine has', async () => {
+    const projects = [{ id: 'p', path: '/work' }]
+    Object.assign(currentLink, { state: async () => ({ ok: true, value: { projects } }) })
+    expect(await invoke(channels.conversations)).toEqual({ ok: true, value: [{ of: projects }] })
+    const lost = { ok: false, code: 'connection_lost', message: 'x' }
+    Object.assign(currentLink, { state: async () => lost })
+    expect(await invoke(channels.conversations)).toEqual(lost)
   })
 
   it('forwards good calls, with input as bytes', async () => {

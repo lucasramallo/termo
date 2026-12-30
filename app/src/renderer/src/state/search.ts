@@ -151,6 +151,9 @@ export function searchItems(state: State): SearchItem[] {
     ...(view === 'monitor'
       ? []
       : [action('monitor', 'Abrir Monitor', (actions) => actions.openMonitor(), { shortcut: 'toggle-monitor' })]),
+    ...(state.canResume && view !== 'history'
+      ? [action('history', 'Abrir Histórico', (actions) => actions.openHistory())]
+      : []),
     ...(current
       ? kinds.map((kind) =>
           action(

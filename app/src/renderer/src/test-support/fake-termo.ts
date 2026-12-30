@@ -12,6 +12,7 @@ import type {
   CodexLimits,
   ConnectionStatus,
   Container,
+  Conversation,
   DaemonEvent,
   Detected,
   EngineSnapshot,
@@ -199,6 +200,8 @@ export class FakeTermo implements TermoApi {
   codexServices: PluginState = 'absent'
   codex: CodexLimits = { status: 'unread', limits: null }
   status: ConnectionStatus = 'connected'
+  /** Undefined for an engine that cannot resume. */
+  conversationList: Conversation[] | undefined
   /** What the folder picker gives. */
   picked: Project | null = null
   /** What an attach answers. */
@@ -263,7 +266,8 @@ export class FakeTermo implements TermoApi {
           environmentProgress: [...this.environmentProgress]
         }),
         ...(this.requests && { requests: [...this.requests] }),
-        ...(this.detected && { detected: [...this.detected] })
+        ...(this.detected && { detected: [...this.detected] }),
+        ...(this.conversationList && { canResume: true })
       })
     )
   }
@@ -306,13 +310,17 @@ export class FakeTermo implements TermoApi {
 
   createSession(params: Parameters<TermoApi['createSession']>[0]) {
     return this.answer('createSession', [params], () => {
-      const { projectId, kind } = params
+      const { projectId, kind, title = kind, resume } = params
       const id = Math.max(0, ...this.sessions.map((other) => other.id)) + 1
-      const created = session(id, projectId, { kind, title: kind })
+      const created = session(id, projectId, { kind, title, ...(resume !== undefined && { conversation: resume }) })
       this.sessions.push(created)
       this.emit({ event: 'session.created', data: created })
       return created
     })
+  }
+
+  conversations() {
+    return this.answer('conversations', [], () => [...(this.conversationList ?? [])])
   }
 
   renameSession(id: number, title: string) {

@@ -89,6 +89,8 @@ export interface Session {
   stopping?: boolean
   /** It ended because it was asked to, or well by itself. Without this, it failed. */
   stopped?: boolean
+  /** The one that the agent has open, by the id that the agent gives it. As old as `canResume`. */
+  conversation?: string | null
 }
 
 /** A command of a project that can be started. While it runs, and until it starts again, it has one session. */
@@ -272,6 +274,8 @@ export interface EngineSnapshot {
   /** Those that wait for the person. An engine from before them does not send them, nor the next. */
   requests?: ServiceRequest[]
   detected?: Detected[]
+  /** A session can go on with a conversation. An engine from before that does not send it. */
+  canResume?: boolean
 }
 
 export type DaemonEvent =
