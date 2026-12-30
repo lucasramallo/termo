@@ -191,14 +191,26 @@ fn reduce(mut input: Input) -> Option<AgentEvent> {
         && let Some(tasks) = input.background_tasks.as_array()
     {
         let subagents = tasks.iter().filter(|task| task["type"] == "subagent");
-        let subagents = subagents.count();
-        event.subagents = u32::try_from(subagents).ok();
-        event.background = u32::try_from(tasks.len() - subagents).ok();
+        event.subagents = u32::try_from(subagents.count()).ok();
+        let others = tasks.iter().filter(|task| is_work(task));
+        event.background = u32::try_from(others.count()).ok();
     }
     if !input.tool_input.is_null() {
         event.input = Some(fingerprint(&mut input.tool_input));
     }
     Some(event)
+}
+
+/// Whether a task, other than a subagent, is something that the agent waits to
+/// end. Claude Code also lists what only listens, for hours: after it publishes
+/// an artifact, it watches the comments. That is not work, and neither is a type
+/// that is not known, which would hold the status for as long.
+fn is_work(task: &Value) -> bool {
+    match text(&task["type"]) {
+        Some("shell" | "workflow" | "teammate" | "cloud session" | "MCP task") => true,
+        Some("monitor") => text(&task["command"]).is_some(),
+        _ => false,
+    }
 }
 
 /// The same for every notice about the same use of a tool.
@@ -448,10 +460,30 @@ mod tests {
     }
 
     #[test]
+    fn what_only_listens_is_not_work() {
+        let background = |tasks: Value| {
+            let stop = json!({"hook_event_name": "Stop", "background_tasks": tasks});
+            event(stop).unwrap().background
+        };
+        let watches = json!([
+            {"type": "monitor", "description": "Artifact: x"},
+            {"type": "monitor", "server": "s", "tool": "watch"},
+            {"type": "artifact_watch"}, {}, null,
+        ]);
+        assert_eq!(background(watches), Some(0));
+        let work = ["shell", "workflow", "teammate", "cloud session", "MCP task"];
+        let work = work.map(|name| json!({"type": name}));
+        assert_eq!(background(json!(work)), Some(5));
+    }
+
+    #[test]
     fn other_events_have_their_own_fields() {
         let stop = event(json!({
             "hook_event_name": "Stop", "last_assistant_message": "secret",
-            "background_tasks": [{"type": "shell"}, {"type": "subagent"}, {"type": "monitor"}],
+            "background_tasks": [
+                {"type": "shell"}, {"type": "subagent"},
+                {"type": "monitor", "command": "gh run watch"},
+            ],
         }))
         .unwrap();
         assert_eq!((stop.subagents, stop.background), (Some(1), Some(2)));

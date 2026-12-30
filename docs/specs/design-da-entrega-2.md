@@ -97,7 +97,7 @@ Quatro casos precisam de cuidado:
 - **Permissão aceita.** Nenhum agent avisa quando a pessoa aprova. Se o comando demorar, o status ficaria preso. Depois de um pedido de permissão, Enter, Esc, um número ou, no Codex, a letra de uma das opções muda o status para trabalhando, com o texto "Respondido". O próximo aviso do agent confirma ou corrige. Isso usa o que a pessoa digitou, não o texto da tela, e não vale para perguntas, que têm aviso próprio de resposta.
 - **Pedidos ao mesmo tempo.** O aviso de um subagent não apaga o pedido pendente de outro.
 - **Agent dentro de agent.** Um `claude` ou `codex` chamado por outro agent herda os dados da sessão. O motor acompanha só o primeiro, até ele terminar.
-- **Tarefa em segundo plano.** Se o Claude Code responde e deixa algo rodando, como uma bateria de testes, a sessão continua em trabalhando, com a nota "1 tarefa em segundo plano". Quando a tarefa termina, ele responde de novo e a sessão fica pronta. Um servidor deixado rodando também segura o status.
+- **Tarefa em segundo plano.** Se o Claude Code responde e deixa algo rodando, como uma bateria de testes, a sessão continua em trabalhando, com a nota "1 tarefa em segundo plano". Quando a tarefa termina, ele responde de novo e a sessão fica pronta. Um servidor deixado rodando também segura o status. O que só escuta não conta, como a espera por comentários em um artefato publicado, que o Claude Code mantém por horas.
 
 ### Agent digitado no Terminal
 
